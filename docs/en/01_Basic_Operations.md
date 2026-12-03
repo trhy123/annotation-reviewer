@@ -103,6 +103,8 @@ File → Select opens an annotation file. If annotations are already open, choos
 
 ### 1.3.4 Video Indexing and Image Identity
 
+Use **Open Annotation** to open a SQLite or CSV annotation file on its own. The canvas opens at the first annotated frame and supports navigation, box selection, editing, and saving. A thin frame boundary is shown when the file records the video resolution. Otherwise, the view fits the annotation coordinates and leaves the boundary blank. **Export** can draw the annotations on a black video background. Image-based Tracking, Inference, and video thumbnails require the source video.
+
 The first opening scans decoded pictures in the background to build an exact frame index; progress appears in the lower-right corner. The percentage uses the estimated total until the scan finishes. The scan reads timestamps without retaining full-resolution pictures, uses hardware decoding when available, and falls back to software decoding. An unchanged video reuses its saved index on later openings.
 
 Index caches live under `AnnotationReviewerGUI/pts/` in the system temporary directory. They contain PTS and keyframe lists, not video images. A reusable cache avoids a new scan and its progress indicator.
@@ -236,7 +238,7 @@ Source locations: `app/review_launch.py` handles startup parameters and the publ
 | Play/pause | Displays continuously or stops | Does not commit edits |
 | Reverse, keyboard R | Enables/disables reverse playback | Set separately from Tracking Reverse |
 | Loop | Loops at the effective playback range boundaries | Does not duplicate trajectories |
-| Speed | Sets the playback speed multiplier; also the speed limit for Auto Tracking | Does not change video FPS or CSV frame numbers |
+| Speed | Sets the playback and annotated video export speed multiplier. Also sets the speed limit for Auto Tracking | The source frame rate and CSV frame numbers retain their original values |
 | Click or drag the progress bar | Seeks to the frame specified by the horizontal click position | Pauses ongoing Auto Tracking and retains points pending commitment |
 | Click a band or symbol marker below the progress bar | Seeks to a frame in the visible range or the corresponding marker frame | May snap to nearby endpoints; distant blank areas do not change the frame |
 | Ctrl + mouse wheel | Zooms around a point near the pointer | Does not change original-image coordinates |
@@ -380,7 +382,7 @@ CSV is a compact interchange format for results. Use SQLite to keep raw detectio
 | --- | --- |
 | Export Range | Inclusive frame range; supports `1-2990`, `-2990`, and `1-` |
 | From Start to End | Includes the analysis intervals in Markers and their endpoints, skipping the gaps between intervals. Unchecking restores the manual range |
-| Picture range | Left X is the selection's left-edge horizontal coordinate and Top Y its top-edge vertical coordinate, both in pixels relative to the top-left corner of the complete output canvas; W/H is the selection width/height. Defaults to the full image; uses expanded-canvas coordinates when Expanded motion canvas is enabled |
+| Picture range | Left X is the selection's left-edge horizontal coordinate and Top Y its top-edge vertical coordinate, both in pixels relative to the top-left corner of the complete output canvas; W/H is the selection width/height. Defaults to the full image; uses expanded-canvas coordinates when Fixed canvas is enabled |
 | Select area | Draws and adjusts the export region on the main image; click again to finish. The dark masked area is excluded from output |
 | FFmpeg / Browse | Specifies an FFmpeg executable with the required encoders |
 | Encoder | Video encoder, such as libx264 or an available hardware encoder |
@@ -389,6 +391,10 @@ CSV is a compact interchange format for results. Use SQLite to keep raw detectio
 | Render workers | CPU worker parallelism for exporting Overlay, not inference parallelism for Inference |
 
 ### 1.6.2 Export Procedure and Checks
+
+Export reads Speed from the main window when the job starts. It keeps every selected frame in order and uses the timestamps of the chosen ranges to calculate a constant output frame rate. At Speed 2, the output lasts half as long as the selected source footage.
+
+With an annotation file alone, Export uses a black background and draws the selected boxes, trails, and HUD. It uses the stored resolution or the annotation canvas size, with the stored frame rate or 25 fps as the basis for Speed. Frame ranges and cropping are available.
 
 1. Save working annotations and configure the boxes, IDs, trail, Axis, Scale/grid, and Camera compensation to display.
 2. Click Export in File, then confirm the time range, image region, and encoding parameters in the nonmodal Export settings window; Settings can also be used to adjust them separately. This window does not lock the main interface or actively take focus when displayed; click an input field to edit normally.

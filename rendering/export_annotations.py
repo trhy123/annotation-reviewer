@@ -1,10 +1,16 @@
 """Output-space grid, crop and HUD shared by export renderers."""
 import numpy as np
-from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
-from rendering.qt_export_renderer import image_for_frame, qt_transform
-from rendering.hud_renderer import draw_hud
+from PySide6.QtCore import QLineF, QRectF
+from PySide6.QtGui import QColor, QPainter, QPen
+
+from core.camera_geometry import transform_points_homography
+from core.scale_calibration import nice_tick_step_cm
+from rendering.qt_export_renderer import image_for_frame
+from rendering.metric_grid import MetricGridPathCache, draw_metric_grid, metric_axis_geometry, metric_grid_path
+from rendering.gl_overlay_renderer import axis_label_offset
+from rendering.hud_renderer import draw_hud, draw_text
 from rendering.class_counts import details_class_counts
+from rendering.reviewer_render import _camera_motion_matrix
 
 
 def crop_bounds(rect, width, height):
@@ -16,36 +22,70 @@ def crop_bounds(rect, width, height):
     return x, y, w, h
 
 
+def metric_export_transform(scene, details):
+    relative = scene['reference_to_motion']
+    return scene['transform'] if relative is None else _camera_motion_matrix(details.get('camera_motion')) @ relative
+
+
+def draw_export_axes(painter, rect, scene, transform, options):
+    style = options.get('axis_settings', {})
+    alpha = int(style.get('alpha', 220))
+    width = float(style.get('width', 3))
+    outline = float(style.get('outline_width', 1))
+    size = float(style.get('label_font_size', 11))
+    label_outline = float(style.get('label_outline_width', 1))
+    tick_len = float(style.get('tick_len', 8))
+    tick_min_spacing = float(style.get('tick_min_spacing', 55))
+    rgb = (*style.get('color', (255, 255, 255)), alpha)
+    label_rgb = (*style.get('label_color', (255, 255, 255)), alpha)
+    axes, ticks = metric_axis_geometry(
+        scene['calibration'] if width > 0 else None, scene['origin'], transform, rect,
+        lambda scale: nice_tick_step_cm(scale, target_px=tick_min_spacing), tick_len,
+    )
+    painter.setClipRect(rect)
+    if width > 0:
+        if outline > 0:
+            painter.setPen(QPen(QColor(0, 0, 0, alpha), width + outline * 2))
+            for line in axes:
+                painter.drawLine(QLineF(*line))
+        painter.setPen(QPen(QColor(*rgb), width))
+        for line in axes:
+            painter.drawLine(QLineF(*line))
+    origin = transform_points_homography([scene['origin']], transform)[0]
+    if np.isfinite(origin).all():
+        draw_text(painter, origin[0] + 6, origin[1] - 6, 'origin (0,0)',
+                  size=size, color=label_rgb, outline_width=label_outline, weight=500)
+    for line, point, value, horizontal in ticks:
+        painter.setPen(QPen(QColor(*rgb), max(.5, width - 1)))
+        painter.drawLine(QLineF(*line))
+        label = f'{value:g}'
+        dx, dy = axis_label_offset(label, size, tick_len, horizontal=horizontal, device=painter.device(),
+                                   outline_width=label_outline)
+        draw_text(painter, point[0] + dx, point[1] + dy, label, size=size, color=label_rgb,
+                  outline=(0, 0, 0, alpha), outline_width=label_outline, weight=500)
+
+
 def finish_export_frame(frame, frame_id, video_info, details, options, bounds, source_to_output):
     grid = options.get('metric_grid') or {}
-    if grid.get('lines'):
+    axes = options.get('metric_axes')
+    if grid or axes:
         image = image_for_frame(frame)
+        rect = QRectF(0, 0, frame.shape[1], frame.shape[0])
         painter = QPainter(image)
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            if grid.get('space') == 'camera_canvas':
-                matrix = (np.eye(3) if source_to_output is not None else
-                          np.linalg.inv(grid.get('matrices', {}).get(frame_id, np.eye(3))))
-            else:
-                matrix = source_to_output if source_to_output is not None else np.eye(3)
-            painter.setWorldTransform(qt_transform(matrix))
-            style = grid['style']
-            color = QColor(*style['color'])
-            color.setAlpha(int(style['alpha']))
-            kind = {'dash': Qt.PenStyle.DashLine, 'dot': Qt.PenStyle.DotLine,
-                    'dash-dot': Qt.PenStyle.DashDotLine}.get(style['style'], Qt.PenStyle.SolidLine)
-            for line in grid['lines']:
-                polyline = QPolygonF([QPointF(float(x), float(y)) for x, y in line])
-                stroke = float(style['outline_width'])
-                if stroke:
-                    pen = QPen(QColor(0, 0, 0, color.alpha()), float(style['width'])+2*stroke, kind)
-                    pen.setCosmetic(True)
-                    painter.setPen(pen)
-                    painter.drawPolyline(polyline)
-                pen = QPen(color, float(style['width']), kind)
-                pen.setCosmetic(True)
-                painter.setPen(pen)
-                painter.drawPolyline(polyline)
+            if 'transform' in grid:
+                cache = grid.get('_cache')
+                if cache is None:
+                    grid['_cache'] = cache = MetricGridPathCache()
+                path = cache.path(grid, rect, metric_export_transform(grid, details))
+                draw_metric_grid(painter, path, grid['style'], rect)
+            elif grid.get('lines'):
+                if '_path' not in grid:
+                    grid['_path'] = metric_grid_path(grid['lines'])
+                draw_metric_grid(painter, grid['_path'], grid['style'], rect)
+            if axes:
+                draw_export_axes(painter, rect, axes, metric_export_transform(axes, details), options)
         finally:
             painter.end()
     x, y, width, height = bounds

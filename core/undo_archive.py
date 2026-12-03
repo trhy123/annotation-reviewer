@@ -18,6 +18,7 @@ SESSION_FIELDS = (
     'working_analysis_start_frame', 'working_analysis_end_frame', 'working_capture_frame',
     'working_hive_x_px', 'working_hive_y_px', 'working_info_points', 'working_info_events',
     'scale_px_per_cm', 'scale_calibration', 'original_columns',
+    'base_track_labels', 'working_track_labels',
 )
 STACKS = ('manual_undo_stack', 'manual_redo_stack', 'camera_undo_stack', 'camera_redo_stack')
 POINT_COLUMNS = {'info_points', 'annotation_reviewer_metadata'}
@@ -184,6 +185,8 @@ def decode_undo_state(payload, saved_rows):
     from core.reviewer_core import EditCommand
 
     state = restore_command_value(json.loads(zlib.decompress(payload)), extra=UndoCodec(saved_rows).decode_extra)
+    for name in ('base_track_labels', 'working_track_labels'):
+        state['session_fields'].setdefault(name, {})
     if (not isinstance(state['base_df'], pd.DataFrame) or not isinstance(state['working_df'], pd.DataFrame)
             or set(state['session_fields']) != set(SESSION_FIELDS)
             or not isinstance(state['prior_count'], int) or state['prior_count'] < 0

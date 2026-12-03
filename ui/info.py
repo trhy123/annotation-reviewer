@@ -108,6 +108,8 @@ class InfoMixin:
                     "\n".join(
                         [
                             tr('ID: {v0}    class: {v1}', v0=(summary['display_id']), v1=(summary['classes'])),
+                            *([tr('Label: {v0}', v0=label.replace(r'\n', '\n'))]
+                              if (label := self.session.working_track_labels.get(tid)) else []),
                             tr('frames count: {v0}/{v1} ({v2:.1f}%)', v0=(summary['frame_count']), v1=(total_frames), v2=(pct)),
                             tr('outside analysis window: {v0}', v0=tr(summary['crosses_analysis_window'])),
                             tr('has gap: {v0}', v0=tr(summary['has_gap'])),

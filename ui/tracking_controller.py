@@ -4,17 +4,23 @@ from ui.help_text import help_message, set_help
 import copy
 import math
 import time
+from bisect import bisect_left
 from collections import deque
 from uuid import uuid4
 from dataclasses import replace
+from tracking.tracking_geometry import rotate_offset
 
 from PySide6.QtCore import QObject, QTimer, Qt
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QApplication
 
+from core.reviewer_core import safe_float
 from tracking.tracking_models import TrackingBuffer, centered_box
 from tracking.tracking_worker import TrackingWorker
 from tracking.yolo_client import YoloROIClient
+
+
+RECENT_TRACKING_SEED_FRAMES = 6
 
 
 class TrackingController(QObject):
@@ -30,6 +36,8 @@ class TrackingController(QObject):
         self.search_size = (90, 90)
         self.search_offset = (0., 0.)
         self.fixed_search_center = None
+        self._search_placement = None
+        self._seed_preview_frame = None
         self.session = None
         self.path = ""
         self.generation = 0
@@ -244,7 +252,46 @@ class TrackingController(QObject):
         elif self.manual_active:
             self.prepare_yolo()
 
-    def arm_keyframe(self):
+    def continuation_rows(self, track_id=None):
+        """Return the recent directional seed and the closest box for size defaults."""
+        if self.camera_anchor is not None:
+            return None, None
+        current = self.window.current_frame
+        session = self.window.session
+        if track_id is None:
+            if self.buffer is None:
+                return None, None
+            pending = self.buffer.merged_rows()
+            frames = sorted(pending)
+        else:
+            pending = None
+            frames = session.track_frames(track_id, kept_only=False)
+        split = bisect_left(frames, current)
+        nearby = frames[max(0, split - 1):split + 2]
+        seed, nearest = None, None
+        for frame in sorted(nearby, key=lambda frame: (abs(frame - current), (frame - current) * self.direction)):
+            if pending is not None:
+                row = pending[frame]
+            else:
+                rows = session.frame_rows(frame)
+                rows = rows.loc[rows.track_id.eq(track_id)] if 'track_id' in rows else rows.iloc[:0]
+                if rows.empty:
+                    continue
+                row = rows.iloc[0]
+            width, height = (safe_float(row[key], 0) for key in ("w", "h"))
+            if min(width, height) <= 0:
+                continue
+            if nearest is None:
+                nearest = row
+            x, y = (safe_float(row[key]) for key in ("x", "y"))
+            if (0 <= (current - frame) * self.direction <= RECENT_TRACKING_SEED_FRAMES
+                    and -width / 2 < x < session.width + width / 2
+                    and -height / 2 < y < session.height + height / 2):
+                seed = row
+                break
+        return seed, nearest
+
+    def arm_keyframe(self, *, reuse_existing=True):
         if self.curve_preview is not None:
             self.status(tr("Apply or discard the curve preview first."))
             return
@@ -259,6 +306,13 @@ class TrackingController(QObject):
             self.armed = True
             self.template_ready = False
             self.manual_active = False
+            seed, nearest = self.continuation_rows()
+            if reuse_existing and seed is not None:
+                self.set_keyframe(seed, source_frame=int(seed['frame']))
+                return
+            if nearest is not None:
+                row = seed if seed is not None else nearest
+                self.template_size = (float(row['w']), float(row['h']))
             self.status(tr("Click target center to set template and fixed search center."))
         self.window.update_tracking_controls()
 
@@ -285,10 +339,24 @@ class TrackingController(QObject):
         if self.curve_preview is not None:
             self.status(tr("Apply or discard the curve preview before running Auto."))
             return
-        if self.buffer is None and not self.begin('Auto'):
+        new_session = self.buffer is None
+        if new_session and not self.begin('Auto'):
             return
         if self.window.playback_is_running():
             self.window.toggle_play()
+        if self.busy and not self.template_ready:
+            return
+        if self.armed:
+            self.status(tr("Click target center to set template and fixed search center."))
+            return
+        if self.camera_anchor is None and (new_session or (self.engine is None and not self.manual_active)):
+            seed, nearest = self.continuation_rows()
+            if seed is not None:
+                self.set_keyframe(seed, source_frame=int(seed['frame']), start_after=from_keyboard)
+                return
+            if nearest is not None and self.engine is not None:
+                self.arm_keyframe(reuse_existing=False)
+                return
         if self.engine is None:
             self.start_manual()
             return
@@ -304,14 +372,15 @@ class TrackingController(QObject):
         self.window.reset_tracking_canvas_tools()
         current = self.window.current_frame
         step = self.direction
-        target = current if current not in self.buffer.rows and self.engine.predictor.frame == current - step else current + step
         row=self.buffer.merged_rows().get(current)
+        max_lag = RECENT_TRACKING_SEED_FRAMES if self.camera_anchor is None else 1
+        target = current if row is None and 0 < (current - self.engine.predictor.frame) * step <= max_lag else current + step
         if self.engine.predictor.frame!=current and row is not None:
             if (current-self.engine.predictor.frame)*step<0:
                 for sample in self.engine.templates: sample['template']=sample['original'].copy()
             self.engine.correct_position(row['x'],row['y'],current)
             self.template_box=dict(self.engine.box)
-            self.fixed_search_center=(self.engine.box['x']+self.search_offset[0],self.engine.box['y']+self.search_offset[1])
+            self.reset_fixed_search_center()
         if self.failure is not None and self.failure['frame']==current:
             target=current
         if self.blocked_frame in (current, current + step):
@@ -329,13 +398,13 @@ class TrackingController(QObject):
         if from_keyboard and self.panel.guided.isChecked() and self.cursor is not None:
             self.held = self.guided_keyboard = True
         if self.panel.guided.isChecked() and not self.held:
-            self.status(tr("Hold left mouse button near target inside video."))
+            self.status(tr("Hold left mouse button near the target."))
             return
         self.auto_paused = False
         self.running = True
         self._run_frame = None
         self._preview_count = 0
-        self._preview_pose = (current, self.template_area_box(), self.search_box())
+        self._preview_pose = (current, *self.region_boxes())
         self.last_display_time = time.perf_counter()
         self.rate_points.clear()
         self.rate_points.append((self.last_display_time, self.window.current_frame))
@@ -379,8 +448,7 @@ class TrackingController(QObject):
         self._preview_count = 0
         if pending is not None and not self.closed:
             self.display(*pending)
-            self._preview_pose = (pending[0], self.template_area_box(),
-                                  self.search_box() if self.template_box is not None else None)
+            self._preview_pose = (pending[0], *self.region_boxes())
         self._run_frame = None
 
     def request(self, action, frame, *, origin=None, **extra):
@@ -390,10 +458,16 @@ class TrackingController(QObject):
         self.window.set_background_progress('tracking-work',message)
         source_engine = extra.pop('engine', self.engine)
         settings = self.settings()
+        if action == 'keyframe' and extra.get('reuse_annotation'):
+            settings = replace(settings, mark_offset=(0., 0.))
         if action=='match':
+            self._search_placement = None
             engine=copy.copy(source_engine);engine.settings=settings
             center=engine.search_center(frame,extra.get('cursor'))
             extra['search_box']=dict(x=center[0],y=center[1],w=self.search_size[0],h=self.search_size[1])
+            rotation = engine.search_rotation()
+            if rotation:
+                extra['search_box']['rotation'] = rotation
         self.worker.submit(dict(action=action, frame=frame,
             origin=self.window.current_frame if origin is None else origin,
             direction=self.direction,
@@ -436,8 +510,24 @@ class TrackingController(QObject):
             search_width=int(round(self.search_size[0])), search_height=int(round(self.search_size[1])),
             search_offset=self.search_offset, fixed_center=self.fixed_search_center)
 
-    def set_keyframe(self, box):
-        previous_search = self.search_box()
+    def reset_fixed_search_center(self):
+        x, y = self.engine.box['x'], self.engine.box['y']
+        dx, dy = rotate_offset(*self.search_offset, self.engine.search_rotation())
+        self.fixed_search_center = x + dx, y + dy
+
+    def placed_search_center(self):
+        placement = self._search_placement
+        return placement[1] if placement is not None and placement[0] == self.window.current_frame else None
+
+    def set_keyframe(self, box, *, source_frame=None, start_after=None, search_center=None):
+        if search_center is None and source_frame in (None, self.window.current_frame):
+            search_center = self.placed_search_center()
+            if search_center is None and self.panel.edit_template.isChecked():
+                search = self.search_box()
+                if search is not None:
+                    search_center = search['x'], search['y']
+        self._search_placement = None
+        self._seed_preview_frame = None
         self.pause()
         self.failure = None
         self.manual_recovery_frame = None
@@ -452,56 +542,91 @@ class TrackingController(QObject):
                     edit.blockSignals(True)
                     edit.setValue(row[key]-self.template_box[key])
                     edit.blockSignals(False)
-        center = ((previous_search['x'], previous_search['y']) if previous_search else
-            (self.template_box['x']+self.search_offset[0], self.template_box['y']+self.search_offset[1]))
-        self.fixed_search_center = center
-        self.search_offset = (center[0]-self.template_box['x'], center[1]-self.template_box['y'])
+        x, y = self.template_box['x'], self.template_box['y']
+        if search_center is not None:
+            self.search_offset = (search_center[0] - x, search_center[1] - y)
+        self.fixed_search_center = (x + self.search_offset[0], y + self.search_offset[1])
         self.engine_token = uuid4().hex
         self.window.update_tracking_controls()
-        self.request("keyframe", self.window.current_frame, box=self.template_box)
+        if source_frame is None:
+            self.request("keyframe", self.window.current_frame, box=self.template_box)
+        else:
+            self.request("keyframe", source_frame, box=self.template_box,
+                         reuse_annotation=True, start_after=start_after)
+
+    def region_boxes(self):
+        """Describe the template reference and its search window on the same picture."""
+        frame = self.window.current_frame
+        editing_template = self.panel.edit_template.isChecked()
+        template = self.template_box
+        drag = self.window.tracking_input.drag
+        center = None
+        search = None
+        rotation = 0.
+        if self.armed and self.cursor is not None:
+            template = self.box(*self.cursor, *self.template_size)
+            center = self.placed_search_center()
+        elif template is None:
+            return None, None
+        elif self.failure is not None and self.failure['frame'] == frame and not editing_template:
+            search = dict(self.failure['search'])
+            rotation = search.get('rotation', 0.)
+        elif self.engine is not None and not (self.busy and not self.template_ready):
+            engine = copy.copy(self.engine)
+            engine.settings = self.settings()
+            if editing_template:
+                # The new template is sampled in the source image axes.
+                engine.settings = replace(engine.settings, rotation_range=0.)
+            rotation = engine.search_rotation()
+            guided = self.panel.guided.isChecked() and not (editing_template or self.panel.edit_search.isChecked())
+            center = engine.search_center(frame, self.cursor if guided else None)
+        if search is None:
+            dx, dy = rotate_offset(*self.search_offset, rotation)
+            if editing_template:
+                if drag is not None and drag['kind'] == 'template':
+                    center = drag['search_center']
+                else:
+                    center = self.placed_search_center() or center
+            if center is None:
+                center = template['x'] + dx, template['y'] + dy
+            search = dict(x=float(center[0]), y=float(center[1]), w=self.search_size[0], h=self.search_size[1])
+            if rotation:
+                search['rotation'] = rotation
+
+        if (drag is not None and drag['kind'] == 'template') or (self.armed and self.cursor is not None):
+            return dict(template), search
+        dx, dy = rotate_offset(*self.search_offset, rotation)
+        reference = dict(template, x=search['x'] - dx, y=search['y'] - dy)
+        if rotation and self.engine is not None:
+            sample = self.engine.templates[self.engine.active_template]['box']
+            reference.update(w=sample['w'] * self.engine.last_scale, h=sample['h'] * self.engine.last_scale,
+                             rotation=rotation)
+        return reference, search
 
     def search_box(self):
-        if not self.template_box:
-            return None
-        if self.failure is not None and self.failure['frame']==self.window.current_frame:
-            return dict(self.failure['search'])
-        settings = self.settings()
-        if self.armed and self.cursor is not None:
-            center = (self.cursor[0]+self.search_offset[0], self.cursor[1]+self.search_offset[1])
-        elif self.busy and not self.template_ready and self.fixed_search_center is not None:
-            center = self.fixed_search_center
-        elif self.engine:
-            # Read only: canceled worker requests never change the accepted engine.
-            engine = copy.copy(self.engine)
-            engine.settings = settings
-            center = engine.search_center(self.window.current_frame + self.direction,
-                self.cursor if self.panel.guided.isChecked() and not (
-                    self.panel.edit_template.isChecked() or self.panel.edit_search.isChecked()) else None)
-        else:
-            center = self.fixed_search_center or (self.template_box["x"] + self.search_offset[0], self.template_box["y"] + self.search_offset[1])
-        return dict(x=float(center[0]), y=float(center[1]), w=self.search_size[0], h=self.search_size[1])
+        return self.region_boxes()[1]
 
     def template_area_box(self):
-        if self.template_box is None:
-            return None
-        drag = self.window.tracking_input.drag
-        if drag is not None and drag['kind'] == 'template':
-            return dict(self.template_box)
-        search = self.search_box()
-        return dict(self.template_box, x=search['x']-self.search_offset[0], y=search['y']-self.search_offset[1])
+        return self.region_boxes()[0]
 
-    def set_search_box(self, box):
+    def set_search_box(self, box, *, template_center=None):
         self.fixed_search_center = (box["x"], box["y"])
         self.search_size = (max(2, round(box["w"])), max(2, round(box["h"])))
+        if template_center is not None:
+            dx = box['x'] - template_center[0]
+            dy = box['y'] - template_center[1]
+            self.search_offset = rotate_offset(dx, dy, -box.get('rotation', 0.))
+            self._search_placement = (self.window.current_frame, self.fixed_search_center)
         if self.template_box is not None:
+            dx, dy = rotate_offset(*self.search_offset, box.get('rotation', 0.))
             self.template_box = dict(self.template_box,
-                x=box['x']-self.search_offset[0], y=box['y']-self.search_offset[1])
+                x=box['x']-dx, y=box['y']-dy)
             if self.engine is not None:
                 engine = copy.copy(self.engine)
                 engine.box = dict(self.engine.box)
                 engine.weight_state = copy.deepcopy(self.engine.weight_state)
-                dx, dy = engine.offset_vector()
-                engine.correct_position(self.template_box['x']+dx, self.template_box['y']+dy, self.window.current_frame)
+                mark_x, mark_y = engine.offset_vector()
+                engine.correct_position(self.template_box['x']+mark_x, self.template_box['y']+mark_y, self.window.current_frame)
                 self.engine = engine
         if self.failure is not None:
             self.failure['search']=dict(box)
@@ -510,7 +635,8 @@ class TrackingController(QObject):
         self.window.canvas.update()
 
     def box(self, x, y, width, height):
-        return centered_box(x, y, width, height, self.session.width, self.session.height)
+        return centered_box(x, y, width, height, self.session.width, self.session.height,
+                            allow_outside=self.camera_anchor is None)
 
     def manual_box_size(self):
         if self.engine is not None and self.buffer.mode == 'Auto' and self.panel.box_mode.currentText()!='Fixed box':
@@ -555,7 +681,7 @@ class TrackingController(QObject):
         if self.engine:
             self.template_ready=True
             self.engine.correct_position(row["x"], row["y"], frame)
-            self.fixed_search_center = (self.engine.box["x"]+self.search_offset[0], self.engine.box["y"]+self.search_offset[1])
+            self.reset_fixed_search_center()
             self.template_box = dict(self.engine.box)
         self.auto_paused = self.engine is not None
         self.window.schedule_recovery_snapshot("tracking-pending")
@@ -611,7 +737,9 @@ class TrackingController(QObject):
                 self.stop_rapid_manual()
             return
         canvas = self.window.canvas
-        point = self.window.tracking_input.source_point(canvas.mapFromGlobal(QCursor.pos()))
+        pos = canvas.mapFromGlobal(QCursor.pos())
+        point = (self.window.tracking_input.source_point(pos, allow_outside=self.camera_anchor is None)
+                 if canvas.rect().contains(pos) else None)
         if point is None:
             self.stop_rapid_manual()
             return
@@ -636,7 +764,7 @@ class TrackingController(QObject):
         box=self.output_box(box,match.rotation)
         engine.correct_position(box['x'], box['y'], self.window.current_frame)
         self.template_box = dict(engine.box)
-        self.fixed_search_center = (engine.box['x']+self.search_offset[0], engine.box['y']+self.search_offset[1])
+        self.reset_fixed_search_center()
         row = self.buffer.put(self.window.current_frame, box, 'manual_box', best_score=match.best_score,
                               second_score=match.second_score, margin=match.margin, template_frame=match.template_frame,
                               match_rotation_deg=match.rotation, match_scale=match.scale, recognition_x=match.x, recognition_y=match.y)
@@ -651,6 +779,10 @@ class TrackingController(QObject):
         if self.camera_anchor is not None:
             return
         assist = self.panel.assist.currentText()
+        x, y, w, h = (row[k] for k in ("x", "y", "w", "h"))
+        if (x - w / 2 < 0 or x + w / 2 > self.session.width
+                or y - h / 2 < 0 or y + h / 2 > self.session.height):
+            return  # Refining the visible fragment would replace the full box.
         refine = dict(action="refine", frame=frame, path=self.path, generation=self.generation, anchor=anchor,
             buffer_token=self.buffer.token, row_token=self.buffer.revisions[frame],
             box={key: float(row[key]) for key in ("x", "y", "w", "h")}, box_seed={key: float(row[key]) for key in ("x", "y", "w", "h")}, class_name=self.buffer.class_name, assist=assist)
@@ -697,7 +829,7 @@ class TrackingController(QObject):
         if self.engine and self.engine.predictor.frame == result["frame"]:
             self.engine.correct_position(row["x"], row["y"], result["frame"],
                 human=row.get('position_source') in {'manual_point','manual_box'})
-            self.fixed_search_center = (self.engine.box["x"]+self.search_offset[0], self.engine.box["y"]+self.search_offset[1])
+            self.reset_fixed_search_center()
             self.template_box = dict(self.engine.box)
         self.window.schedule_recovery_snapshot("tracking-refined")
         self.window.schedule_tracking_overlay_refresh()
@@ -753,8 +885,14 @@ class TrackingController(QObject):
         if self.camera_anchor is not None and result.get('box') is not None and action in ('keyframe','match'):
             engine=result['engine']
             dx,dy=engine.offset_vector()
-            result['box']=dict(result['box'], x=min(max(0.,engine.box['x']+dx),self.session.width-1),
-                y=min(max(0.,engine.box['y']+dy),self.session.height-1))
+            x, y = engine.box['x'] + dx, engine.box['y'] + dy
+            if action == 'match' and not (0 <= x < self.session.width and 0 <= y < self.session.height):
+                result.update(box=None, match=None, stop=True)
+            else:
+                if action == 'keyframe':
+                    x = min(max(0., x), self.session.width - 1)
+                    y = min(max(0., y), self.session.height - 1)
+                result['box'] = dict(result['box'], x=x, y=y)
         if action == "keyframe":
             self.engine = result["engine"]
             for field,key in ((self.panel.manual_width,'w'),(self.panel.manual_height,'h')):
@@ -766,10 +904,20 @@ class TrackingController(QObject):
             self.template_box = dict(self.engine.box)
             self.template_size = (self.template_box["w"], self.template_box["h"])
             self.template_ready = True
+            if result.get('reuse_annotation'):
+                # The sampled frame may precede the visible frame. Keep its saved row and the current view.
+                self._seed_preview_frame = self.window.current_frame
+                self.status(tr('Template F{v0} ready ({v1} total). Run Auto or hold in Guided mode.',
+                               v0=frame, v1=len(self.engine.templates)))
+                self.window.schedule_tracking_overlay_refresh()
+                if result.get('start_after') is not None:
+                    self.start_auto(from_keyboard=result['start_after'])
+                return
             row = self.buffer.put(frame, self.output_box(result["box"]), "manual_box")
             self.submit_assist(frame, row)
             self.status(tr('Template F{v0} ready ({v1} total). Run Auto or hold in Guided mode.', v0=(frame), v1=(len(self.engine.templates))))
         elif action == "match":
+            self._seed_preview_frame = None
             recovery=result.get('recovery')
             near=True
             if recovery and result['box']:
@@ -893,7 +1041,7 @@ class TrackingController(QObject):
         self.engine.last_rotation, self.engine.last_scale = 0., 1.
         self.engine.correct_position(sample["box"]["x"]+sample["offset"][0], sample["box"]["y"]+sample["offset"][1], sample["frame"])
         self.template_box = dict(sample["box"])
-        self.fixed_search_center = (self.engine.box['x']+self.search_offset[0], self.engine.box['y']+self.search_offset[1])
+        self.reset_fixed_search_center()
         self.window.seek_frame(sample["frame"])
         self.window.update_tracking_controls()
 
@@ -989,7 +1137,7 @@ class TrackingController(QObject):
             if row and self.engine:
                 self.engine.correct_position(row["x"], row["y"], frame)
                 self.template_box = dict(self.engine.box)
-                self.fixed_search_center = (self.engine.box["x"]+self.search_offset[0], self.engine.box["y"]+self.search_offset[1])
+                self.reset_fixed_search_center()
             self.window.schedule_recovery_snapshot("tracking-local-undo")
             buffer = self.buffer
             QTimer.singleShot(0, lambda: self.window.seek_frame(frame, browse=False) if self.buffer is buffer else None)
@@ -1078,13 +1226,13 @@ class TrackingController(QObject):
         if not self.begin("Camera anchor"):
             self.camera_anchor = None
             return False
-        self.panel.track_id.setText(('Anchor {v0}').format(v0=slot+1))
+        self.panel.track_id.setText(self.window.camera_anchor_name(slot))
         self.panel.class_name.setCurrentText("camera anchor")
         self.panel.assist.setCurrentText("None")
         self.window.command_mode_tabs.setCurrentWidget(self.panel)
         self.panel.subtabs.setCurrentIndex(0)
         self.arm_keyframe()
-        self.status(tr('Camera Anchor {v0}: select its background template. Finish applies Camera changes.', v0=(slot+1)))
+        self.status(tr('Camera Anchor {v0}: select its background template. Finish applies Camera changes.', v0=self.window.camera_anchor_name(slot)))
         return True
 
     def correct_camera(self):
@@ -1094,7 +1242,7 @@ class TrackingController(QObject):
         self.window.reset_tracking_canvas_tools()
         self.armed = False
         self.manual_active = True
-        self.status(tr('Click to correct Camera Anchor {v0}; Resume continues.', v0=(self.camera_anchor+1)))
+        self.status(tr('Click to correct Camera Anchor {v0}; Resume continues.', v0=self.window.camera_anchor_name(self.camera_anchor)))
 
     def refresh_camera_preview(self, frame=None):
         if self.camera_anchor is None or self.buffer is None:
@@ -1119,8 +1267,8 @@ class TrackingController(QObject):
             window.camera_undo_stack.append(snapshot)
             window.camera_redo_stack.clear()
             window.camera_motion_keyframes = keyframes
-            window.add_history_event("camera_track", f"Track Camera Anchor {self.camera_anchor+1}",
-                ids=f"Anchor {self.camera_anchor+1}", frames=", ".join(map(str,sorted(buffer.rows.keys() | buffer.deleted))), kind="camera")
+            window.add_history_event("camera_track", f"Track {window.camera_anchor_name(self.camera_anchor)}",
+                ids=window.camera_anchor_name(self.camera_anchor), frames=", ".join(map(str,sorted(buffer.rows.keys() | buffer.deleted))), kind="camera")
             window.recompute_camera_motion_from_keyframes(refresh=False)
             window.mark_camera_motion_modified("Camera anchor tracking")
         self.camera_anchor = None
@@ -1155,17 +1303,12 @@ class TrackingController(QObject):
             start,end = bounds
             rows=self.buffer.merged_rows()
             fill=panel.fill_gaps.isChecked() and panel.tool.currentText()=="Edit"
-            added=set()
-            if panel.whole_curve.isChecked():
-                if fill:
-                    filled=CurvePreview(rows,start,end,fill=True)
-                    rows.update(filled.rows);added=filled.added
+            whole = panel.whole_curve.isChecked()
+            if whole and rows:
                 start,end=min(rows),max(rows)
             self.curve_preview=CurvePreview(rows,start,end,mode=panel.curve_mode.currentText(),
-                mapping=panel.mapping.currentText(),fill=fill and not panel.whole_curve.isChecked(),
-                scope=bounds if panel.whole_curve.isChecked() else None, ranges=ranges or None)
-            if panel.whole_curve.isChecked():
-                self.curve_preview.added.update(added)
+                mapping=panel.mapping.currentText(),fill=fill,scope=bounds if whole else None,
+                ranges=ranges or None,camera_motion=self.window.trail_camera_motion())
         except ValueError as exc:
             if own_buffer:
                 self.clear()
@@ -1193,6 +1336,7 @@ class TrackingController(QObject):
 
     def smooth_curve(self):
         import numpy as np
+        from core.camera_geometry import inverse_camera_matrices
         if self.curve_preview is None:
             self.start_curve()
         preview = self.curve_preview
@@ -1206,21 +1350,20 @@ class TrackingController(QObject):
             return
         xy=self.curve_fit_source.copy()
         matrices=None
+        motion = preview.camera_motion
         if panel.stabilized.isChecked():
             if not self.window.camera_motion_enable_check.isChecked():
                 self.status(tr("Enable Camera compensation before smoothing in stabilized coordinates."))
                 return
-            matrices=np.array([self.window.camera_motion_matrix_for_frame(f) for f in preview.edit_frames])
-            try:
-                inverses=np.linalg.inv(matrices)
-            except np.linalg.LinAlgError:
-                self.status(tr("Camera transform is singular; correct anchors before smoothing."))
-                return
-            hom=np.einsum('nij,nj->ni',inverses,np.column_stack((xy,np.ones(len(xy)))))
-            if np.any(np.abs(hom[:,2])<1e-9):
-                self.status(tr("Camera transform cannot map this trajectory."))
-                return
-            xy=hom[:,:2]/hom[:,2,None]
+            if motion is None and (live_motion := self.window.trail_camera_motion()) is not None:
+                matrices = live_motion.matrices(preview.edit_frames)
+                xy = live_motion.to_reference(preview.edit_frames, xy)
+        elif motion is not None:
+            matrices = inverse_camera_matrices(motion.matrices(preview.edit_frames))
+            xy = motion.from_reference(preview.edit_frames, xy)
+        if not np.isfinite(xy).all():
+            self.status(tr("Camera transform cannot map this trajectory."))
+            return
         settings=dict(frames=preview.edit_frames,xy=xy,method=panel.algorithm.currentText(),
             window=panel.smooth_window.value(),order=panel.smooth_order.value(),
             strength=panel.strength.value(),tolerance=panel.tolerance.value(),
@@ -1276,11 +1419,19 @@ class TrackingController(QObject):
         if not np.isfinite(xy).all():
             self.status(tr("Fit produced invalid coordinates; preview unchanged."))
             return
+        original = preview.original[preview.edit_indices]
+        source = xy
+        if preview.camera_motion is not None:
+            original = preview.camera_motion.from_reference(preview.edit_frames, original)
+            source = preview.camera_motion.from_reference(preview.edit_frames, xy)
+            if not np.isfinite(source).all():
+                self.status(tr("Camera inverse mapping failed; preview unchanged."))
+                return
         preview.set_positions(xy,result.get("control_tolerance",result["settings"].get("tolerance",1.)))
         if result.get('kind')=='transform':self.transform_revision=(id(preview),preview.revision)
         elif result.get('kind')=='redistribute':self.redistribute_revision=(id(preview),preview.revision)
         else:self.curve_fit_revision=(id(preview),preview.revision)
-        delta=np.linalg.norm(xy-preview.original[preview.edit_indices],axis=1)
+        delta=np.linalg.norm(source-original,axis=1)
         self.status(tr('Preview: {v0} frames, {v1} controls; max {v2:.2f} px, RMS {v3:.2f} px. Apply to commit.', v0=(len(preview.frames)), v1=(len(preview.anchors)), v2=(delta.max()), v3=(np.sqrt(np.mean(delta**2)))))
         self.window.canvas.update()
 
@@ -1356,6 +1507,13 @@ class TrackingController(QObject):
             if not positions:
                 self.discard_curve()
                 return
+            if preview.camera_motion is not None:
+                import numpy as np
+                source = preview.camera_motion.from_reference(list(positions), list(positions.values()))
+                if not np.isfinite(source).all():
+                    self.status(tr("Camera inverse mapping failed; preview unchanged."))
+                    return False
+                positions = dict(zip(positions, source))
             track_id, class_name, mode = buffer.track_id, buffer.class_name, buffer.mode
             engine, template_box, template_size = self.engine, self.template_box, self.template_size
             search_offset, fixed_center = self.search_offset, self.fixed_search_center
@@ -1428,6 +1586,8 @@ class TrackingController(QObject):
             self.pause(flush_preview=False)
             self.armed = False
             self.window.tracking_input.cancel_drag()
+            self._search_placement = None
+            self._seed_preview_frame = None
             self.status(tr("Navigation paused tracking; pending rows retained."))
 
     def finish(self):
@@ -1486,6 +1646,8 @@ class TrackingController(QObject):
         self.armed = self.template_ready = self.manual_active = False
         self.template_box = None
         self.fixed_search_center = None
+        self._search_placement = None
+        self._seed_preview_frame = None
         self.search_offset = (0., 0.)
         self.engine_token = ""
         self.engine = None

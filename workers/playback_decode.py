@@ -110,6 +110,7 @@ class Playback_DecodeMixin:
         threads = int(self.decoder_threads_spin.value()) if hasattr(self, "decoder_threads_spin") else (safe_int(self.settings.value("decoder/threads", PERFORMANCE_DEFAULTS["decoder/threads"]), PERFORMANCE_DEFAULTS["decoder/threads"]) or 0)
         hwaccel = self.decoder_hwaccel_combo.currentText().strip().lower() if hasattr(self, "decoder_hwaccel_combo") else str(self.settings.value("decoder/hwaccel", "none")).strip().lower()
         requested_codec = self.decoder_codec_combo.currentText().strip().lower() if hasattr(self, "decoder_codec_combo") else str(self.settings.value("decoder/video_codec", "auto")).strip().lower()
+        seek_mode = self.decoder_seek_combo.currentText() if hasattr(self, "decoder_seek_combo") else str(self.settings.value("decoder/ffmpeg_seek", "fast"))
         ffprobe_text = self.decoder_ffprobe_edit.text().strip() if hasattr(self, "decoder_ffprobe_edit") else str(self.settings.value("decoder/ffprobe_path", "ffprobe"))
         codec, source_codec = auto_ffmpeg_codec(video_path, requested_codec, hwaccel, ffmpeg, ffprobe_text)
         effective_hwaccel = auto_ffmpeg_hwaccel(hwaccel, source_codec)
@@ -130,7 +131,7 @@ class Playback_DecodeMixin:
             capture = OrdinalVideoCapture(video_path, ffmpeg=ffmpeg,
                 ffprobe=resolve_ffprobe_executable(ffprobe_text, ffmpeg),
                 input_args=input_args, output_filter=output_filter, prefer_ffmpeg=True, preview=True,
-                cache_limit_bytes=0, cancelled=stop.is_set)
+                cache_limit_bytes=0, cancelled=stop.is_set, seek_mode=seek_mode)
         else:
             capture.cache_limit_bytes = 0
             capture.cache.clear()

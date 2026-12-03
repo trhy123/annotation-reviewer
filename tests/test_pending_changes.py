@@ -56,8 +56,8 @@ class PendingChangesTests(unittest.TestCase):
                 self.assertFalse(w.session.dirty)
                 self.assertEqual(w.session._save_generation, w.session._saved_generation)
                 self.assertEqual(w.history_table.rowCount(), 0)
-                w.load_annotation(b, metadata_override={"analysis_start_frame": "2", "trk_capture_frame": "12",
-                                                       "camera_motion": "1"}, auto_open_video=False)
+                w.apply_confirmed_bout_metadata({"analysis_start_frame": "2", "trk_capture_frame": "12",
+                                                 "camera_motion": "1"})
                 failed.assert_not_called()
                 self.assertTrue(w.session.dirty)
                 self.assertTrue(w.windowTitle().endswith("*"))

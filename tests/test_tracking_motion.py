@@ -2,6 +2,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import copy
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 import time
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 
 import test_tracking_interactive as fixtures
 from test_tracking_pose import pattern, scene
+from tracking.tracking_engine import TrackingEngine
 from ui.window import MainWindow
 
 
@@ -96,6 +98,88 @@ class TrackingMotionTests(unittest.TestCase):
         self.assertTrue(self.ctrl.template_ready)
         self.assertFalse(self.ctrl.running)
         tick.assert_not_called()
+
+    def test_existing_annotation_seeds_from_the_recent_predecessor_in_each_direction(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self.ctrl.pause()
+                self.ctrl.engine = self.ctrl.template_box = None
+                self.ctrl.template_ready = False
+                self.panel.reverse.setChecked(reverse)
+                self.window.current_frame = 10
+                self.ctrl.search_offset = (7., -3.)
+                seed_frame, opposite = (12, 9) if reverse else (8, 11)
+                seed_box = dict(x=70., y=64., w=26., h=20.)
+                self.ctrl.buffer.original = {
+                    seed_frame: [dict(seed_box, frame=seed_frame)],
+                    opposite: [dict(x=110., y=90., w=30., h=18., frame=opposite)],
+                }
+                with patch.object(self.ctrl.worker, "submit") as submit:
+                    self.ctrl.start_auto()
+                    capture = submit.call_args.args[0]
+                    self.assertEqual((capture["action"], capture["frame"], capture["origin"]),
+                                     ("keyframe", seed_frame, 10))
+                    self.assertEqual(capture["box"], seed_box)
+                    self.assertEqual(capture["settings"].search_offset, (7., -3.))
+                    self.assertEqual(capture["settings"].fixed_center, (77., 61.))
+                    image = np.random.default_rng(seed_frame).integers(0, 255, (140, 180, 3), dtype=np.uint8)
+                    engine = TrackingEngine(image, seed_frame, capture["box"], capture["settings"])
+                    self.ctrl.accept(dict(capture, image=image, engine=engine, box=engine.box))
+                    followup = submit.call_args.args[0]
+                    self.assertEqual((followup["action"], followup["frame"]), ("match", 10))
+                self.assertEqual(self.window.current_frame, 10)
+                self.assertFalse(self.ctrl.buffer.rows)
+                self.assertEqual(self.ctrl.engine.templates[0]["frame"], seed_frame)
+                self.assertEqual(self.ctrl._seed_preview_frame, 10)
+
+    def test_continuation_cutoff_uses_six_frames_at_any_fps(self):
+        self.window.current_frame = 10
+        for fps in (2., 120.):
+            self.window.session.fps = fps
+            for reverse, direction in ((False, 1), (True, -1)):
+                self.panel.reverse.setChecked(reverse)
+                for distance in (6, 7):
+                    with self.subTest(fps=fps, reverse=reverse, distance=distance):
+                        frame = 10 - direction * distance
+                        row = dict(frame=frame, x=80., y=60., w=25., h=19.)
+                        self.ctrl.buffer.original = {frame: [row]}
+                        seed, nearest = self.ctrl.continuation_rows()
+                        self.assertEqual(seed, row if distance == 6 else None)
+                        self.assertEqual(nearest, row)
+
+    def test_add_template_uses_current_box_without_waiting_for_a_click(self):
+        self.window.current_frame = 10
+        self.ctrl.buffer.original = {10: [dict(x=64., y=52., w=25., h=19., frame=10)]}
+        with patch.object(self.ctrl.worker, "submit") as submit:
+            self.panel.keyframe.click()
+        capture = submit.call_args.args[0]
+        self.assertEqual(capture["frame"], 10)
+        self.assertEqual(capture["box"], dict(x=64., y=52., w=25., h=19.))
+        self.assertTrue(capture["reuse_annotation"])
+        self.assertIsNone(capture["start_after"])
+        self.assertFalse(self.ctrl.armed)
+
+    def test_a_distant_or_opposite_box_only_defaults_the_template_size(self):
+        self.window.current_frame = 10
+        for far_frame in (1, 11):
+            with self.subTest(far_frame=far_frame):
+                self.ctrl.pause()
+                self.ctrl.buffer.original = {
+                    far_frame: [dict(x=110., y=90., w=26., h=20., frame=far_frame)],
+                }
+                with patch.object(self.ctrl.worker, "submit") as submit:
+                    self.panel.keyframe.click()
+                    submit.assert_not_called()
+                    self.assertTrue(self.ctrl.armed)
+                    self.ctrl.start_auto()
+                    submit.assert_not_called()
+                    self.mouse(QEvent.Type.MouseButtonPress, 70, 60)
+                capture = submit.call_args.args[0]
+                self.assertEqual(capture["frame"], 10)
+                self.assertAlmostEqual(capture["box"]["x"], 70, delta=.3)
+                self.assertAlmostEqual(capture["box"]["y"], 60, delta=.3)
+                self.assertEqual((capture["box"]["w"], capture["box"]["h"]), (26., 20.))
+                self.assertNotIn("reuse_annotation", capture)
 
     def test_xywh_drag_has_move_and_resize_without_mode_combo(self):
         self.assertFalse(hasattr(self.panel, "resize_mode"))
@@ -275,12 +359,104 @@ class TrackingMotionTests(unittest.TestCase):
 
     def test_reverse_search_prediction_uses_previous_frame(self):
         self.reverse_at()
-        with patch.object(type(self.ctrl.engine), "search_center", return_value=(90, 70)) as search:
-            self.ctrl.search_box()
+        self.ctrl.running = True
+        with patch.object(type(self.ctrl.engine), "search_center", return_value=(90, 70)) as search, \
+                patch.object(self.ctrl.worker, "submit"):
+            self.ctrl.tick()
         self.assertEqual(search.call_args.args[0], 7)
+
+    def test_displayed_regions_share_current_pose_while_match_predicts_next_frame(self):
+        ctrl = self.ctrl
+        ctrl.search_offset = (12., 0.)
+        ctrl.engine.last_rotation = 90.
+        ctrl.engine.predictor.state[2:] = (30., 20.)
+        self.panel.search_mode.setCurrentText("Predict")
+        settings = replace(self.window.tracking_settings(), rotation_range=180.)
+        with patch.object(self.window, "tracking_settings", return_value=settings), \
+                patch.object(ctrl.worker, "submit") as submit:
+            template, search = ctrl.region_boxes()
+            np.testing.assert_allclose((template["x"], template["y"]), (90., 70.))
+            np.testing.assert_allclose((search["x"], search["y"]), (90., 58.))
+            self.assertEqual((template["rotation"], search["rotation"]), (90., 90.))
+            ctrl.request("match", 2)
+        predicted = submit.call_args.args[0]["search_box"]
+        np.testing.assert_allclose((predicted["x"], predicted["y"]), (120., 78.))
+        self.assertEqual(predicted["rotation"], 90.)
+
+    def test_sampling_new_template_preserves_configured_search_offset(self):
+        ctrl = self.ctrl
+        ctrl.search_offset = (12., -6.)
+        with patch.object(ctrl.worker, "submit") as submit:
+            ctrl.set_keyframe(dict(x=42., y=51., w=28., h=20.))
+        self.assertEqual(submit.call_args.args[0]["settings"].search_offset, (12., -6.))
+        template, search = ctrl.region_boxes()
+        self.assertEqual((template["x"], template["y"]), (42., 51.))
+        self.assertEqual((search["x"], search["y"]), (54., 45.))
+
+    def test_drawing_template_and_search_in_either_order_gives_same_offset(self):
+        ctrl = self.ctrl
+        initial_engine = copy.deepcopy(ctrl.engine)
+        target = (76., 55.)
+        search_center = (111., 64.)
+
+        def move(widget, center):
+            widget.setChecked(True)
+            template, search = ctrl.region_boxes()
+            box = search if widget is self.panel.edit_search else template
+            self.mouse(QEvent.Type.MouseButtonPress, box['x'], box['y'])
+            self.mouse(QEvent.Type.MouseMove, *center)
+            self.mouse(QEvent.Type.MouseButtonRelease, *center)
+            widget.setChecked(False)
+
+        def move_template():
+            with patch.object(ctrl.worker, 'submit') as submit:
+                move(self.panel.edit_template, target)
+            request = submit.call_args.args[0]
+            image = scene(pattern())
+            engine = TrackingEngine(image, request['frame'], request['box'], request['settings'])
+            with patch.object(ctrl, 'display'):
+                ctrl.accept(dict(request, image=image, engine=engine, box=engine.box))
+
+        for template_first in (True, False):
+            with self.subTest(template_first=template_first):
+                ctrl.engine = copy.deepcopy(initial_engine)
+                ctrl.template_box = dict(ctrl.engine.box)
+                ctrl.search_offset = (0., 0.)
+                ctrl._search_placement = None
+                if template_first:
+                    move_template()
+                    move(self.panel.edit_search, search_center)
+                else:
+                    move(self.panel.edit_search, search_center)
+                    move_template()
+                template, search = ctrl.region_boxes()
+                np.testing.assert_allclose((template['x'], template['y']), target, atol=.4)
+                np.testing.assert_allclose((search['x'], search['y']), search_center, atol=.4)
+                np.testing.assert_allclose(ctrl.search_offset, (35., 9.), atol=.4)
+
+    def test_click_to_sample_uses_search_center_placed_on_same_frame(self):
+        ctrl = self.ctrl
+        ctrl.set_search_box(dict(x=113., y=64., w=100., h=80.), template_center=(90., 70.))
+        ctrl.arm_keyframe(reuse_existing=False)
+        with patch.object(ctrl.worker, 'submit') as submit:
+            self.mouse(QEvent.Type.MouseButtonPress, 75, 54)
+        request = submit.call_args.args[0]
+        self.assertEqual(request['settings'].fixed_center, (113., 64.))
+        np.testing.assert_allclose(request['settings'].search_offset, (38., 10.), atol=.4)
 
 
 class CameraGeometryTests(unittest.TestCase):
+    def test_camera_compensation_can_use_a_simpler_model_with_three_points(self):
+        from core.camera_geometry import camera_motion_from_anchors
+
+        reference = [(0, 0), (20, 0), (0, 20)]
+        current = [(30, 40), (30, 60), (10, 40)]
+        translation = camera_motion_from_anchors(current, reference, mode="translation")
+        self.assertEqual(translation["homography"], [[1., 0., 17.], [0., 1., 40.], [0., 0., 1.]])
+        similarity = camera_motion_from_anchors(current, reference, mode="similarity")
+        np.testing.assert_allclose(similarity["homography"], [[0., -1., 30.], [1., 0., 40.], [0., 0., 1.]])
+        self.assertEqual(camera_motion_from_anchors(current, reference, mode="perspective")["model"], "affine")
+
     def test_canvas_cache_and_live_anchor_preview(self):
         from types import SimpleNamespace
         from ui.operations.camera import OperationsCameraMixin
@@ -290,7 +466,7 @@ class CameraGeometryTests(unittest.TestCase):
                 return True
 
         w = Camera()
-        w.session = SimpleNamespace(max_frame=120, width=1920, height=1080)
+        w.session = SimpleNamespace(max_frame=120, width=1920, height=1080, video_path="test.avi")
         w.camera_anchor_count = 2
         w.camera_motion_keyframes = {1: [(10, 10), (80, 30)], 120: [(15, 20), (85, 40)]}
         w.camera_motion_by_frame = {}
@@ -326,7 +502,7 @@ class CameraGeometryTests(unittest.TestCase):
             self.assertIsInstance(row['x'], int)
         self.assertEqual(buffer.merge(initial, compact=True),
                          {1: [(0, 0), (8, 0)], 4: [(0, 0)],
-                          5: [(20, 0), (9, 0)], 7: [(20, 0)]})
+                          5: [(20, 0), (9, 0)], 7: [(20, 0)], 9: [(20, 0)]})
 
 class ReverseVideoTests(unittest.TestCase):
     def setUp(self):

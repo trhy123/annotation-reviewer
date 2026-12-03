@@ -210,7 +210,7 @@ class RecoveryMixin:
             self.idle_layer_cache.clear_memory()
 
     def schedule_idle_layer_cache(self, frame_id: int) -> None:
-        if not hasattr(self, "idle_layer_timer") or not self.idle_layer_cache_enabled() or self.timer.isActive():
+        if not hasattr(self, "idle_layer_timer") or not self.idle_layer_cache_enabled() or self.playback_is_running():
             return
         if not (self.trail_before_check.isChecked() or self.trail_after_check.isChecked()):
             return
@@ -238,10 +238,10 @@ class RecoveryMixin:
                 result = future.result()
                 if result is not None:
                     cache_key, layers = result
-                    self.idle_layer_cache.put(cache_key, layers, persist=True)
+                    self.idle_layer_cache.put(cache_key, layers, persist=not self.playback_is_running())
             except Exception as exc:
                 self.statusBar().showMessage(tr('Idle overlay cache skipped: {v0}', v0=(exc)), 4000)
-        if self.timer.isActive() or not self.idle_layer_cache_enabled():
+        if self.playback_is_running() or not self.idle_layer_cache_enabled():
             self.idle_layer_timer.stop()
             return
         if (
@@ -263,12 +263,16 @@ class RecoveryMixin:
         if self.idle_layer_cache.get(cache_key, allow_disk=False) is not None:
             return
         use_gpu_raster = bool(self.preview_gpu_overlay_enabled() and self.gpu_trail_raster_check.isChecked())
-        self._idle_layer_future = self._idle_layer_executor.submit(
-            lambda key=cache_key, items=copy.deepcopy(trails), target_shape=shape, workers=max(1, int(self.overlay_preview_workers_spin.value())), gpu=use_gpu_raster: (
-                key,
-                rasterize_vector_trails_to_layers(target_shape, items, workers=workers, use_gpu_raster=gpu),
+        workers = max(1, int(self.overlay_preview_workers_spin.value()))
+
+        def load_or_rasterize():
+            if self.idle_layer_cache.get(cache_key, allow_disk=True) is not None:
+                return None
+            return cache_key, rasterize_vector_trails_to_layers(
+                shape, trails, workers=workers, use_gpu_raster=use_gpu_raster,
             )
-        )
+
+        self._idle_layer_future = self._idle_layer_executor.submit(load_or_rasterize)
 
     def current_recovery_bout_id(self) -> str:
         metadata = getattr(self.session, "metadata", {}) or {}
@@ -345,6 +349,8 @@ class RecoveryMixin:
             "camera_undo_stack": copy.deepcopy(self.camera_undo_stack),
             "camera_redo_stack": copy.deepcopy(self.camera_redo_stack),
             "camera_anchor_count": int(self.camera_anchor_count),
+            "camera_anchor_names": list(self.camera_anchor_labels()),
+            "camera_motion_model": self.camera_motion_model_name(),
             "active_camera_anchor_index": int(self.active_camera_anchor_index),
             "selected_camera_anchor_index": self.selected_camera_anchor_index,
             "id_color_overrides": copy.deepcopy(self.id_color_overrides),
@@ -611,6 +617,8 @@ class RecoveryMixin:
             self.camera_undo_stack = copy.deepcopy(payload.get("camera_undo_stack", []))
             self.camera_redo_stack = copy.deepcopy(payload.get("camera_redo_stack", []))
             self.camera_anchor_count = max(1, min(8, int(payload.get("camera_anchor_count", 1))))
+            self.camera_anchor_names = list(payload.get("camera_anchor_names", []))
+            self.camera_motion_model = payload.get("camera_motion_model", "auto")
             self.active_camera_anchor_index = max(0, min(self.camera_anchor_count - 1, int(payload.get("active_camera_anchor_index", 0))))
             self.selected_camera_anchor_index = payload.get("selected_camera_anchor_index")
             self.id_color_overrides = copy.deepcopy(payload.get("id_color_overrides", {}))

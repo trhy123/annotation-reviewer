@@ -2,7 +2,7 @@ from __future__ import annotations
 from PySide6.QtCore import QObject
 from PySide6.QtCore import Signal
 from PySide6.QtCore import Slot
-from bisect import bisect_right
+from core.camera_geometry import camera_anchor_references, interpolate_available_camera_points
 from pathlib import Path
 from core.reviewer_core import V5AnnotationSession
 from typing import Any
@@ -17,6 +17,7 @@ def expand_camera_motion_for_save(
     frames: Iterable[int],
     keyframes: dict[int, list[tuple[int, int] | None]],
     anchor_count: int,
+    *, mode: str = "auto", threshold: float = 1.0,
 ) -> dict[int, tuple[int, int]]:
     """Expand compact Camera anchors off the GUI thread for CSV export."""
     count = max(1, int(anchor_count))
@@ -32,60 +33,16 @@ def expand_camera_motion_for_save(
             slot_points.append((int(point[0]), int(point[1])))
         samples.append((slot_frames, slot_points))
 
-    def slots_at(frame: int) -> list[tuple[int, int] | None]:
-        result: list[tuple[int, int] | None] = []
-        for slot_frames, slot_points in samples:
-            if not slot_frames:
-                result.append(None)
-                continue
-            position = bisect_right(slot_frames, int(frame))
-            if position <= 0:
-                result.append(slot_points[0])
-            elif position >= len(slot_frames):
-                result.append(slot_points[-1])
-            else:
-                left_frame, right_frame = (
-                    slot_frames[position - 1],
-                    slot_frames[position],
-                )
-                left_point, right_point = (
-                    slot_points[position - 1],
-                    slot_points[position],
-                )
-                ratio = (int(frame) - left_frame) / float(
-                    max(1, right_frame - left_frame)
-                )
-                result.append(
-                    (
-                        int(round(left_point[0] + (right_point[0] - left_point[0]) * ratio)),
-                        int(round(left_point[1] + (right_point[1] - left_point[1]) * ratio)),
-                    )
-                )
-        return result
-
-    if not keyframes:
+    present = [(keys, points) for keys, points in samples if keys]
+    if not present:
         return {}
-    reference = [point for point in slots_at(min(keyframes)) if point is not None]
-    if not reference:
-        return {}
-    reference_array = np.asarray(reference, dtype=np.float64)
-    motion: dict[int, tuple[int, int]] = {}
-    for frame in sorted({int(value) for value in frames}):
-        current = [point for point in slots_at(frame) if point is not None]
-        pair_count = min(len(current), len(reference))
-        if pair_count <= 0:
-            motion[int(frame)] = (0, 0)
-            continue
-        delta = np.mean(
-            np.asarray(current[:pair_count], dtype=np.float64)
-            - reference_array[:pair_count],
-            axis=0,
-        )
-        motion[int(frame)] = (
-            int(round(float(delta[0]))),
-            int(round(float(delta[1]))),
-        )
-    return motion
+    ordered_frames = sorted({int(frame) for frame in frames})
+    bounded = np.clip(ordered_frames, min(keys[0] for keys, _ in present), max(keys[-1] for keys, _ in present))
+    refs = camera_anchor_references(present, mode, threshold)
+    deltas = np.stack([interpolate_available_camera_points(bounded, keys, points) - ref
+                       for ref, (keys, points) in zip(refs, present)], axis=1)
+    offsets = np.nansum(deltas, axis=1) / np.maximum(np.isfinite(deltas[:, :, 0]).sum(axis=1)[:, None], 1)
+    return dict(zip(ordered_frames, map(tuple, np.rint(offsets).astype(int).tolist())))
 
 
 class CsvSaveWorker(QObject):
@@ -193,6 +150,7 @@ class CsvSaveWorker(QObject):
                     frames.dropna().astype(int).unique().tolist(),
                     keyframes,
                     int(self.camera_payload.get("anchor_count", 1)),
+                    mode=self.camera_payload.get("model", "auto"), threshold=self.camera_payload.get("threshold", 1),
                 )
             # Keep this vectorized.  Python lambdas here held the GIL once per
             # CSV row and could freeze the GUI even though save runs on a

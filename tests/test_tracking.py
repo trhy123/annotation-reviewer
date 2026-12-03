@@ -3,6 +3,7 @@ from pathlib import Path
 import copy
 import tempfile
 import unittest
+from unittest.mock import patch as mocked_patch
 
 import numpy as np
 import pandas as pd
@@ -11,7 +12,7 @@ from core.annotation_store import load_annotations, metadata as project_metadata
 from core.reviewer_core import V5AnnotationSession, EditCommand
 from tracking.tracking_models import TrackingBuffer, TrackingSettings, centered_box
 from tracking.tracking_engine import TrackingEngine
-from tracking.tracking_matcher import match_template
+from tracking.tracking_matcher import Match, match_template
 from tracking.tracking_predictor import KalmanPredictor
 from tracking.local_refine import EdgeAssist
 
@@ -122,6 +123,37 @@ class TrackingAlgorithmTests(unittest.TestCase):
         self.assertAlmostEqual(result.y, 62.5)
         self.assertGreater(result.best_score, .8)
         self.assertGreater(result.margin, .06)
+
+    def test_automatic_tracking_retains_the_full_rectangle_at_video_boundary(self):
+        patch = np.random.default_rng(10).integers(0, 255, (20, 24, 3), dtype=np.uint8)
+        original = np.zeros((80, 100, 3), dtype=np.uint8)
+        original[25:45, 3:27] = patch
+        crossed = np.zeros_like(original)
+        crossed[25:45, :17] = patch[:, 7:]
+        settings = TrackingSettings(search_mode='Follow', weight_mode='Fixed', evolution=1, tether=0)
+        engine = TrackingEngine(original, 1, dict(x=15, y=35, w=24, h=20), settings)
+        box, _, stop = engine.step(crossed, 2)
+        self.assertFalse(stop)
+        self.assertEqual(box, dict(x=5, y=35, w=24, h=20))
+        np.testing.assert_array_equal(engine.template, patch)
+        mostly_outside = np.zeros_like(original)
+        mostly_outside[25:45, :11] = patch[:, 13:]
+        outside, _, stop = engine.step(mostly_outside, 3)
+        self.assertFalse(stop)
+        self.assertEqual(outside, dict(x=-1, y=35, w=24, h=20))
+
+        cropped_key = TrackingEngine(crossed, 2, box, settings)
+        recovered, _, stop = cropped_key.step(original, 3)
+        self.assertFalse(stop)
+        self.assertEqual(recovered, dict(x=15, y=35, w=24, h=20))
+        # A full-window candidate can clear the score while failing the margin.
+        engine = TrackingEngine(original, 1, dict(x=15, y=35, w=24, h=20), replace(settings, threshold=.7))
+        ambiguous = Match(35., 35., .7, .69, .01)
+        with mocked_patch('tracking.tracking_engine.match_templates', return_value=[ambiguous]):
+            clipped, match, stop = engine.step(crossed, 2)
+        self.assertFalse(stop)
+        self.assertEqual(clipped, box)
+        self.assertGreaterEqual(match.second_score, ambiguous.best_score)
 
     def test_ambiguous_identical_targets_fail_margin(self):
         image, patch = scene(40, 50, duplicate=True)

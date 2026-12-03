@@ -61,6 +61,8 @@ _RECOVERY_CAMERA_KEYS = {
     "camera_undo_stack",
     "camera_redo_stack",
     "camera_anchor_count",
+    "camera_anchor_names",
+    "camera_motion_model",
     "active_camera_anchor_index",
     "selected_camera_anchor_index",
 }
@@ -597,6 +599,7 @@ class LayerDiskCache:
         self._memory: OrderedDict[str, list[tuple[np.ndarray, np.ndarray, float]]] = OrderedDict()
         self._keys: dict[str, Any] = {}
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reviewer-layer-cache")
+        self._write_future = None
         self._lock = threading.Lock()
 
     def configure(self, directory: Path, *, max_entries: int, max_mb: int) -> None:
@@ -656,7 +659,9 @@ class LayerDiskCache:
             self._keys[digest] = key
         self._trim_memory()
         if persist:
-            self._executor.submit(self._write_disk, digest, frozen)
+            with self._lock:
+                if self._write_future is None or self._write_future.done():
+                    self._write_future = self._executor.submit(self._write_disk, digest, frozen)
 
     def _trim_memory(self) -> None:
         with self._lock:

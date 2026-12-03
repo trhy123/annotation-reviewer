@@ -13,7 +13,7 @@ def candidate_search_channels(image, edge, settings):
 
 
 def candidate_positions(luma, gradient, image, template, edge, template_edge, settings, mask=None,
-                        *, search_channels=None):
+                        *, search_channels=None, eligible=None):
     h,w = template.shape[:2]
     responses = []
     if settings.candidate_strategy == 'Multi-channel':
@@ -41,6 +41,9 @@ def candidate_positions(luma, gradient, image, template, edge, template_edge, se
         responses = [np.round(response,5) for response in responses]
     if not responses:
         responses.append(np.round((luma+gradient)/2,5))
+    if eligible is not None:
+        for response in responses:
+            response[~eligible] = -1
     for index in range(max(1,min(128,int(settings.candidate_budget)))):
         response = responses[index%len(responses)]
         _,peak,_,location = cv2.minMaxLoc(response)

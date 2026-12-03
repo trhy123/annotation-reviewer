@@ -47,13 +47,15 @@ class Match:
 
 
 def search_region(image, center, width, height):
-    left = max(0, int(round(center[0] - width / 2)))
-    top = max(0, int(round(center[1] - height / 2)))
-    return image[top:top + height, left:left + width], left, top
+    left = int(round(center[0] - width / 2))
+    top = int(round(center[1] - height / 2))
+    right, bottom = max(0, left + width), max(0, top + height)
+    left, top = max(0, left), max(0, top)
+    return image[top:bottom, left:right], left, top
 
 
 def match_template(image, template, center, settings, *, executor=None):
-    if settings.rotation_range > 0 or settings.scale_range > 0:
+    if settings.rotation_range > 0 or settings.scale_range > 0 or settings.search_rotation:
         return match_pose(image, template, center, settings, executor=executor)
     return match_templates(image, (template,), center, settings, executor=executor)[0]
 
@@ -62,25 +64,20 @@ def match_templates(image, templates, center, settings, *, executor=None):
     """Share search features within the frame and keep results in template order."""
     if not templates:
         return []
-    if settings.rotation_range > 0 or settings.scale_range > 0:
+    if settings.rotation_range > 0 or settings.scale_range > 0 or settings.search_rotation:
         return _match_poses(image, templates, center, settings, executor=executor)
-    searches = {}
-    jobs = []
-    for template in templates:
-        th, tw = template.shape[:2]
-        size = max(tw, settings.search_width), max(th, settings.search_height)
-        if size not in searches:
-            roi, left, top = search_region(image, center, *size)
-            roi_features = features(roi) if roi.size else None
-            channels = candidate_search_channels(roi, roi_features[2], settings) if roi_features else None
-            searches[size] = roi, left, top, roi_features, channels
-        jobs.append((template, size))
+    size = max(2, int(settings.search_width)), max(2, int(settings.search_height))
+    roi, left, top = search_region(image, center, *size)
+    if not roi.size:
+        return [None] * len(templates)
+    roi_features = features(roi)
+    channels = candidate_search_channels(roi, roi_features[2], settings)
+    search = roi, left, top, roi_features, channels
 
-    def evaluate(job):
-        template, size = job
-        return _match_upright(template, size, searches[size], center, settings)
+    def evaluate(template):
+        return _match_upright(template, size, search, center, settings)
 
-    results = executor.map(evaluate, jobs) if executor and len(jobs) > 1 else map(evaluate, jobs)
+    results = executor.map(evaluate, templates) if executor and len(templates) > 1 else map(evaluate, templates)
     return list(results)
 
 
@@ -132,12 +129,15 @@ def pose_matrix(shape, angle, scale, center):
     return matrix
 
 
-def transformed_template(template, angle, scale):
-    h, w = template.shape[:2]
+def _rotated_size(w, h, angle, scale=1.):
     radians = np.deg2rad(angle)
     c, s = abs(np.cos(radians)), abs(np.sin(radians))
-    width = max(2, int(np.ceil(scale * (w*c + h*s) - 1e-6)))
-    height = max(2, int(np.ceil(scale * (h*c + w*s) - 1e-6)))
+    return scale * (w*c + h*s), scale * (h*c + w*s)
+
+
+def transformed_template(template, angle, scale):
+    h, w = template.shape[:2]
+    width, height = (max(2, int(np.ceil(size - 1e-6))) for size in _rotated_size(w, h, angle, scale))
     matrix = pose_matrix(template.shape, angle, scale, ((width-1)/2, (height-1)/2))
     transformed = cv2.warpAffine(template, matrix, (width, height), flags=cv2.INTER_LINEAR,
                                  borderMode=cv2.BORDER_REPLICATE)
@@ -162,7 +162,13 @@ def match_pose(image, template, center, settings, *, executor=None):
 def _match_poses(image, templates, center, settings, *, executor=None):
     """Share one pool for the coarse and refined poses of every enabled template."""
     sw, sh = max(2, int(settings.search_width)), max(2, int(settings.search_height))
-    roi, left, top = search_region(image, center, sw, sh)
+    search_angle = settings.search_rotation % 360.
+    if search_angle:
+        roi_w, roi_h = (int(np.ceil(size)) + 1 for size in _rotated_size(sw, sh, search_angle))
+        c, s = np.cos(np.deg2rad(search_angle)), np.sin(np.deg2rad(search_angle))
+    else:
+        roi_w, roi_h = sw, sh
+    roi, left, top = search_region(image, center, roi_w, roi_h)
     if min(roi.shape[:2]) < 3:
         return [None] * len(templates)
     gray, gradient, edge = features(roi)
@@ -181,6 +187,21 @@ def _match_poses(image, templates, center, settings, *, executor=None):
         valid = mask > 0
         if h > roi.shape[0] or w > roi.shape[1] or np.count_nonzero(valid) < 9:
             return []
+        eligible = None
+        if search_angle:
+            source_h, source_w = templates[index].shape[:2]
+            local_w, local_h = _rotated_size(source_w, source_h, angle - search_angle, scale)
+            limit_x, limit_y = (sw - local_w) / 2 + 1e-6, (sh - local_h) / 2 + 1e-6
+            if limit_x < 0 or limit_y < 0:
+                return []
+            # Test the full projected template in local search coordinates
+            # before any scoring channel can nominate a position.
+            dx = left + w / 2 - center[0] + np.arange(roi.shape[1] - w + 1)[None, :]
+            dy = top + h / 2 - center[1] + np.arange(roi.shape[0] - h + 1)[:, None]
+            eligible = np.abs(c*dx - s*dy) <= limit_x
+            eligible &= np.abs(s*dx + c*dy) <= limit_y
+            if not eligible.any():
+                return []
         tg, tm, te = features(target)
         if float(tg[valid].std()) < 1.:
             return []
@@ -190,14 +211,17 @@ def _match_poses(image, templates, center, settings, *, executor=None):
         target_edge = (te > 0) & valid
         matches = []
         for x, y in candidate_positions(luminance, gradients, roi, target, edge, te, settings, mask,
-                                        search_channels=channels):
+                                        search_channels=channels, eligible=eligible):
             patch = roi[y:y+h, x:x+w]
             color = color_similarity(patch,target_color,settings.color_method,mask)
             pe = (edge[y:y+h, x:x+w] > 0) & valid
             union = np.count_nonzero(pe | target_edge)
             edge_score = np.count_nonzero(pe & target_edge)/union if union else 0.
             px, py = left+x+w/2, top+y+h/2
-            motion = np.exp(-2*(((px-center[0])/sw)**2+((py-center[1])/sh)**2))
+            dx, dy = px-center[0], py-center[1]
+            if search_angle:
+                dx, dy = c*dx-s*dy, s*dx+c*dy
+            motion = np.exp(-2*((dx/sw)**2+(dy/sh)**2))
             score = float(weights @ [luminance[y, x], gradients[y, x], color, edge_score, motion])
             components = (float(luminance[y,x]), float(gradients[y,x]), color, edge_score, float(motion))
             matches.append(Match(px, py, score, 0., 0., float(angle), float(scale), w, h, components=components))

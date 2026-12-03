@@ -1496,8 +1496,10 @@ class OperationsEditMixin:
 
         def new_command(ranges, all_frames):
             params = {**scope, 'ranges': ranges, 'new_id': new_id}
-            if split and not all_frames and self.range_edit.text().strip().isdigit():
-                params['_directional_split'] = True
+            if split:
+                params['_split_action'] = True
+                if not all_frames and self.range_edit.text().strip().isdigit():
+                    params['_directional_split'] = True
             command = EditCommand('set_id', params)
             self.mark_command_scope(command, all_frames=all_frames)
             return command
@@ -1884,6 +1886,7 @@ class OperationsEditMixin:
                 return False
         if not self.prepare_for_annotation_edit():
             return False
+        first_box = auto_target and self.session.working_df.empty
         # Continuous controls staging.  Auto next only controls navigation and
         # must not select a different commit path.
         continuous_batch = bool(self.change_continuous_check.isChecked())
@@ -2066,6 +2069,10 @@ class OperationsEditMixin:
                     + "; ".join(manual_fields)
                 )
             if status_parts:
+                if first_box and commands:
+                    self.selected_track_ids = {tid}
+                    self.active_track_id = tid
+                    self.set_selection_id_edit_text(force=True)
                 if continuous_batch:
                     self._continuous_steps.append(dict(before=local_before,
                         after=self.continuous_snapshot(tid, ranges, auto_target),

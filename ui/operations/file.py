@@ -169,7 +169,7 @@ class OperationsFileMixin:
 
     def file_video_info_text(self) -> str:
         if self.session.video_path is None:
-            return ""
+            return tr("Annotation only") if self.session.annotation_path is not None else ""
         frames = int(self.session.total_frames or self.session.max_frame or 0)
         fps = safe_float(self.session.fps, math.nan)
         duration = float(frames) / fps if math.isfinite(fps) and fps > 0 else math.nan
@@ -287,7 +287,7 @@ class OperationsFileMixin:
         if camera_enabled and checked("camera_motion_hud_check"):
             overlays.append("Anchor HUD")
         if checked("camera_canvas_expand_check"):
-            overlays.append("Expanded motion canvas")
+            overlays.append("Fixed canvas")
         overlay_text = join_text(", ", (tr(label) for label in overlays)) if overlays else tr("none")
         return tr(' OVERLAY: {v0};  EXPORT: {v1} ({v2}), CRF={v3}', v0=(overlay_text), v1=(encoder), v2=(preset), v3=(quality))
 
@@ -1378,9 +1378,10 @@ class OperationsFileMixin:
             loaded.boutlist_field_mapping=self._boutlist_field_mapping
             from core.boutlist_fields import verification_field_names
             loaded._verification_fields = verification_field_names(self.verification_types)
-            for name in ('video_path','fps','total_frames','width','height','video_frame_count_verified'):
-                if hasattr(self.session,name):
-                    setattr(loaded,name,getattr(self.session,name))
+            if self.session.video_path is not None:
+                for name in ('video_path','fps','total_frames','width','height','video_frame_count_verified'):
+                    if hasattr(self.session,name):
+                        setattr(loaded,name,getattr(self.session,name))
             from core.annotation_import import source_entries, tag_loaded_sources
 
             def read(cancelled):
@@ -1396,23 +1397,13 @@ class OperationsFileMixin:
                 return annotation_meta, bout_record
 
             annotation_meta, bout_record = self.wait_document_load(DocumentLoadJob(read), generation)
-            bout_meta = self.essential_metadata_from_mapping(bout_record)
+            from core.markers import marker_definitions
+            bout_meta = self.essential_metadata_from_mapping(bout_record, marker_types=marker_definitions(loaded))
             alternative_meta = {}
             resolved_meta = self.resolve_metadata_conflicts(annotation_meta, bout_meta, alternatives=alternative_meta)
             from core.boutlist_fields import MATCH_ALIGNMENT_FIELDS
-            inherited_alignment = {key: resolved_meta[key] for key in MATCH_ALIGNMENT_FIELDS
-                                   if key not in annotation_meta and key in resolved_meta}
             name_fields = ('bout_id', 'trial_id')
             loaded._unit_name_boutlist_fields = tuple(key for key in name_fields if key in bout_meta)
-            bout_fields = set(bout_meta).difference(name_fields)
-            if (loaded._unit_name_boutlist_fields
-                    and bout_identifier(annotation_meta) != bout_identifier(resolved_meta)):
-                bout_fields.update(name_fields)
-            undo_point_overrides = {
-                key: value for key, value in resolved_meta.items()
-                if key in bout_fields and key not in inherited_alignment
-                and not boutlist_values_equal(key, annotation_meta.get(key), value)
-            }
             undo_state = loaded.loaded_undo_state
             loaded.loaded_undo_state = None
             configured={name.casefold() for name in self.class_names}
@@ -1426,18 +1417,20 @@ class OperationsFileMixin:
                 for name in missing:classes[max(classes,default=-1)+1]=name
                 apply_classes(self,classes)
             def prepare_loaded(cancelled):
-                if undo_state is None and any(loaded.metadata.get(key) != value for key, value in annotation_meta.items()):
-                    loaded.metadata.update(annotation_meta)
+                # Missing values may come from the Boutlist. They are part of
+                # the opening baseline, including when an undo archive exists.
+                if any(loaded.metadata.get(key) != value for key, value in resolved_meta.items()):
+                    loaded.metadata.update(resolved_meta)
                     loaded._load_metadata_values()
-                    loaded.rebuild()
-                    loaded.dirty = False
+                    if undo_state is None:
+                        loaded.rebuild()
+                        loaded.dirty = False
                 if cancelled():
                     raise InterruptedError('Loading cancelled.')
                 if undo_state is None:
                     tag_loaded_sources(loaded, path)
                 else:
-                    self.restore_saved_undo_data(loaded, undo_state, path)
-                    loaded.metadata.update(annotation_meta)
+                    self.restore_saved_undo_data(loaded, undo_state, path, opening_metadata=resolved_meta)
                 sources = source_entries(loaded.working_df)
                 if not loaded.working_df.empty:
                     groups = tuple((key, tuple(names)) for key, names in self.id_class_groups)
@@ -1506,16 +1499,13 @@ class OperationsFileMixin:
             self.set_manual_metadata_controls(self.manual_metadata)
             if undo_state is not None:
                 self.restore_saved_undo_state(undo_state, path, data_prepared=True)
-            match_meta = {key: annotation_meta[key] for key in MATCH_ALIGNMENT_FIELDS if key in annotation_meta}
-            # Legacy files may keep their alignment only in the Boutlist.
-            # Load those defaults before recording the project's clean state.
-            match_meta.update(inherited_alignment)
+            match_meta = {key: resolved_meta[key] for key in MATCH_ALIGNMENT_FIELDS if key in resolved_meta}
             self.apply_match_metadata(match_meta)
             if undo_state is None or not undo_state['camera_state'] or (
-                    {'camera_motion', 'camera_anchor_keyframes'} & annotation_meta.keys()):
+                    {'camera_motion', 'camera_anchor_keyframes'} & resolved_meta.keys()):
                 self.load_camera_motion_from_working_df(
-                    compact_override=annotation_meta.get('camera_anchor_keyframes'),
-                    resolved_enable=annotation_meta.get('camera_motion'),
+                    compact_override=resolved_meta.get('camera_anchor_keyframes'),
+                    resolved_enable=resolved_meta.get('camera_motion'),
                 )
             if not self._camera_picture_refs:
                 self._camera_timeline_base = copy.deepcopy(self.camera_motion_keyframes)
@@ -1523,8 +1513,6 @@ class OperationsFileMixin:
             self._undo_focus_snapshots.update({widget: (record[0], self.undo_widget_text(widget), {})
                                                for widget, record in self._undo_focus_snapshots.items()})
             loaded._saved_project_state = self.capture_project_state(frozen=True)
-            if undo_point_overrides:
-                self.apply_confirmed_bout_metadata(undo_point_overrides, reason="Imported from Boutlist", refresh=False)
             self.update_history_table()
             self.cache_loaded_ids_summary(loaded)
             index = self.video_pts_index
@@ -1536,7 +1524,8 @@ class OperationsFileMixin:
             self.refresh_bounds()
             self.finish_scale_edit_ui()
             self.schedule_overlay_snapshot_rebuild("Annotation loaded")
-            self.show_frame(max(1, min(self.current_frame, self.session.max_frame)), update_panels=True)
+            start = self.session.min_frame if self.session.video_path is None else self.current_frame
+            self.show_frame(max(1, min(start, self.session.max_frame)), update_panels=True)
             self.update_marker_table()
             self.update_info_events_table()
             self.update_window_title()
@@ -2004,6 +1993,10 @@ class OperationsFileMixin:
         self.session.boutlist_path = Path(boutlist_path)
         if video_path is not None:
             self.session.set_video_info(video_path, fps=fps, total_frames=total_frames, width=width, height=height)
+        else:
+            self.timer.stop()
+            self.set_playback_state(PlaybackState.PAUSED)
+            self.canvas.set_image(QImage())
         self.session.metadata.update(video_metadata)
         for field_name, value in session_metadata_fields.items():
             setattr(self.session, field_name, value)
@@ -2036,7 +2029,7 @@ class OperationsFileMixin:
         self.show_frame(max(1, min(int(self.current_frame), int(self.session.max_frame))), update_panels=True)
         self.update_window_title()
         self.update_file_panel()
-        self.statusBar().showMessage(tr("Closed annotation; video remains open"))
+        self.statusBar().showMessage(tr("Closed annotation; video remains open" if video_path else "Closed annotation"))
 
     def close_current_video(self) -> None:
         if self.annotation_commit_busy():
@@ -2122,8 +2115,9 @@ class OperationsFileMixin:
 
     def export_canvas_size(self):
         geometry = self.camera_canvas_geometry() if self.camera_expanded_canvas_enabled() else None
-        return (max(1, int((geometry or {}).get('width', self.session.width or 1))),
-                max(1, int((geometry or {}).get('height', self.session.height or 1))))
+        if geometry:
+            return int(geometry['width']), int(geometry['height'])
+        return self.session.annotation_view_size()
 
     def reset_export_selection(self):
         if self.export_settings_dialog is not None:
@@ -2156,7 +2150,7 @@ class OperationsFileMixin:
             analysis_end=self.session.effective_analysis_end(),
             selection=self.export_selection, canvas_size=self.export_canvas_size())
         self.export_settings_dialog = dialog
-        dialog.crop_pick_btn.setEnabled(self.session.video_path is not None)
+        dialog.crop_pick_btn.setEnabled(bool(self.session.video_path or self.session.annotation_path))
         if for_export:
             dialog.buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr('Export'))
         dialog.previewChanged.connect(self.preview_export_selection)
@@ -2673,8 +2667,8 @@ class OperationsFileMixin:
     def export_video(self) -> None:
         if self.defer_until_picture_index("export_video"):
             return
-        if self.session.video_path is None or self.session.working_df.empty:
-            QMessageBox.warning(self, tr('Cannot export'), tr('Open both video and annotation database first.'))
+        if self.session.working_df.empty:
+            QMessageBox.warning(self, tr('Cannot export'), tr('Open or create annotations first.'))
             return
         if self.export_thread is not None and self.export_thread.isRunning():
             QMessageBox.information(self, tr('Export running'), tr('An export is already running.'))
@@ -2686,8 +2680,8 @@ class OperationsFileMixin:
             return
         if not self.finish_tracking():
             return
-        if self.session.video_path is None or self.session.working_df.empty:
-            QMessageBox.warning(self, tr("Cannot export"), tr("Open both video and annotation database first."))
+        if self.session.working_df.empty:
+            QMessageBox.warning(self, tr("Cannot export"), tr("Open or create annotations first."))
             return
         if self.export_thread is not None and self.export_thread.isRunning():
             QMessageBox.information(self, tr("Export running"), tr("An export is already running."))
@@ -2695,11 +2689,8 @@ class OperationsFileMixin:
         stamp = time.strftime("%Y%m%d_%H%M%S")
         csv_stamp = self.current_annotation_timestamp() or stamp
         default_name = f"{self.clean_annotation_save_stem()}_annotations_{csv_stamp}_{stamp}.mp4"
-        fallback_export_dir = (
-            self.session.video_path.parent
-            if self.session.video_path is not None
-            else SCRIPT_DIR
-        )
+        source_path = self.session.video_path or self.session.annotation_path
+        fallback_export_dir = source_path.parent if source_path else SCRIPT_DIR
         export_dir = Path(self.remembered_dir("paths/last_export_dir", fallback_export_dir))
         out_path, _ = QFileDialog.getSaveFileName(self, tr("Export annotated video"), str(export_dir / default_name), tr("MP4 files (*.mp4);;All files (*.*)"))
         if not out_path:
@@ -2799,6 +2790,7 @@ class OperationsFileMixin:
             "display_options": display_options,
             "ffmpeg_path": ffmpeg_path,
             "frame_ranges": frame_ranges,
+            "playback_speed": self.playback_speed(),
             "_run_in_process": True,
             "_trail_alpha_bucket_step": int(self.trail_alpha_bucket_spin.value()) if hasattr(self, "trail_alpha_bucket_spin") else 16,
             "_trail_color_bucket_step": int(self.trail_color_bucket_spin.value()) if hasattr(self, "trail_color_bucket_spin") else 16,
@@ -2807,11 +2799,14 @@ class OperationsFileMixin:
         thread = QThread(self)
         relay = VideoExportGuiRelay(self)
         export_video_info = self.session.video_info()
+        if self.session.video_path is None:
+            export_video_info["width"], export_video_info["height"] = self.session.annotation_view_size()
+            export_video_info["total_frames"] = self.session.max_frame
         export_video_info["frame_markers"] = self.frame_hud_markers()
         export_video_info["info_events"] = self.compact_session_events()
         export_video_info["event_types"] = self.event_type_map()
         worker = VideoExportWorker(
-            Path(self.session.video_path),
+            self.session.video_path,
             self.session.working_df,
             export_video_info,
             output_path,
@@ -2824,9 +2819,14 @@ class OperationsFileMixin:
         self.export_progress_dialog = progress
 
         def cleanup_export() -> None:
+            # Retain the Python wrapper until Qt has deleted the worker and
+            # completed the thread teardown.
+            thread.wait()
             self.export_thread = None
             self.export_worker = None
             self.export_gui_relay = None
+            relay.deleteLater()
+            thread.deleteLater()
 
         def on_finished(path_text: str) -> None:
             self.last_export_path = Path(path_text)
@@ -2890,7 +2890,7 @@ class OperationsFileMixin:
                         )
 
         thread.started.connect(worker.run)
-        progress.cancelRequested.connect(worker.cancel)
+        progress.cancelRequested.connect(worker.cancel, Qt.ConnectionType.DirectConnection)
         worker.warning.connect(self.report_video_export_warning, Qt.ConnectionType.QueuedConnection)
         worker.progress.connect(
             relay.accept_progress,
@@ -2909,11 +2909,9 @@ class OperationsFileMixin:
         relay.failed.connect(on_failed)
         relay.finished.connect(thread.quit)
         relay.failed.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        worker.failed.connect(worker.deleteLater)
-        thread.finished.connect(relay.deleteLater)
-        thread.finished.connect(cleanup_export)
-        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(relay.accept_thread_finished, Qt.ConnectionType.QueuedConnection)
+        relay.threadFinished.connect(cleanup_export)
         thread.start()
 
     @Slot(str)

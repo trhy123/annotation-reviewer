@@ -319,7 +319,7 @@ class PlaybackMixin:
         return str(self.settings.value("playback/render_mode", "mpv_gl")).strip().lower()
 
     def native_playback_enabled(self) -> bool:
-        return self.mpv_gl_playback_enabled() and not self.reverse_playback_active()
+        return self.session.video_path is not None and self.mpv_gl_playback_enabled() and not self.reverse_playback_active()
 
     def playback_frame_policy(self) -> str:
         if hasattr(self, "playback_no_drop_check"):
@@ -525,6 +525,7 @@ class PlaybackMixin:
     def start_mpv_gl_player(self, path: Path) -> bool:
         self.set_playback_state(PlaybackState.LOADING)
         options = self.native_preview_options(path)
+        options["speed"] = str(self.playback_speed())
         if self.mpv_gl_renderer is not None:
             try:
                 for key, value in options.items():
@@ -557,7 +558,6 @@ class PlaybackMixin:
             self.show_canvas_surface()
             self.canvas.prepare_mpv_gl_renderer(renderer)
             renderer.loadfile(path)
-            renderer.set_speed(self.playback_speed())
             renderer.set_paused(True)
             self.apply_native_playback_policy()
             self.sync_player_view_to_canvas()
@@ -600,7 +600,7 @@ class PlaybackMixin:
         if not hasattr(self, "canvas"):
             return
         self.sync_reverse_playback_state()
-        if self.mpv_gl_playback_enabled():
+        if self.mpv_gl_playback_enabled() and self.session.video_path is not None:
             self.canvas.set_video_dimensions(int(self.session.width or 1), int(self.session.height or 1))
             self.canvas.set_native_video_mode(self.mpv_gl_renderer is not None)
             if self.mpv_gl_renderer is not None:
@@ -615,7 +615,7 @@ class PlaybackMixin:
             self.stop_mpv_gl_player()
             self.canvas.set_native_video_mode(False)
             self.show_canvas_surface()
-            if restart and self.session.video_path is not None:
+            if restart and (self.session.video_path is not None or self.session.annotation_path is not None):
                 self.show_frame(int(self.current_frame), update_panels=False)
 
     def set_navigation_widgets_to_frame(self, frame: int) -> None:
@@ -923,6 +923,8 @@ class PlaybackMixin:
         self.native_seek_frame(int(self.current_frame))
 
     def toggle_play(self) -> None:
+        if self.session.video_path is None and self.session.annotation_path is None:
+            return
         if hasattr(self, "tracking_controller"):
             self.tracking_controller.navigation()
         if self.playback_is_running():
@@ -983,7 +985,10 @@ class PlaybackMixin:
         self.play_start_frame = play_from_frame
         self.play_last_target = play_from_frame
         self.play_next_due_time = time.perf_counter() + self.playback_interval_sec()
-        if not self.native_playback_enabled():
+        if self.session.video_path is None:
+            if play_from_frame != int(self.current_frame):
+                self.show_frame(play_from_frame, update_panels=True)
+        elif not self.native_playback_enabled():
             if self.reverse_playback_active():
                 self.native_set_paused(True)
                 self.canvas.set_mpv_direct_render(False)
@@ -1307,7 +1312,7 @@ class PlaybackMixin:
         reverse = self.reverse_playback_active()
         direction = -1 if reverse else 1
         native_playback = self.native_playback_enabled()
-        decode_warmup = not native_playback and (
+        decode_warmup = self.session.video_path is not None and not native_playback and (
             getattr(self, 'reverse_playback_warmup', False) if reverse else
             realtime and getattr(self.decode_queue, 'forward_warmup', False)
         )
@@ -1462,6 +1467,10 @@ class PlaybackMixin:
                 # mpvFrameReady commits the matching Overlay/HUD.
             else:
                 self.show_frame(target, update_panels=False)
+            self.schedule_next_playback_tick()
+            return
+        if self.session.video_path is None:
+            self.show_frame(target, update_panels=False)
             self.schedule_next_playback_tick()
             return
         allow_frame_skip = bool(realtime)

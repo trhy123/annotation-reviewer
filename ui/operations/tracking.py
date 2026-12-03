@@ -611,7 +611,7 @@ class OperationsTrackingMixin:
         self.command_mode_tabs.setCurrentWidget(ctrl.panel)
         ctrl.panel.subtabs.setCurrentIndex(0)
         if not ctrl.armed:
-            ctrl.arm_keyframe()
+            ctrl.arm_keyframe(reuse_existing=False)
 
     def schedule_tracking_overlay_refresh(self):
         if hasattr(self, '_tracking_overlay_refresh') and not self._tracking_overlay_refresh.isActive():
@@ -629,11 +629,10 @@ class OperationsTrackingMixin:
                 ctrl.panel.track_id.setText(str(ctrl.completed_track_id) if ctrl.completed_track_id is not None else '')
                 self._tracking_selection_id = None
             return
-        rows = self.session.frame_rows(self.current_frame)
-        rows = rows[rows.track_id == self.active_track_id] if 'track_id' in rows else rows.iloc[:0]
-        if rows.empty:
+        seed, nearest = ctrl.continuation_rows(self.active_track_id)
+        row = seed if seed is not None else nearest
+        if row is None:
             return
-        row = rows.iloc[0]
         ctrl.panel.track_id.setText(str(int(self.active_track_id)))
         self._tracking_selection_id = int(self.active_track_id)
         ctrl.panel.manual_width.setValue(round(float(row['w'])))
@@ -763,6 +762,7 @@ class OperationsTrackingMixin:
         for edit, source in ((width, panel.manual_width), (height, panel.manual_height)):
             edit.setRange(1, 65535)
             edit.setValue(source.value())
+        initial_size = width.value(), height.value()
         assist = QComboBox()
         assist.addItems([panel.assist.itemText(i) for i in range(panel.assist.count())])
         assist.setCurrentText(panel.assist.currentText())
@@ -794,9 +794,22 @@ class OperationsTrackingMixin:
             exists = valid and bool(text) and int(text) in self.session.track_index
             note.setText(tr(help_message('tracking.setup_existing') if exists else ''))
 
+        def suggest_size():
+            text = track_id.text().strip()
+            w, h = initial_size
+            if text.isdecimal() and int(text) in self.session.track_index:
+                seed, nearest = self.tracking_controller.continuation_rows(int(text))
+                row = seed if seed is not None else nearest
+                if row is not None:
+                    w, h = round(float(row['w'])), round(float(row['h']))
+            width.setValue(w)
+            height.setValue(h)
+
         track_id.textChanged.connect(validate)
+        track_id.textChanged.connect(suggest_size)
         class_name.currentTextChanged.connect(validate)
         validate()
+        suggest_size()
         track_id.selectAll()
         track_id.setFocus()
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -900,7 +913,7 @@ class OperationsTrackingMixin:
         panel.confirm_id.setEnabled(camera or ctrl.buffer is None)
         panel.assist.setEnabled(not camera)
         if hasattr(self, 'camera_track_anchor_btn'):
-            for widget in (self.camera_track_anchor_btn, self.camera_anchor_count_combo, self.camera_active_anchor_combo,
+            for widget in (self.camera_track_anchor_btn, self.camera_anchor_count_combo, self.camera_active_anchor_combo, self.camera_motion_model_combo,
                            self.camera_motion_add_frame_btn, self.camera_motion_clear_frame_btn, self.camera_motion_clear_all_btn, self.camera_motion_auto_btn, self.camera_motion_table):
                 widget.setEnabled(not camera)
         panel.cancel.setEnabled(ctrl.buffer is not None)
@@ -986,7 +999,7 @@ class OperationsTrackingMixin:
 
     def confirm_tracking_overwrite(self, frame):
         ctrl = self.tracking_controller
-        track_id = f"Camera Anchor {ctrl.camera_anchor+1}" if ctrl.camera_anchor is not None else ctrl.buffer.track_id
+        track_id = self.camera_anchor_name(ctrl.camera_anchor) if ctrl.camera_anchor is not None else ctrl.buffer.track_id
         return QMessageBox.question(self, tr("Overwrite existing positions"),
             tr('Track ID {v0} already has a position at frame {v1}.\n\nAllow this Auto run to replace existing positions? Pausing ends this permission. Other IDs are unaffected; Undo restores previous positions.\n\nEnable Overwrite to allow this without asking on future runs.', v0=(track_id), v1=(frame)),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes

@@ -23,6 +23,7 @@ class PlaybackAudio:
         self.last_pts = None
         self.rate = None
         self.volume = None
+        self.reverse = None
         self.timer = QTimer(window)
         self.timer.setInterval(60)
         self.timer.timeout.connect(self.update)
@@ -57,11 +58,11 @@ class PlaybackAudio:
         self.source = None
         self.failed_source = None
         self.playing = False
-        self.frame = self.rate = self.volume = self.last_pts = None
+        self.frame = self.rate = self.volume = self.last_pts = self.reverse = None
 
     def update(self):
         w = self.window
-        if (w.playback_state != PlaybackState.PLAYING or w.reverse_playback_active()
+        if (w.playback_state != PlaybackState.PLAYING
                 or w.timeline_seek_resume_intent is not None or not w.session.video_path):
             self.pause()
             return
@@ -77,13 +78,16 @@ class PlaybackAudio:
             if self.playing and now - self.last_advance > max(.3, 3 * w.playback_interval_sec()):
                 self.pause()
             return
-        backwards = frame < self.frame
+        reverse = w.reverse_playback_active()
+        direction = "backward" if reverse else "forward"
+        direction_changed = self.reverse != reverse
+        discontinuity = (frame - self.frame) * (-1 if reverse else 1) < 0
         self.frame = frame
         pts = w.frame_to_video_pts(frame)
         rate = w.playback_speed()
         if (w.playback_preserves_every_frame() and self.last_pts is not None
-                and not backwards and now - self.last_advance > 0):
-            measured = min(rate, max(.01, (pts - self.last_pts) / (now - self.last_advance)))
+                and not discontinuity and not direction_changed and now > self.last_advance):
+            measured = min(rate, max(.01, abs(pts - self.last_pts) / (now - self.last_advance)))
             rate = .7 * (self.rate or measured) + .3 * measured
         self.last_pts, self.last_advance = pts, now
         try:
@@ -97,12 +101,19 @@ class PlaybackAudio:
                 self.player = LibMpvOpenGLRenderer(dll, options={
                     "vo": "null", "vid": "no", "aid": "auto", "audio-pitch-correction": "yes",
                     "af": "scaletempo2=min-speed=0.01:max-speed=100",
-                    "audio-buffer": ".15",
+                    "audio-buffer": ".15", "play-direction": direction,
+                    "cache": "yes", "demuxer-max-bytes": "16MiB", "demuxer-max-back-bytes": "8MiB",
                 })
                 self.source = source
+                self.reverse = reverse
                 self.rate = self.volume = None
                 self.playing = False
                 self.player.loadfile(source)
+            elif direction_changed:
+                self.player.set_paused(True)
+                self.player.set_string_property("play-direction", direction)
+                self.reverse = reverse
+                self.playing = False
             volume = w.preview_volume_spin.value()
             if volume != self.volume:
                 self.player.set_double_property("volume", volume)
@@ -120,7 +131,7 @@ class PlaybackAudio:
             start = self.player.get_double_property("demuxer-start-time")
             if index is not None and index.raw_pts and math.isfinite(start):
                 pts += index.raw_pts[0] - start
-            if not self.playing or backwards or (now - self.last_sync > .3 and abs(audio_pts - pts) > .18):
+            if not self.playing or discontinuity or (now - self.last_sync > .3 and abs(audio_pts - pts) > .18):
                 self.player.seek_pts(pts)
                 self.last_sync = now
             if not self.playing:

@@ -41,7 +41,7 @@ def _export_video_process_entry(payload: dict[str, Any], progress_queue: Any, ca
         kwargs["warning_callback"] = lambda message: progress_queue.put(("warning", str(message)))
         kwargs["progress_callback"] = callback
         export_annotated_video(
-            Path(payload["video_path"]),
+            payload["video_path"],
             payload["df"],
             dict(payload.get("video_info", {})),
             Path(payload["output_path"]),
@@ -60,14 +60,14 @@ class VideoExportWorker(QObject):
 
     def __init__(
         self,
-        video_path: Path,
+        video_path: Path | None,
         df: pd.DataFrame,
         video_info: dict[str, Any],
         output_path: Path,
         kwargs: dict[str, Any],
     ):
         super().__init__()
-        self.video_path = Path(video_path)
+        self.video_path = Path(video_path) if video_path is not None else None
         self.df = df.copy()
         self.video_info = dict(video_info)
         self.output_path = Path(output_path)
@@ -119,7 +119,7 @@ class VideoExportWorker(QObject):
         cancel_event = ctx.Event()
         self.process_cancel_event = cancel_event
         payload = {
-            "video_path": str(self.video_path),
+            "video_path": str(self.video_path) if self.video_path is not None else None,
             "df": self.df,
             "video_info": self.video_info,
             "output_path": str(self.output_path),

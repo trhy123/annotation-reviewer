@@ -15,6 +15,30 @@ SOURCE_REPOSITORY = 'trhy123/annotation-reviewer'
 PUBLIC_REPOSITORY = 'trhy123/annotation-reviewer-release'
 DESCRIPTION_PREFIX = '动物行为标注审阅与编辑工具 Annotation Reviewer 在开放源代码之前的试用通道'
 PUBLIC_FILES = ('README.md', 'README_zh.md', 'release-manifest.json')
+PUBLIC_EXAMPLE_FILES = frozenset('examples/analysis_example/' + name for name in (
+    '.gitignore',
+    'README.md',
+    'ANALYSIS_GUIDE.md',
+    'IMPLEMENTATION_STATUS.md',
+    'requirements.txt',
+    'boutlist.csv',
+    'analysis_config.json',
+    'generate_demo.py',
+    'analyze_samples.py',
+    'aggregate_statistics.py',
+    'run_all.bat',
+    'run_analysis.bat',
+    'run_statistics.bat',
+    'utils/__init__.py',
+    'utils/readers.py',
+    'utils/preprocessing.py',
+    'utils/movement.py',
+    'utils/spatial.py',
+    'utils/direction.py',
+    'utils/qc.py',
+    'utils/runtime.py',
+    'tests/test_core.py',
+))
 MANUAL_ZH = 'docs/zh/00_操作手册.md'
 MANUAL_EN = 'docs/en/00_Annotation_Reviewer_User_Manual.md'
 ARCHIVE_NAME = re.compile(r'AnnotationReviewer-[A-Za-z0-9_.+-]+\.(?:zip|7z)(?:\.part-[0-9]+)?\Z')
@@ -127,7 +151,7 @@ def tracked_files(folder, ref, *paths):
 
 def public_path(name):
     # Accept previously published files here so write_documents can remove them.
-    return (name in PUBLIC_FILES or name in ('ARCHITECTURE.md','translations/ui_text.csv','translations/zh_CN.json') or name.startswith('docs/') or
+    return (name in PUBLIC_FILES or name in PUBLIC_EXAMPLE_FILES or name in ('ARCHITECTURE.md','translations/ui_text.csv','translations/zh_CN.json') or name.startswith('docs/') or
             (name.startswith('packaging/') and PurePosixPath(name).suffix.lower() in ('.ico', '.png')))
 
 
@@ -144,8 +168,8 @@ def description(source_description):
 
 def documents(source, commit, ref, tag, source_description):
     files = {}
-    for name, blob in tracked_files(source, commit, 'docs', 'README.md', 'README_zh.md', 'packaging','translations/zh_CN.json'):
-        if PurePosixPath(name).name.casefold() == 'architecture.md':
+    for name, blob in tracked_files(source, commit, 'docs', 'README.md', 'README_zh.md', 'packaging', 'translations/zh_CN.json', 'examples/analysis_example'):
+        if not public_path(name) or PurePosixPath(name).name.casefold() == 'architecture.md':
             continue
         if name.startswith('packaging/') and PurePosixPath(name).suffix.lower() not in ('.ico', '.png'):
             continue

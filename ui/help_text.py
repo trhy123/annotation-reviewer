@@ -12,11 +12,13 @@ class ComboContentTips(QObject):
             index = self.parent().view().indexAt(event.pos())
             text = str(index.data(Qt.ItemDataRole.DisplayRole) or '') if index.isValid() else ''
             detail = index.data(Qt.ItemDataRole.ToolTipRole) if index.isValid() else None
-            if detail and detail != text:
-                text += '\n\n' + str(detail)
             if text:
-                display=getattr(self.parent(),'displayText',tr)
-                QToolTip.showText(event.globalPos(), display(text), view)
+                display = getattr(self.parent(), 'displayText', tr)
+                title = display(text)
+                detail = tr(str(detail)) if detail else ''
+                if detail and detail not in {text, title}:
+                    title += '\n\n' + detail
+                QToolTip.showText(event.globalPos(), title, view)
             else:
                 QToolTip.hideText()
             return True
@@ -622,8 +624,8 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
  'data.display.pick_progress_check': 'Hover the progress bar to mark the nearest trajectory point within the '
                                      'picking range without seeking. Trail visibility, length and trail frame-range limits do not restrict this feedback. Prefer the active ID when frame '
                                      'distances tie.',
- 'data.display.camera_canvas_expand_check': 'Place frames on a black canvas large enough for camera-motion '
-                                            'offsets.',
+ 'data.display.camera_canvas_expand_check': 'Fix the background, Axis and grid in the viewer. The video moves on a '
+                                            'canvas that accommodates camera-motion offsets.',
  'data.display.overlay_preview_backend_combo': 'OpenGL uses the active OpenGL driver (NVIDIA, AMD, or Intel) '
                                                'for retained geometry and glyph sprites. Qt raster uses the '
                                                'legacy QPainter/OpenCV composition path and can optionally '
@@ -935,7 +937,7 @@ TEXT.update({
     'display.hud.outline_color': 'Outline color for this HUD type in preview and exported video.',
     'display.hud.outline_width': 'Outline thickness in pixels. Zero disables the outline.',
     'export.crop_x': 'X coordinate of the left edge of the exported picture region, measured in output-canvas pixels before cropping. Zero is the left edge of the full canvas.',
-    'export.picture_range': 'Output-canvas region included in the exported video. The default covers the full picture, including Expanded motion canvas when enabled. Coordinates are measured before cropping. This selection belongs to the current video and is not saved in settings.ini.',
+    'export.picture_range': 'Output-canvas region included in the exported video. The default covers the full picture, including the expanded area in Fixed canvas mode. Coordinates are measured before cropping. This selection belongs to the current video and is not saved in settings.ini.',
     'export.crop_y': 'Y coordinate of the top edge of the exported picture region, measured in output-canvas pixels before cropping. Zero is the top edge of the full canvas.',
     'export.crop_w': 'Width of the exported picture region in pixels. Odd output sizes receive one padding pixel for YUV 4:2:0 encoding.',
     'export.crop_h': 'Height of the exported picture region in pixels. Odd output sizes receive one padding pixel for YUV 4:2:0 encoding.',

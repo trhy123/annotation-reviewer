@@ -463,6 +463,15 @@ class OrdinalDecoderTests(unittest.TestCase):
                 self.assertEqual(reads.call_count,12)
         finally:reader.release()
 
+    def test_accurate_seek_starts_earlier_and_preserves_picture_identity(self):
+        reader = OrdinalVideoCapture(self.path, prefer_ffmpeg=True, seek_mode='accurate')
+        try:
+            with patch.object(reader, '_start_pipe', wraps=reader._start_pipe) as starts:
+                np.testing.assert_array_equal(reader.read_frame(31), self.pictures[30])
+                self.assertEqual([call.kwargs['seek_margin'] for call in starts.call_args_list], [1.])
+        finally:
+            reader.release()
+
     def test_close_seek_retries_safe_margin_when_it_lands_after_target(self):
         reader=OrdinalVideoCapture(self.path,prefer_ffmpeg=True)
         actual_read=reader._pipe_read

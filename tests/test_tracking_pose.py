@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 from PySide6.QtWidgets import QApplication
 
-from tracking.tracking_matcher import match_template, transformed_template
+from tracking.tracking_matcher import match_template, search_region, transformed_template
 from tracking.tracking_engine import TrackingEngine
 from tracking.tracking_models import TrackingBuffer, TrackingSettings
 from tracking.tracking_worker import TrackingWorker
@@ -152,6 +152,43 @@ class PoseMatcherTests(unittest.TestCase):
         self.assertLessEqual(result.width, 28)
         self.assertLessEqual(result.height, 22)
         self.assertAlmostEqual(result.scale, .8, delta=.06)
+
+    def test_rotated_search_ranks_only_footprints_inside_the_region(self):
+        # The second identical target lies in the enclosing crop, outside the
+        # rotated rectangle. It must not lower the accepted target's margin.
+        center = (90., 70.)
+        angle = 40.
+        c, s = np.cos(np.deg2rad(angle)), np.sin(np.deg2rad(angle))
+        expected = (center[0] - 32*c, center[1] + 32*s)
+        outside = (center[0] + 14*c + 31*s, center[1] - 14*s + 31*c)
+        image = np.maximum(scene(self.template, angle, center=expected),
+                           scene(self.template, angle, center=outside))
+        settings = TrackingSettings(
+            rotation_range=40, search_rotation=angle, search_width=124, search_height=42,
+            candidate_strategy="Multi-channel",
+        )
+        result = match_template(image, self.template, center, settings)
+        self.assertGreater(result.best_score, .8)
+        self.assertGreater(result.margin, .15)
+        self.assertAlmostEqual(result.x, expected[0], delta=1.)
+        self.assertAlmostEqual(result.y, expected[1], delta=1.)
+        self.assertEqual(result.rotation, angle)
+
+    def test_search_at_top_left_is_clipped_in_place(self):
+        image = scene(self.template)
+        crop, left, top = search_region(image, (4., 4.), 20, 12)
+        self.assertEqual((left, top), (0, 0))
+        np.testing.assert_array_equal(crop, image[:10, :14])
+        self.assertIsNone(match_template(image, self.template, (90, 70),
+                                         TrackingSettings(search_width=20, search_height=12)))
+
+    def test_rotated_search_matches_visible_target_in_clipped_region(self):
+        image = scene(self.template, -90, center=(13, 55))
+        result = match_template(image, self.template, (8, 55), TrackingSettings(
+            rotation_range=90, search_rotation=-90, search_width=95, search_height=40,
+        ))
+        self.assertGreater(result.best_score, .8)
+        self.assertEqual((result.x, result.y, result.rotation), (13., 55., -90.))
 
     def test_evolution_stays_in_keyframe_coordinates_without_compounding_scale(self):
         settings = TrackingSettings(rotation_range=60, scale_range=.3, evolution=.35, tether=.1, threshold=.65)

@@ -39,6 +39,7 @@ def resolve_libmpv_library(path_text: str = "") -> str | None:
     return None
 
 
+MPV_FORMAT_STRING = 1
 MPV_FORMAT_FLAG = 3
 
 
@@ -188,9 +189,14 @@ class LibMpvOpenGLRenderer:
         number = ctypes.c_double(float(value))
         self.check(self.lib.mpv_set_property(self.handle, name.encode("utf-8"), MPV_FORMAT_DOUBLE, ctypes.byref(number)), f"set property {name}")
 
+    def set_string_property(self, name: str, value: str) -> None:
+        text = ctypes.c_char_p(value.encode("utf-8"))
+        self.check(self.lib.mpv_set_property(self.handle, name.encode("utf-8"), MPV_FORMAT_STRING,
+                                             ctypes.byref(text)), f"set property {name}")
+
     def get_string_property(self, name: str) -> str:
         value = ctypes.c_char_p()
-        rc = self.lib.mpv_get_property(self.handle, name.encode("utf-8"), 1, ctypes.byref(value))
+        rc = self.lib.mpv_get_property(self.handle, name.encode("utf-8"), MPV_FORMAT_STRING, ctypes.byref(value))
         if rc < 0:
             return ""
         try:
@@ -347,7 +353,7 @@ class LibMpvOpenGLRenderer:
         self.set_flag_property("pause", bool(paused))
 
     def set_speed(self, speed: float) -> None:
-        self.set_double_property("speed", max(0.01, float(speed)))
+        self.set_string_property("speed", str(max(0.01, float(speed))))
 
     def close(self) -> None:
         if self.render_ctx:

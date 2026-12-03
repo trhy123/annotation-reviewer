@@ -121,6 +121,19 @@ class TrackingSetupTableTests(unittest.TestCase):
         w.sync_tracking_selection()
         self.assertEqual(ctrl.panel.track_id.text(),'123')
 
+    def test_selected_id_in_a_gap_supplies_nearest_box_dimensions(self):
+        w, ctrl = self.w, self.w.tracking_controller
+        last = w.session.track_rows(1).iloc[-1]
+        w.current_frame = int(last["frame"]) + 10
+        w.active_track_id = 1
+        ctrl.panel.track_id.clear()
+        ctrl.panel.manual_width.setValue(3)
+        ctrl.panel.manual_height.setValue(3)
+        w.sync_tracking_selection()
+        self.assertEqual(ctrl.panel.track_id.text(), "1")
+        self.assertEqual((ctrl.panel.manual_width.value(), ctrl.panel.manual_height.value()),
+                         (round(float(last["w"])), round(float(last["h"]))))
+
     def test_tracking_finish_cancels_auto_next_without_advancing(self):
         w=self.w;ctrl=w.tracking_controller
         ctrl.panel.auto_next.setChecked(True)

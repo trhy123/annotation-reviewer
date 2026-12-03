@@ -95,7 +95,7 @@ class TrackingGuiTests(unittest.TestCase):
         QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=position)
         self.assertEqual(spy.count(), 1)
 
-    def test_previous_box_and_boundary_clamp(self):
+    def test_previous_box_preserves_outside_center(self):
         self.controller.start_manual()
         self.panel.manual_width.setValue(17)
         self.panel.manual_height.setValue(13)
@@ -103,9 +103,9 @@ class TrackingGuiTests(unittest.TestCase):
         self.window.current_frame = 2
         self.panel.box_mode.setCurrentText("Previous box")
         self.panel.manual_width.setValue(5)
-        self.controller.manual_point(0, 0)
+        self.controller.manual_point(-4, 0)
         row = self.controller.buffer.rows[2]
-        self.assertEqual((row["x"], row["y"], row["w"], row["h"]), (8.5, 6.5, 17, 13))
+        self.assertEqual((row["x"], row["y"], row["w"], row["h"]), (-4, 0, 17, 13))
 
     def test_release_and_leave_invalidate_late_match_results(self):
         self.controller.arm_keyframe()

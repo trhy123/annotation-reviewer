@@ -431,7 +431,7 @@ class DataHistoryMixin(PendingChangesMixin):
 
     @staticmethod
     def command_history_op_label(command: EditCommand) -> str:
-        return "Scale calibration" if str(command.op) == "set_scale_calibration" else str(command.op)
+        return {"set_scale_calibration": "Scale calibration", "set_track_label": "Track label"}.get(command.op, command.op)
 
     @staticmethod
     def command_history_details_text(command: EditCommand) -> str:
@@ -529,11 +529,13 @@ class DataHistoryMixin(PendingChangesMixin):
         }
 
     @staticmethod
-    def restore_saved_undo_data(session, state, path: Path) -> None:
+    def restore_saved_undo_data(session, state, path: Path, *, opening_metadata=None) -> None:
         from core.annotation_import import tag_loaded_sources
 
         # The current document comes from the saved metadata. The archive holds the replay base.
         saved_fields = annotation_metadata_with_points(session.annotation_metadata)
+        if opening_metadata is not None:
+            saved_fields.update(opening_metadata)
         saved_keys = set(saved_fields)
         fields = dict(state['session_fields'])
         for key, name in (
@@ -543,6 +545,7 @@ class DataHistoryMixin(PendingChangesMixin):
             ('nest_x_px', 'working_hive_x_px'),
             ('nest_y_px', 'working_hive_y_px'),
             ('info_events', 'working_info_events'),
+            ('track_labels', 'working_track_labels'),
         ):
             if key in saved_keys:
                 fields[name] = getattr(session, name)
@@ -898,12 +901,14 @@ class DataHistoryMixin(PendingChangesMixin):
                 "session_commands": list(self.session.commands),
                 "session_redo_commands": list(self.session.redo_commands),
                 "session_original_columns": list(self.session.original_columns),
+                "session_base_track_labels": dict(self.session.base_track_labels),
                 "session_analysis_state": {
                     "working_analysis_start_frame": self.session.working_analysis_start_frame,
                     "working_analysis_end_frame": self.session.working_analysis_end_frame,
                     "working_capture_frame": self.session.working_capture_frame,
                     "working_hive_x_px": self.session.working_hive_x_px,
                     "working_hive_y_px": self.session.working_hive_y_px,
+                    "working_track_labels": dict(self.session.working_track_labels),
                 },
             })
         book = get_video_timeline(self.session.video_path)
@@ -975,10 +980,12 @@ class DataHistoryMixin(PendingChangesMixin):
                 snapshot.get("session_redo_commands", [])
             )
             self.session.original_columns = list(snapshot.get("session_original_columns", self.session.original_columns))
+            if "session_base_track_labels" in snapshot:
+                self.session.base_track_labels = dict(snapshot["session_base_track_labels"])
             analysis_state = snapshot.get("session_analysis_state", {})
             for name in (
                 "working_analysis_start_frame", "working_analysis_end_frame", "working_capture_frame",
-                "working_hive_x_px", "working_hive_y_px",
+                "working_hive_x_px", "working_hive_y_px", "working_track_labels",
             ):
                 if name in analysis_state:
                     setattr(self.session, name, analysis_state[name])
@@ -1069,6 +1076,8 @@ class DataHistoryMixin(PendingChangesMixin):
                 else copy.deepcopy(self.camera_motion_by_frame)
             ),
             "camera_anchor_count": int(self.camera_anchor_count),
+            "camera_anchor_names": list(self.camera_anchor_labels()),
+            "camera_motion_model": self.camera_motion_model_name(),
             "active_camera_anchor_index": int(self.active_camera_anchor_index),
             "selected_camera_anchor_index": self.selected_camera_anchor_index,
             "camera_controls": {
@@ -1104,6 +1113,8 @@ class DataHistoryMixin(PendingChangesMixin):
         self.camera_motion_by_frame = copy.deepcopy(snapshot.get("camera_motion_by_frame", {}))
         self.invalidate_camera_motion_interpolator(invalidate_canvas=True)
         self.camera_anchor_count = max(1, min(8, safe_int(snapshot.get("camera_anchor_count"), self.camera_anchor_count) or self.camera_anchor_count))
+        self.camera_anchor_names = list(snapshot.get("camera_anchor_names", []))
+        self.camera_motion_model = snapshot.get("camera_motion_model", "auto")
         self.active_camera_anchor_index = max(0, min(int(snapshot.get("active_camera_anchor_index", 0) or 0), int(self.camera_anchor_count) - 1))
         selected = snapshot.get("selected_camera_anchor_index")
         self.selected_camera_anchor_index = None if selected is None else max(0, min(int(selected), int(self.camera_anchor_count) - 1))

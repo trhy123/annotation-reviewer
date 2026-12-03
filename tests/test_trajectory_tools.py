@@ -296,6 +296,63 @@ class TrajectoryGuiTests(unittest.TestCase):
         self.ctrl.start_curve()
         return self.ctrl.curve_preview
 
+    def test_camera_compensated_curve_aligns_with_trail_and_commits_in_source(self):
+        w, ctrl = self.window, self.ctrl
+        ctrl.cancel()
+        reference = {f: (35. + f * 12, 50.) for f in range(1, 6)}
+        offsets = {f: (2 * f, dy) for f, dy in enumerate((0, 9, -7, 4, 12), 1)}
+        w.session.base_df = pd.DataFrame([
+            dict(frame=f, track_id=1, x=x + offsets[f][0], y=y + offsets[f][1], w=9., h=11.,
+                 **{'class': 'bee'})
+            for f, (x, y) in reference.items()
+        ])
+        w.session.rebuild()
+        w.active_track_id = 1
+        w.id_edit.setText('1')
+        w.all_frames_check.setChecked(False)
+        w.range_edit.setText('1-5')
+        w.camera_motion_keyframes = {}
+        w.camera_motion_by_frame = {f: dict(active=True, dx=dx, dy=dy) for f, (dx, dy) in offsets.items()}
+        self.panel.curve_start.setValue(1)
+        self.panel.curve_end.setValue(5)
+        with patch.object(w.camera_motion_enable_check, 'isChecked', return_value=True) as camera_enabled:
+            ctrl.start_curve()
+            preview = ctrl.curve_preview
+            self.assertIsNotNone(preview)
+            np.testing.assert_allclose(preview.edit_positions(), list(reference.values()))
+            w.current_frame = 2
+            for expanded in (False, True):
+                with self.subTest(expanded=expanded):
+                    dx, dy = offsets[2]
+                    transform = np.array([[1, 0, 18-dx], [0, 1, 20-dy], [0, 0, 1]]) if expanded else None
+                    w.canvas.set_coordinate_transform(transform)
+                    w.tracking_input.update_curve_geometry()
+                    expected = [w.tracking_input.point(x + dx, y + dy) for x, y in reference.values()]
+                    np.testing.assert_allclose(w.tracking_input.curve_screen_points[:, 1:],
+                                               [(p.x(), p.y()) for p in expected], atol=1)
+
+            camera_enabled.return_value = False
+            w.canvas.set_coordinate_transform(None)
+            w.tracking_input.update_curve_geometry()
+            raw_points = [w.tracking_input.point(x + offsets[f][0], y + offsets[f][1])
+                          for f, (x, y) in reference.items()]
+            np.testing.assert_allclose(w.tracking_input.curve_screen_points[:, 1:],
+                                       [(p.x(), p.y()) for p in raw_points], atol=1)
+            camera_enabled.return_value = True
+            w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+            w.edit_tabs.setCurrentWidget(w.trajectory_panel)
+            preview.add_anchor(3)
+            x, y = reference[3]
+            dx, dy = offsets[2]
+            self.mouse(QEvent.MouseButtonPress, x + dx, y + dy)
+            self.mouse(QEvent.MouseMove, x + dx, y + dy + 10)
+            self.mouse(QEvent.MouseButtonRelease, x + dx, y + dy + 10)
+            np.testing.assert_allclose(preview.positions()[3], (x, y + 10), atol=.5)
+            ctrl.apply_curve()
+        result = w.session.frame_rows(3).iloc[0]
+        np.testing.assert_allclose((result.x, result.y), (x + offsets[3][0], y + 10 + offsets[3][1]), atol=.5)
+        self.assertEqual((result.w, result.h), (9., 11.))
+
     def test_soft_endpoint_uses_ordinary_edit_without_disabling_soft(self):
         curve=self.setup_curve();w=self.window;tp=w.trajectory_panel
         w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget);w.edit_tabs.setCurrentWidget(tp)

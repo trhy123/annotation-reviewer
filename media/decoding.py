@@ -31,7 +31,9 @@ def apply_preview_decoder(capture, options=None):
         settings = QSettings(str(SETTINGS_INI_PATH), QSettings.IniFormat)
         options = {key:settings.value("decoder/"+key, default) for key, default in
                    (("backend","ffmpeg"), ("hwaccel","none"), ("video_codec","auto"),
+                    ("ffmpeg_seek","fast"),
                     ("device","auto"), ("threads",PERFORMANCE_DEFAULTS["decoder/threads"]))}
+    capture.seek_margin = 1. if options.get("ffmpeg_seek") == "accurate" else .05
     capture.report_hw_fallback = options.get("report_hw_fallback") if options.get("hwaccel") != "auto" else None
     capture.software_fallback = False
     capture._reported_hw_fallback = False
@@ -61,6 +63,7 @@ def open_video_capture(path: Path | str, *, preview=True) -> cv2.VideoCapture:
     cap = None
     settings=QSettings(str(SETTINGS_INI_PATH),QSettings.Format.IniFormat)
     options = _preview_decoder_options or {}
+    seek_mode = options.get("ffmpeg_seek", settings.value("decoder/ffmpeg_seek", "fast"))
     ffmpeg = resolve_ffmpeg_executable(options.get("ffmpeg_path", str(settings.value("decoder/ffmpeg_path", "ffmpeg"))))
     ffprobe = resolve_ffprobe_executable(options.get("ffprobe_path", str(settings.value("decoder/ffprobe_path", "ffprobe"))),
                                         ffmpeg or "ffmpeg")
@@ -70,7 +73,7 @@ def open_video_capture(path: Path | str, *, preview=True) -> cv2.VideoCapture:
         use_ffmpeg = True
     if use_ffmpeg and hasattr(cv2, "CAP_FFMPEG"):
         try:
-            cap = OrdinalVideoCapture(path_text, cv2.CAP_FFMPEG,ffmpeg=ffmpeg,ffprobe=ffprobe,preview=preview)
+            cap = OrdinalVideoCapture(path_text, cv2.CAP_FFMPEG,ffmpeg=ffmpeg,ffprobe=ffprobe,preview=preview,seek_mode=seek_mode)
         except Exception:
             cap = None
     if cap is None or not cap.isOpened():
@@ -79,7 +82,7 @@ def open_video_capture(path: Path | str, *, preview=True) -> cv2.VideoCapture:
                 cap.release()
         except Exception:
             pass
-        cap = OrdinalVideoCapture(path_text,ffmpeg=ffmpeg,ffprobe=ffprobe,preview=preview)
+        cap = OrdinalVideoCapture(path_text,ffmpeg=ffmpeg,ffprobe=ffprobe,preview=preview,seek_mode=seek_mode)
     try:
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 3)
     except Exception:

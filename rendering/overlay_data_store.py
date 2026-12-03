@@ -1,5 +1,6 @@
 from __future__ import annotations
 from core.reviewer_core import safe_int
+from rendering.track_text import TEXT_ANCHORS, TEXT_PLACEMENTS, label_lines
 
 import hashlib
 import math
@@ -82,14 +83,6 @@ def _rgba(value: Sequence[int] | None, fallback: tuple[int, int, int, int]) -> n
     return np.asarray([max(0, min(255, int(part))) for part in parts[:4]], dtype=np.uint8)
 
 
-def _display_track_ids(track_ids: np.ndarray) -> tuple[str, ...]:
-    labels: list[str] = []
-    for track_id in track_ids.tolist():
-        value = int(track_id)
-        labels.append(f"{value:03d}" if 0 <= value < 1_000_000 else str(value))
-    return tuple(labels)
-
-
 @dataclass(frozen=True, slots=True)
 class OverlayStyle:
     marker_mode: str = "box"
@@ -111,6 +104,9 @@ class OverlayStyle:
     selected_alpha: int = 72
     id_colors: Mapping[int, tuple[int, int, int]] = field(default_factory=dict)
     box_styles: Mapping[int, tuple[tuple[int, int, int] | None, float | None]] = field(default_factory=dict)
+    show_track_ends: bool = True
+    track_labels: Mapping[int, str] = field(default_factory=dict)
+    text_placements: Mapping[str, tuple[str, float, float]] = field(default_factory=dict)
 
     def cache_key(self) -> tuple[Any, ...]:
         return (
@@ -133,6 +129,9 @@ class OverlayStyle:
             int(self.selected_alpha),
             tuple(sorted((int(key), tuple(value)) for key, value in self.id_colors.items())),
             tuple(sorted(self.box_styles.items())),
+            self.show_track_ends,
+            tuple(sorted(self.track_labels.items())),
+            tuple(sorted(self.text_placements.items())),
         )
 
 
@@ -150,6 +149,8 @@ class TextInstance:
     screen_offset_y: float = 0.0
     screen_space: bool = False
     italic: bool = False
+    align_x: float = 0.0
+    runs: tuple[tuple[str, int, bool], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -904,6 +905,8 @@ class OverlayDataStore:
                 flags = flags[keep]
                 hashes = hashes[keep]
 
+        if not style.show_track_ends:
+            flags &= np.uint16(~(FLAG_FIRST | FLAG_LAST))
         if auto_layer is not None:
             centers = auto_layer.centers
             rects = auto_layer.rects
@@ -1068,79 +1071,68 @@ class OverlayDataStore:
         return packet
 
 
-def build_auto_text_instances(
-    rects: np.ndarray,
-    track_ids: np.ndarray,
-    confidences: np.ndarray,
-    flags: np.ndarray,
-    colors: np.ndarray,
-    style: OverlayStyle,
-) -> list[TextInstance]:
-    text: list[TextInstance] = []
-    if style.show_ids and len(track_ids):
-        labels = _display_track_ids(track_ids)
-        for index, label in enumerate(labels):
-            if flags[index] & FLAG_PREVIEW_ESTIMATE:
-                label += ' ~'
-            elif flags[index] & FLAG_PREVIEW_RECOVERED:
-                label += ' R'
-            if int(flags[index]) & int(FLAG_MERGE_ORIGINAL | FLAG_RAW_DISCARDED):
-                text.append(
-                    TextInstance(
-                        x=float(rects[index, 2]) + 2.0,
-                        y=float(rects[index, 3]),
-                        text=label,
-                        rgba=(0, 0, 0, 255),
-                        size=float(style.id_font_size),
-                        weight=int(style.id_font_weight),
-                        outline_rgba=(255, 255, 255, 220),
-                        outline_width=max(0.5, float(style.id_outline_width)),
-                        screen_offset_y=16.0,
-                        italic=bool(flags[index] & FLAG_RAW_ID),
-                    )
-                )
-                continue
-            tid = int(track_ids[index])
-            rgb = style.id_colors.get(tid)
-            if rgb is None:
-                rgb = deterministic_track_rgb(tid)
-            text.append(
-                TextInstance(
-                    x=float(rects[index, 0]),
-                    y=float(rects[index, 3]),
-                    text=label,
-                    rgba=(int(rgb[0]), int(rgb[1]), int(rgb[2]), 76 if flags[index] & FLAG_PREVIEW_DIM else 255),
-                    size=float(style.id_font_size),
-                    weight=int(style.id_font_weight),
-                    outline_rgba=tuple(int(value) for value in style.id_outline_rgba[:3]) + (int(style.id_outline_rgba[3] * (0.3 if flags[index] & FLAG_PREVIEW_DIM else 1)),),
-                    outline_width=float(style.id_outline_width),
-                    screen_offset_y=16.0,
-                    italic=bool(flags[index] & FLAG_RAW_ID),
-                )
-            )
-    if style.show_confidence and len(track_ids):
-        for index, confidence in enumerate(confidences.tolist()):
-            if (
-                int(flags[index]) & int(FLAG_MERGE_ORIGINAL)
-                or not math.isfinite(float(confidence))
-                or not (int(flags[index]) & int(FLAG_DETECTED))
-            ):
-                continue
-            color = colors[index]
-            text.append(
-                TextInstance(
-                    x=float(rects[index, 0]),
-                    y=float(rects[index, 1]),
-                    text=f"{float(confidence):.2f}%",
-                    rgba=tuple(int(value) for value in color),
-                    size=max(8.0, float(style.id_font_size) * 0.82),
-                    weight=400,
-                    outline_rgba=tuple(int(value) for value in style.id_outline_rgba[:3]) + (int(style.id_outline_rgba[3] * (0.3 if flags[index] & FLAG_PREVIEW_DIM else 1)),),
-                    outline_width=max(0.0, float(style.id_outline_width) * 0.75),
-                    screen_offset_y=-3.0,
-                )
-            )
+def track_text_instances(rect, track_id, confidence, flags, color, style, *, id_label=None, id_rgb=None):
+    if not style.show_ids and not style.show_confidence and not style.track_labels:
+        return []
+    left, top, right, bottom = map(float, rect)
+    original = bool(flags & int(FLAG_MERGE_ORIGINAL | FLAG_RAW_DISCARDED))
+    dimmed = bool(flags & int(FLAG_PREVIEW_DIM))
+    id_rgb = id_rgb or style.id_colors.get(track_id) or deterministic_track_rgb(track_id)
+    outline = style.id_outline_rgba
+    if dimmed:
+        outline = (*outline[:3], int(outline[3] * .3))
+    text = []
+
+    def append(kind, value, rgba, *, size, weight, stroke, outline_rgba=outline,
+               italic=False, runs=(), line=0, line_count=1):
+        placement = style.text_placements.get(kind, TEXT_PLACEMENTS[kind])
+        anchor, dx, dy = placement
+        _, align_x, align_y, down = TEXT_ANCHORS[anchor]
+        x = left + (right - left) * align_x
+        if kind == 'id' and original and placement == TEXT_PLACEMENTS['id']:
+            x, dx = right, 2.
+        if down is None:
+            baseline = size * (2. / 3.)
+            line_offset = (line - (line_count - 1) / 2.) * size * 1.55
+        else:
+            baseline = size * (4. / 3.) + 3. if down else -3.
+            line_offset = (line if down else line - line_count + 1) * size * 1.55
+        text.append(TextInstance(
+            x=x, y=top + (bottom - top) * align_y, text=value, rgba=rgba, size=size, weight=weight,
+            outline_rgba=outline_rgba, outline_width=stroke, screen_offset_x=dx,
+            screen_offset_y=dy + baseline + line_offset, italic=italic, align_x=align_x, runs=runs,
+        ))
+
+    size, weight, stroke = style.id_font_size, style.id_font_weight, style.id_outline_width
+    id_rgba = (*id_rgb, 76 if dimmed else 255)
+    if style.show_ids:
+        if id_label is None:
+            id_label = f'{track_id:03d}' if 0 <= track_id < 1_000_000 else str(track_id)
+            if flags & int(FLAG_PREVIEW_ESTIMATE):
+                id_label += ' ~'
+            elif flags & int(FLAG_PREVIEW_RECOVERED):
+                id_label += ' R'
+        append('id', id_label, (0, 0, 0, 255) if original else id_rgba, size=size, weight=weight,
+               stroke=max(.5, stroke) if original else stroke,
+               outline_rgba=(255, 255, 255, 220) if original else outline,
+               italic=bool(flags & int(FLAG_RAW_ID)))
+    if not original and (label := style.track_labels.get(track_id)):
+        lines = label_lines(label, weight)
+        for index, runs in enumerate(lines):
+            if runs:
+                append('label', ''.join(part for part, _, _ in runs), id_rgba, size=size,
+                       weight=weight, stroke=stroke, runs=runs, line=index, line_count=len(lines))
+    if style.show_confidence and not original and flags & int(FLAG_DETECTED) and math.isfinite(confidence):
+        append('confidence', f'{confidence:.2f}%', tuple(map(int, color)),
+               size=max(8., size * .82), weight=400, stroke=stroke * .75)
     return text
+
+
+def build_auto_text_instances(rects, track_ids, confidences, flags, colors, style: OverlayStyle) -> list[TextInstance]:
+    if not style.show_ids and not style.show_confidence and not style.track_labels:
+        return []
+    return [text for rect, tid, confidence, flag, color in zip(rects, track_ids, confidences, flags, colors)
+            for text in track_text_instances(rect, int(tid), float(confidence), int(flag), color, style)]
 
 
 def build_auto_overlay_layer(
@@ -1223,9 +1215,7 @@ def merge_original_first_order(flags: np.ndarray) -> np.ndarray:
 
 @lru_cache(maxsize=8192)
 def deterministic_track_rgb(track_id: int) -> tuple[int, int, int]:
-    # Match reviewer_render._generate_color exactly. The legacy function emits
-    # BGR for OpenCV, while retained OpenGL packets need RGB.
-    rng = np.random.default_rng(int(track_id) * 9973 + 17)
+    rng = np.random.default_rng(abs(int(track_id) * 9973 + 17))
     bgr = tuple(int(value) for value in rng.integers(70, 255, size=3))
     return bgr[2], bgr[1], bgr[0]
 

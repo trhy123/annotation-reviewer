@@ -549,7 +549,7 @@ class OperationsMetadataMixin:
         return {**inferred, **stored}
 
     @staticmethod
-    def essential_metadata_from_mapping(metadata: dict[str, Any] | None, *, annotation=False) -> dict[str, Any]:
+    def essential_metadata_from_mapping(metadata: dict[str, Any] | None, *, annotation=False, marker_types=None) -> dict[str, Any]:
         from core.boutlist_fields import JSON_FIELDS
         source = dict(metadata or {})
         for key in JSON_FIELDS:
@@ -563,6 +563,29 @@ class OperationsMetadataMixin:
             for key, value in points.items():
                 if source.get(key) in (None, ''):
                     source[key] = value
+        if marker_types:
+            from core.markers import DEFAULT_TYPES, parse_marker_value, reference_key, validate_marker_reference
+
+            markers = dict(source['markers']) if isinstance(source.get('markers'), dict) else {}
+            coordinates = {row['key'] for row in marker_types if row['kind'] == 'coordinate'}
+            for row in marker_types:
+                key = row['key']
+                if (not row.get('enabled', True) or key not in source
+                        or key in DEFAULT_TYPES.keys() - {'origin', 'hive'}):
+                    continue
+                try:
+                    value = parse_marker_value(row['kind'], source[key], 1)
+                except ValueError:
+                    continue
+                if value is not None:
+                    markers[key] = value
+            for key in coordinates & markers.keys():
+                try:
+                    validate_marker_reference(key, reference_key(markers[key]), coordinates, markers)
+                except ValueError:
+                    markers.pop(key, None)
+            if markers:
+                source['markers'] = markers
         anchors = source.get('camera_anchor_keyframes')
         if isinstance(anchors, dict) and 'enabled' in anchors and (annotation or source.get('camera_motion') in (None, '')):
             source['camera_motion'] = canonical_boutlist_value('camera_motion', anchors['enabled'])
@@ -752,6 +775,8 @@ class OperationsMetadataMixin:
         comparison = dict(annotation_meta)
         if current_calibration is not None:
             comparison['scale_calibration'] = calibration_to_json_value(current_calibration)
+        elif 'scale_px_per_cm' in comparison:
+            comparison['scale_calibration'] = comparison['scale_px_per_cm']
         current_camera = annotation_meta.get('camera_anchor_keyframes')
         incoming_camera = override_clean.get('camera_anchor_keyframes')
         if (isinstance(current_camera, dict) and 'keyframes' in current_camera
@@ -768,6 +793,17 @@ class OperationsMetadataMixin:
             override_clean.pop(key, None)
         name_conflict = bool(current_name and boutlist_name and current_name != boutlist_name)
         conflicts = {}
+        file_markers = dict(comparison.get('markers') or {})
+        incoming_markers = dict(override_clean.pop('markers', {}) or {})
+        if 'axis_origin' in override_clean and ('origin' in file_markers or 'origin' in incoming_markers):
+            incoming_markers.setdefault('origin', override_clean.pop('axis_origin'))
+        if incoming_markers:
+            if 'origin' in incoming_markers and 'axis_origin' in comparison:
+                file_markers.setdefault('origin', comparison['axis_origin'])
+            resolved['markers'] = {**incoming_markers, **file_markers}
+            if any(key in file_markers and not boutlist_values_equal(key, file_markers[key], value)
+                   for key, value in incoming_markers.items()):
+                conflicts['markers'] = {**file_markers, **incoming_markers}
         for key, value in list(override_clean.items()):
             if key == 'scale_px_per_cm' or key not in comparison:
                 continue
@@ -842,6 +878,8 @@ class OperationsMetadataMixin:
                                 else '#b91c1c')
         for column, key in enumerate(keys):
             left, right = annotation.get(key), boutlist_meta.get(key)
+            if key == 'markers' and key in conflicts:
+                left, right = resolved.get(key), conflicts[key]
             header = QTableWidgetItem(self._boutlist_field_mapping.get(key) or key)
             header.setToolTip(key)
             values.setHorizontalHeaderItem(column, header)
@@ -999,7 +1037,8 @@ class OperationsMetadataMixin:
             self.load_camera_motion_from_working_df(compact_override=camera, resolved_enable=enabled,
                                                    use_legacy_motion=preserve_legacy_camera)
             current = self.camera_state_snapshot(include_session_df=False)
-            if any(previous[key] != current[key] for key in ('camera_motion_keyframes', 'camera_anchor_count', 'camera_controls')):
+            if any(previous[key] != current[key] for key in ('camera_motion_keyframes', 'camera_anchor_count', 'camera_anchor_names',
+                                                                  'camera_motion_model', 'camera_controls')):
                 self.camera_undo_stack.append(previous)
                 self.camera_redo_stack.clear()
                 self.add_history_event('camera_control', tr(reason), kind='camera')

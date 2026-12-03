@@ -41,6 +41,7 @@ class VideoExportGuiRelay(QObject):
     progress = Signal(int, int)
     finished = Signal(str)
     failed = Signal(str)
+    threadFinished = Signal()
 
     @Slot(int, int)
     def accept_progress(self, frame: int, total: int) -> None:
@@ -53,3 +54,7 @@ class VideoExportGuiRelay(QObject):
     @Slot(str)
     def accept_failed(self, message: str) -> None:
         self.failed.emit(str(message))
+
+    @Slot()
+    def accept_thread_finished(self) -> None:
+        self.threadFinished.emit()

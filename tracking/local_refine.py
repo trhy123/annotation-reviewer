@@ -21,7 +21,8 @@ def bounded_assist_box(candidate, seed, image_width, image_height, anchor=None):
         return None
     if abs(dx) > max(2., seed['w']*.5) or abs(dy) > max(2., seed['h']*.5):
         return None
-    box = centered_box(candidate['x'], candidate['y'], width, height, image_width, image_height)
+    box = centered_box(candidate['x'], candidate['y'], width, height, image_width, image_height,
+                       allow_outside=True)
     if abs(box['x']-seed['x']) > box['w']/2 or abs(box['y']-seed['y']) > box['h']/2:
         return None
     if anchor is not None and (abs(box['x']-anchor[0]) > box['w']/2 or abs(box['y']-anchor[1]) > box['h']/2):
@@ -31,6 +32,8 @@ def bounded_assist_box(candidate, seed, image_width, image_height, anchor=None):
 
 class EdgeAssist:
     def refine(self, image, box):
+        if not (0 <= box["x"] < image.shape[1] and 0 <= box["y"] < image.shape[0]):
+            return None
         radius = int(max(box["w"], box["h"]) * 1.5) + 3
         left, top = max(0, int(box["x"]) - radius), max(0, int(box["y"]) - radius)
         roi = image[top:int(box["y"]) + radius + 1, left:int(box["x"]) + radius + 1]

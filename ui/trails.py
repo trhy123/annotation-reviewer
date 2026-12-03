@@ -35,7 +35,8 @@ class TrailsMixin:
             self._trail_camera_motion = cached = TrailCameraMotion(
                 key, self._camera_anchor_samples_cache if self.camera_motion_keyframes else (),
                 self.camera_motion_by_frame if not self.camera_motion_keyframes else {},
-                self.camera_motion_threshold())
+                self.camera_motion_threshold(), self.camera_motion_model_name(),
+                getattr(self, "_camera_fit_bounds", None))
         return cached
 
     def reference_trail_points(self, points):
@@ -492,20 +493,22 @@ class TrailsMixin:
         width_values = np.asarray(float(start_width) + (float(end_width) - float(start_width)) * ratios, dtype=np.float32)
         near_rgb, far_rgb = np.asarray(colors, dtype=float)
         color_values = np.rint(near_rgb + (far_rgb - near_rgb) * ratios.astype(float)[:, None]).astype(np.uint8).tolist()
-        for local_pos, seg_idx in enumerate(idxs.tolist()):
-            thickness = float(width_values[local_pos])
+        coordinates = np.column_stack((x1[idxs], y1[idxs], x2[idxs], y2[idxs])).tolist()
+        for (left, top, right, bottom), alpha, thickness, color, offset in zip(
+            coordinates, alpha_values.tolist(), width_values.tolist(), color_values, table['offsets'][idxs].tolist(),
+        ):
             if thickness <= 0:
                 continue
             trails.append(
                 {
                     "track_id": entity_key,
-                    "points": [(float(x1[seg_idx]), float(y1[seg_idx])), (float(x2[seg_idx]), float(y2[seg_idx]))],
+                    "points": [(left, top), (right, bottom)],
                     "dotted": mode == "after",
                     "style": style,
-                    "offset": float(table['offsets'][seg_idx]),
-                    "alpha": max(1, int(alpha_values[local_pos])),
+                    "offset": offset,
+                    "alpha": max(1, alpha),
                     "thickness": thickness,
-                    "color": tuple(color_values[local_pos]),
+                    "color": tuple(color),
                 }
             )
 
@@ -1099,6 +1102,10 @@ class TrailsMixin:
         reference = self.marker_reference_point('origin')
         origin = reference[:2] if reference is not None else None
         origin_is_hive = reference is not None and reference == self.marker_reference_point('hive')
+        metric_grid = self.export_metric_grid()
+        metric_axes = None
+        if self.axis_check.isChecked() and origin is not None:
+            metric_axes = metric_grid or self.metric_overlay_scene(self.current_committed_scale_calibration())
         backend = self.preview_overlay_backend()
         gpu_overlay = bool(backend != 'cpu' and hasattr(self, 'gpu_overlay_check') and self.gpu_overlay_check.isChecked())
         gpu_primitives = bool(
@@ -1113,6 +1120,7 @@ class TrailsMixin:
         )
         return {
             "show_ids": self.ids_check.isChecked(),
+            "show_track_ends": self.track_ends_check.isChecked(),
             "show_confidence": self.confidence_check.isChecked(),
             "box_thickness": self.box_thickness_spin.value(),
             "marker_box_styles": self.marker_box_styles(),
@@ -1157,7 +1165,8 @@ class TrailsMixin:
             "expanded_canvas_geometry": self.camera_canvas_geometry() if self.camera_expanded_canvas_enabled() else None,
             "overlay_export_backend": {'cpu': 'Qt raster', 'opengl': 'OpenGL'}.get(backend, 'Auto'),
             "hud": self.hud_settings(),
-            "metric_grid": self.export_metric_grid(),
+            "metric_grid": metric_grid,
+            "metric_axes": metric_axes,
             "frame_rect": self.export_selection.get('frame_rect'),
             "_retained_overlay_style": self.current_overlay_style(playing=False),
             "_retained_trail_config": self.current_trail_render_config(),
@@ -1174,23 +1183,7 @@ class TrailsMixin:
         }
 
     def export_metric_grid(self):
-        if not self.metric_grid_check.isChecked():
-            return None
-        from core.scale_calibration import grid_polylines
         calibration = self.current_committed_scale_calibration()
-        if not calibration:
+        if calibration is None or not self.metric_grid_check.isChecked():
             return None
-        canvas = self.camera_canvas_geometry() or {}
-        space = calibration.get('space', 'source')
-        if space == 'camera_canvas' and not canvas:
-            return None
-        width, height = ((canvas.get('width', self.session.width), canvas.get('height', self.session.height))
-                         if space == 'camera_canvas' else (self.session.width, self.session.height))
-        return {'lines': grid_polylines(calibration, width, height,
-                    origin_px=self.metric_grid_origin_in_scale_space(calibration),
-                    grid_cm=self.metric_grid_size_spin.value(), samples=33),
-                'space': space, 'matrices': canvas.get('matrices', {}),
-                'style': {'color': self.color_tuple(self.metric_grid_color),
-                          'alpha': self.metric_grid_alpha_spin.value(), 'width': self.metric_grid_width_spin.value(),
-                          'style': self.metric_grid_style_combo.currentText(),
-                          'outline_width': self.metric_grid_outline_spin.value()}}
+        return dict(self.metric_overlay_scene(calibration), style=self.metric_grid_style())

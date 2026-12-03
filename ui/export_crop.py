@@ -41,7 +41,7 @@ class ExportCropController(QObject):
 
     def paint(self, painter):
         canvas = self.window.canvas
-        if not self.visible() or canvas._image is None:
+        if not self.visible() or canvas.picture_size is None:
             return
         rect = self.rect()
         outer = QRectF(canvas.video_to_widget_float(0, 0), canvas.video_to_widget_float(self.bounds().width(), self.bounds().height()))

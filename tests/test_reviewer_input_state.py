@@ -1701,6 +1701,10 @@ class ReviewerInputStateTests(unittest.TestCase):
             {
                 "enabled": True,
                 "anchor_count": 1,
+                "anchor_names": ["Anchor 1"],
+                "model": "auto",
+                "threshold": 1,
+                "hud_scale": self.window.camera_motion_hud_scale(),
                 "keyframes": {
                     "1": [[10, 20]],
                     "3": [[14, 26]],
@@ -1753,7 +1757,8 @@ class ReviewerInputStateTests(unittest.TestCase):
             json.loads(
                 self.window.session.working_df.loc[0, "camera_anchor_keyframes"]
             ),
-            {"enabled": False, "anchor_count": 1, "threshold": 3, "hud_scale": 0.2, "keyframes": {}},
+            {"enabled": False, "anchor_count": 1, "anchor_names": ["Anchor 1"], "model": "auto",
+             "threshold": 3, "hud_scale": 0.2, "keyframes": {}},
         )
         self.assertIn("camera_anchor_keyframes", self.window.session.original_columns)
         self.assertNotIn("camera_motion_dx", self.window.session.original_columns)
@@ -2282,7 +2287,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.current_frame = 7
         self.window.refresh_display = lambda: None
         self.window.update_camera_motion_table()
-        self.window.camera_motion_table.setCurrentCell(3, 1)
+        self.window.camera_motion_table.setCurrentCell(2, 1)
 
         self.assertTrue(self.window.delete_camera_table_selection())
 
@@ -2304,7 +2309,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as confirm:
             w.camera_motion_threshold_btn.click()
             w.camera_motion_clear_all_btn.click()
-            w.camera_motion_table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 2, 1), True)
+            w.camera_motion_table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 1, 1), True)
             self.assertTrue(w.delete_camera_table_selection())
             with patch('ui.operations.camera.OrdinalVideoCapture') as open_video:
                 w.camera_motion_auto_btn.click()
@@ -2327,6 +2332,72 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.assertFalse(w.camera_motion_keyframes)
         self.assertFalse(w.camera_motion_by_frame)
 
+    def test_sparse_camera_anchor_pruning_keeps_visibility_boundaries(self):
+        from workers.csv_save import expand_camera_motion_for_save
+
+        w = self.window
+        w.refresh_display = lambda: None
+        w.camera_anchor_count = 3
+        w.camera_motion_model = "translation"
+        w.set_widget_value_quietly(w.camera_motion_threshold_spin, 5)
+        w.camera_motion_keyframes = {
+            1: [(0, 0), (0, 20)],
+            2: [(4, 0), (4, 20)],
+            3: [(8, 0), (8, 20)],
+            4: [(12, 0), None, (32, 20)],
+            10: [(36, 0), None, (56, 20)],
+        }
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            w.prune_camera_motion_anchors()
+        self.assertEqual(w.camera_motion_keyframes[3][1], (8, 20))
+        self.assertIsNone(w.interpolated_camera_anchor_slots(5)[1])
+        self.assertEqual([record["label"] for record in w.camera_marker_for_frame(5)], ["Anchor 1", "Anchor 3"])
+        self.assertEqual(w.camera_motion_matrix_for_frame(8)[:2, 2].tolist(), [28, 0])
+        self.assertEqual(expand_camera_motion_for_save([8], w.camera_motion_keyframes, 3, mode="translation"),
+                         {8: (28, 0)})
+
+    def test_camera_named_rows_disable_delete_and_reload(self):
+        w = self.window
+        w.refresh_display = lambda: None
+        w.set_widget_value_quietly(w.camera_motion_enable_check, True)
+        w.camera_anchor_count = 4
+        points = [(0, 0), (50, 0), (50, 50), (0, 50)]
+        w.camera_motion_keyframes = {1: points.copy(), 10: [(x+6, y+3) for x, y in points]}
+        w.sync_camera_motion_controls()
+        w.update_camera_motion_table()
+        self.assertEqual(w.camera_motion_table.horizontalHeaderItem(1).text(), "Key 2 (10) [4]")
+        self.assertEqual(w.camera_motion_table.rowCount(), 8)
+        table = w.camera_motion_table
+        table.resize(280, 105)
+        w.sync_video_to_frame = lambda *_args, **_kwargs: None
+        bar = table.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        scroll_y = bar.value()
+        self.assertGreater(scroll_y, 0)
+        w.camera_motion_table_clicked(6, 1)
+        self.assertEqual(bar.value(), scroll_y)
+        w.set_camera_anchor_count_from_ui("2")
+        self.assertEqual(w.camera_motion_keyframes[1], points)
+        self.assertFalse(w.camera_active_anchor_combo.model().item(3).isEnabled())
+        self.assertFalse(bool(w.camera_motion_table.item(4, 0).flags() & Qt.ItemFlag.ItemIsEnabled))
+        w.set_camera_anchor_count_from_ui("4")
+        w.camera_motion_model_combo.setCurrentIndex(w.camera_motion_model_combo.findData("similarity"))
+        for row in (0, 2, 4, 6):
+            self.assertEqual(w.camera_motion_table.verticalHeaderItem(row).text(), f"Anchor {row // 2 + 1}")
+        w.camera_motion_table_anchor_clicked(2)
+        self.assertEqual(w.selected_camera_anchor_index, 1)
+        self.assertEqual({item.row() for item in w.camera_motion_table.selectedItems()}, {2})
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            self.assertTrue(w.delete_camera_table_selection())
+        self.assertEqual(w.camera_anchor_labels(), ["Anchor 1", "Anchor 3", "Anchor 4"])
+        self.assertEqual(w.camera_motion_keyframes[1], [points[i] for i in (0, 2, 3)])
+        w.set_camera_anchor_count_from_ui("2")
+        exported = w.compact_camera_state()
+        w.load_camera_motion_from_working_df(compact_override=exported, resolved_enable=True, use_legacy_motion=False)
+        self.assertEqual(w.compact_camera_state(), exported)
+        self.assertEqual(w.camera_motion_model_combo.currentData(), "similarity")
+        self.assertEqual(w.camera_anchor_count, 2)
+
     def test_camera_delta_delete_resets_selected_delta_only(self) -> None:
         self.window.camera_anchor_count = 2
         self.window.camera_motion_keyframes = {
@@ -2336,7 +2407,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.current_frame = 7
         self.window.refresh_display = lambda: None
         self.window.update_camera_motion_table()
-        self.window.camera_motion_table.setCurrentCell(4, 1)
+        self.window.camera_motion_table.setCurrentCell(3, 1)
 
         self.assertTrue(self.window.delete_camera_table_selection())
 

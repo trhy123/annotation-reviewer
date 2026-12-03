@@ -241,7 +241,7 @@ class DisplayBoutlistTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder,self.window(Path(folder)/'settings.ini') as w:
             w.camera_motion_keyframes={1:[(10,20)],9:[(15,25)]}
             w.update_camera_motion_table()
-            table=w.camera_motion_table;original=table.item(1,0)
+            table=w.camera_motion_table;original=table.item(0,0)
             self.addCleanup(apply_ui_theme,self.app,'system')
             for mode,dark in (('light',False),('dark',True),('light',False)):
                 apply_ui_theme(self.app,mode)
@@ -249,13 +249,13 @@ class DisplayBoutlistTests(unittest.TestCase):
                 for label in (w.file_video_info_label,w.file_annotation_info_label,w.file_manual_info_label,w.file_demo_info_label):
                     self.assertEqual(label.palette().color(label.foregroundRole()).lightness()>128,dark)
                 option=QStyleOptionViewItem();table.initViewItemOption(option)
-                table.itemDelegate().initStyleOption(option,table.model().index(1,0))
+                table.itemDelegate().initStyleOption(option,table.model().index(0,0))
                 self.assertEqual(option.backgroundBrush.color().lightness()<128,dark)
                 self.assertEqual(option.palette.color(QPalette.Text).lightness()>128,dark)
-                self.assertIs(table.item(1,0),original)
+                self.assertIs(table.item(0,0),original)
             w.camera_motion_keyframes[9]=[(20,30)]
             w.update_camera_motion_table_columns({9})
-            self.assertTrue(table.item(1,1).data(TABLE_ANCHOR_ROW_ROLE))
+            self.assertTrue(table.item(0,1).data(TABLE_ANCHOR_ROW_ROLE))
 
     def test_inactive_checked_and_partial_indicators_remain_accent_colored(self):
         from app.settings import apply_ui_theme

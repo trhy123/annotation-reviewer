@@ -7,7 +7,7 @@ from rendering.class_counts import format_class_counts
 
 import math
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainterPath, QPen
 
 
 HUD_TYPES = ('frame', 'time', 'scale', 'counts', 'events', 'camera')
@@ -43,6 +43,34 @@ def draw_text(painter, x, y, text, *, size=25, color=(255, 255, 255),
         painter.drawPath(path)
     painter.fillPath(path, QColor(*color))
     return path.boundingRect().width()
+
+
+def positioned_text_runs(painter, instance, point):
+    x = point.x() + instance.screen_offset_x
+    y = point.y() + instance.screen_offset_y
+    runs = instance.runs or ((instance.text, instance.weight, instance.italic),)
+    if len(runs) == 1 and not instance.align_x:
+        text, weight, italic = runs[0]
+        yield QPointF(x, y), text, weight, italic
+        return
+    advances = []
+    for text, weight, italic in runs:
+        font = QFont()
+        font.setPointSizeF(instance.size)
+        font.setWeight(QFont.Weight(weight))
+        font.setItalic(italic)
+        advances.append(QFontMetricsF(font, painter.device()).horizontalAdvance(text))
+    x -= instance.align_x * sum(advances)
+    for (text, weight, italic), advance in zip(runs, advances):
+        yield QPointF(x, y), text, weight, italic
+        x += advance
+
+
+def draw_text_instance(painter, instance, point):
+    for position, text, weight, italic in positioned_text_runs(painter, instance, point):
+        draw_text(painter, position.x(), position.y(), text, size=instance.size,
+                  color=instance.rgba, outline=instance.outline_rgba,
+                  outline_width=instance.outline_width, weight=weight, italic=italic)
 
 
 def hud_layout(width, height, frame, total, video_info, counts, camera=None,

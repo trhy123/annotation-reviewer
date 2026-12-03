@@ -324,11 +324,14 @@ class SettingsRoundtripTests(unittest.TestCase):
                     self.assertTrue(w.libmpv_path_edit.isEnabled())
                     self.assertTrue(w.decoder_backend_combo.isEnabled())
                     self.assertTrue(w.decoder_threads_spin.isEnabled())
-                    self.assertFalse(w.decoder_seek_combo.isEnabled())
+                    self.assertTrue(w.decoder_seek_combo.isEnabled())
                 w.decoder_backend_combo.setCurrentText("opencv")
                 self.assertFalse(w.decoder_threads_spin.isEnabled())
                 self.assertFalse(w.decoder_hwaccel_combo.isEnabled())
+                self.assertFalse(w.decoder_seek_combo.isEnabled())
                 w.decoder_backend_combo.setCurrentText("ffmpeg")
+                w.decoder_seek_combo.setCurrentText("accurate")
+                self.assertEqual(w.preview_decoder_options()["ffmpeg_seek"], "accurate")
                 w.preview_volume_spin.setValue(37)
                 w.canvas.render_gpu_name = "NVIDIA GeForce RTX 5090/PCIe/SSE2"
                 w.refresh_auto_choices()
@@ -570,7 +573,10 @@ class SettingsRoundtripTests(unittest.TestCase):
                     source.setColumnWidth(2,150+index*20)
                     self.assertEqual([table.columnWidth(2) for table in tables],[150+index*20]*3)
                 self.assertEqual(json.loads(window.settings.value('tables/ids/column_widths')),initial)
-                expected=[tables[0].columnWidth(i) for i in range(9)]
+                label_column=tables[0].columnCount()-1
+                tables[-1].setColumnWidth(label_column,157)
+                self.assertEqual([table.columnWidth(label_column) for table in tables],[157]*3)
+                expected=[tables[0].columnWidth(i) for i in range(tables[0].columnCount())]
                 window.save_display_settings()
                 keys=[key for key in window.settings.allKeys() if key.startswith('tables/ids') and key.endswith('/column_widths')]
                 self.assertEqual(keys,['tables/ids/column_widths'])
@@ -578,7 +584,7 @@ class SettingsRoundtripTests(unittest.TestCase):
             with self.window(path) as window:
                 window.update_ids_table();self.app.processEvents()
                 for table in window.ids_tables.values():
-                    self.assertEqual([table.columnWidth(i) for i in range(9)],expected)
+                    self.assertEqual([table.columnWidth(i) for i in range(table.columnCount())],expected)
 
     def test_ids_legacy_width_keys_migrate_once_and_keep_shared_setting_precedence(self):
         for common in (None,[80,81,82,83,84,85,86,87,88]):

@@ -554,12 +554,13 @@ class GlyphAtlas:
     def ensure(self, text: Iterable[TextInstance]) -> None:
         for instance in text:
             pixel_size = max(6, int(round(float(instance.size) * 1.333333)))
-            weight = max(100, min(900, int(instance.weight)))
-            for char in instance.text:
-                key = (char, pixel_size, weight, instance.italic)
-                if key not in self._requested:
-                    self._requested.add(key)
-                    self._dirty = True
+            runs = instance.runs or ((instance.text, instance.weight, instance.italic),)
+            for text_part, weight, italic in runs:
+                for char in text_part:
+                    key = (char, pixel_size, max(100, min(900, int(weight))), italic)
+                    if key not in self._requested:
+                        self._requested.add(key)
+                        self._dirty = True
         if self._dirty:
             self._rebuild()
 
@@ -1431,7 +1432,8 @@ def build_text_instances(
     for instance in instances:
         key = (instance.text, instance.size, instance.weight, instance.italic,
                instance.rgba, instance.outline_rgba, instance.outline_width,
-               instance.screen_offset_x, instance.screen_offset_y, instance.screen_space)
+               instance.screen_offset_x, instance.screen_offset_y, instance.screen_space,
+               instance.align_x, instance.runs)
         run = atlas.text_runs.get(key)
         if run is None:
             run = np.empty((len(instance.text), 20), dtype=np.float32)
@@ -1440,8 +1442,10 @@ def build_text_instances(
             rgba = np.asarray(instance.rgba, dtype=np.float32) / 255.0
             outline_rgba = np.asarray(instance.outline_rgba, dtype=np.float32) / 255.0
             length = 0
-            for char in instance.text:
-                glyph = atlas.glyph(char, instance.size, instance.weight, instance.italic)
+            spans = instance.runs or ((instance.text, instance.weight, instance.italic),)
+            glyphs = (atlas.glyph(char, instance.size, weight, italic)
+                      for part, weight, italic in spans for char in part)
+            for glyph in glyphs:
                 if glyph is None:
                     continue
                 left = cursor + glyph.bearing_x
@@ -1455,6 +1459,8 @@ def build_text_instances(
                 length += 1
                 cursor += glyph.advance
             run = run[:length].copy()
+            if instance.align_x:
+                run[:, (2, 4)] -= instance.align_x * (cursor - instance.screen_offset_x)
             atlas.text_runs[key] = run
             if len(atlas.text_runs) > 2048:
                 atlas.text_runs.popitem(last=False)

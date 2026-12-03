@@ -133,11 +133,12 @@ class TrackingRevisionTests(unittest.TestCase):
         self.assertFalse(self.panel.guided.isChecked())
         self.assertEqual(self.panel.search_mode.currentText(), "Follow")
 
-    def test_expanded_padding_is_ignored_instead_of_clamped(self):
+    def test_expanded_padding_records_the_original_outside_point(self):
         self.canvas.set_coordinate_transform(np.array([[1., 0., 80.], [0., 1., 50.], [0., 0., 1.]]))
         self.ctrl.start_manual()
         self.mouse(QEvent.Type.MouseButtonPress, (-30, -20))
-        self.assertFalse(self.ctrl.buffer.rows)
+        self.assertAlmostEqual(self.ctrl.buffer.rows[1]["x"], -30, delta=.6)
+        self.assertAlmostEqual(self.ctrl.buffer.rows[1]["y"], -20, delta=.6)
         self.mouse(QEvent.Type.MouseButtonPress, (40, 50))
         self.assertAlmostEqual(self.ctrl.buffer.rows[1]["x"], 40, delta=.6)
         self.assertAlmostEqual(self.ctrl.buffer.rows[1]["y"], 50, delta=.6)
@@ -193,7 +194,7 @@ class TrackingRevisionTests(unittest.TestCase):
 
     def test_wh_geometry_keeps_center_at_edges(self):
         box = drag_box(dict(x=5., y=5., w=6., h=6.), "br", (8, 8), (30, 30), "WH", 180, 140)
-        self.assertEqual((box["x"], box["y"], box["w"], box["h"]), (5., 5., 10., 10.))
+        self.assertEqual((box["x"], box["y"], box["w"], box["h"]), (5., 5., 50., 50.))
 
     def test_trail_toggle_uses_display_style_and_retains_selection_after_commit(self):
         self.window.trail_before_check.setChecked(False)

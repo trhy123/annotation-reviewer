@@ -109,6 +109,8 @@ Sync from imports table contents into the corresponding metadata again. If the c
 
 Disabled review checks, checks without Boutlist column mappings, and checks whose columns are absent from the actual Boutlist do not participate in write-back difference checks, and no columns are added automatically for them. Existing review states remain in result files.
 
+When an annotation file opens, missing project metadata can take its initial values from the Boutlist. This covers Markers, Scale, Events, Camera anchors, and Match alignment. Initial values do not create unsaved edits. When both sources specify different values, choose a source in Metadata conflict. Using Sync from or choosing a different value in the conflict dialog is an edit and appears in History.
+
 Read conflicts, Sync from, and Sync to share numeric comparison rules: ordinary floating-point values allow storage rounding differences (relative tolerance `1e-7`, absolute tolerance `5e-7`); floating-point values in JSON use relative `1e-7` and absolute `1e-12`, and JSON key order does not affect equality. Frame numbers, identities, and other integers still require exact equality; missing or disabled mappings do not clear existing values during synchronization. When precision differences are equivalent, original annotation precision is retained without an overwrite prompt or a Boutlist rewrite solely for that difference.
 
 `scale_px_per_cm` represents only a fixed ratio or an approximate average summary of complete calibration. If annotations already contain calibration lines, a local field, or a matrix model, a simple Boutlist scale does not prompt replacement of complete calibration, and Sync from does not convert it to a fixed scale.

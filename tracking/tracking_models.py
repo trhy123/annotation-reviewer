@@ -60,6 +60,7 @@ class TrackingSettings:
     update_score: float = .85
     update_margin: float = .10
     update_streak: int = 3
+    search_rotation: float = 0.0
 
 
 class TrackingBuffer:
@@ -265,7 +266,10 @@ class TrackingBuffer:
         return result
 
 
-def centered_box(x, y, width, height, image_width, image_height):
+def centered_box(x, y, width, height, image_width, image_height, *, allow_outside=False):
+    if allow_outside:
+        return {"x": float(x), "y": float(y),
+                "w": max(1., float(width)), "h": max(1., float(height))}
     width = min(max(1., float(width)), float(image_width))
     height = min(max(1., float(height)), float(image_height))
     return {"x": min(max(width / 2, x), image_width - width / 2),

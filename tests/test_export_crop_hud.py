@@ -134,11 +134,109 @@ class ExportCropHudTests(unittest.TestCase):
             self.assertGreater(frame[10, 20].max(), 100, 'Annotation box missing')
             self.assertLess(frame[30, 70].max(), 20)
 
+    def test_export_speed_uses_picture_times_for_disjoint_ranges(self):
+        from media.video_frame_reader import OrdinalVideoCapture
+        from media.video_pts_index import VideoPtsIndex
+
+        ffmpeg = resolve_ffmpeg_executable('ffmpeg')
+        if not ffmpeg:
+            self.skipTest('FFmpeg unavailable')
+        with tempfile.TemporaryDirectory() as folder:
+            source, target = Path(folder) / 'source.avi', Path(folder) / 'output.mp4'
+            writer = cv2.VideoWriter(str(source), cv2.VideoWriter_fourcc(*'FFV1'), 50, (160, 120))
+            if not writer.isOpened():
+                self.skipTest('FFV1 unavailable')
+            for _ in range(8):
+                writer.write(np.zeros((120, 160, 3), np.uint8))
+            writer.release()
+
+            # A stream reporting 50 fps can contain one decoded picture every 40 ms.
+            index = VideoPtsIndex(str(source), tuple(i / 25 for i in range(8)), 50, True)
+
+            def install_index(capture):
+                capture.index = index
+                capture.index_checked = True
+
+            with patch.object(OrdinalVideoCapture, '_index', install_index):
+                export_annotated_video(source, self.w.session.working_df, dict(fps=50), target,
+                                       ffmpeg_path=ffmpeg, preset='ultrafast', playback_speed=1.5,
+                                       display_options={'overlay_export_backend': 'Qt raster', 'show_hud': False},
+                                       frame_ranges=[(2, 3), (7, 8)])
+            capture = cv2.VideoCapture(str(target))
+            try:
+                self.assertEqual(capture.get(cv2.CAP_PROP_FRAME_COUNT), 4)
+                self.assertAlmostEqual(capture.get(cv2.CAP_PROP_FPS), 37.5)
+            finally:
+                capture.release()
+
     def test_crop_rejects_outside_or_empty_regions(self):
         for rect in ((-1, 0, 20, 20), (0, 0, 201, 10), (0, 0, 0, 10)):
             with self.assertRaises(ValueError):
                 crop_bounds(rect, 200, 100)
         self.assertEqual(crop_bounds(None, 200, 100), (0, 0, 200, 100))
+
+    def test_annotation_only_export_has_geometry_on_black_canvas(self):
+        ffmpeg = resolve_ffmpeg_executable('ffmpeg')
+        if not ffmpeg:
+            self.skipTest('FFmpeg unavailable')
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / 'annotations.mp4'
+            df = pd.DataFrame([dict(frame=3, track_id=1, x=40, y=40, w=20, h=20,
+                                    detected=1, confidence=1, **{'class': 'bee'})])
+            options = dict(overlay_export_backend='Qt raster', overlay_export_batch=1, show_ids=False,
+                           frame_rect=(20, 20, 100, 80), hud={'frame': False, 'counts': False})
+            with patch('rendering.reviewer_render.OrdinalVideoCapture', side_effect=AssertionError('decoder opened')):
+                export_annotated_video(None, df, dict(width=160, height=120, fps=20, total_frames=4),
+                                       target, ffmpeg_path=ffmpeg, encoder='libx264', preset='ultrafast',
+                                       quality=0, display_options=options, frame_ranges=[(3, 4)])
+            cap = cv2.VideoCapture(str(target))
+            try:
+                self.assertEqual(cap.get(cv2.CAP_PROP_FRAME_COUNT), 2)
+                self.assertEqual(cap.get(cv2.CAP_PROP_FPS), 20)
+                ok, frame = cap.read()
+                self.assertTrue(ok)
+                self.assertEqual(frame.shape, (80, 100, 3))
+                self.assertGreater(frame[10, 20].max(), 100)
+                self.assertEqual(frame[30, 70].max(), 0)
+            finally:
+                cap.release()
+
+    def test_export_metric_grid_supports_fixed_scale_without_video(self):
+        w = self.w
+        w.session.video_path = None
+        w.session.width, w.session.height = 0, 0
+        w.session.scale_calibration = 12.0
+        w.metric_grid_check.setChecked(True)
+        from PySide6.QtCore import QRectF
+        from rendering.metric_grid import MetricGridPathCache
+        grid = w.export_metric_grid()
+        width, height = w.session.annotation_view_size()
+        path = MetricGridPathCache().path(grid, QRectF(0, 0, width, height), grid['transform'])
+        self.assertGreater(len(path.toSubpathPolygons()), 1)
+
+    def test_export_grid_and_axes_follow_the_same_camera_transform(self):
+        from rendering.export_annotations import finish_export_frame
+
+        scene = {
+            'signature': (5., (50., 40.), 5., 33), 'calibration': 5., 'origin': (50., 40.),
+            'spacing': 5., 'samples': 33, 'transform': np.eye(3),
+            'reference_to_motion': np.eye(3),
+            'style': {'color': (255, 0, 0), 'alpha': 255, 'width': 2., 'style': 'solid', 'outline_width': 0.},
+        }
+        options = {'metric_grid': scene, 'metric_axes': scene, 'show_hud': False,
+                   'axis_settings': {'color': (0, 255, 0), 'width': 2, 'alpha': 255, 'outline_width': 0}}
+        # Rotation and translation move the original X axis to x=80 and
+        # the original Y axis to y=60. The adjacent grid lines move with them.
+        details = {'camera_motion': {'active': True, 'homography': [[0, -1, 120], [1, 0, 10], [0, 0, 1]]}}
+        before = finish_export_frame(np.zeros((100, 120, 3), dtype=np.uint8), 1, {}, {}, options, (0, 0, 120, 100), None)
+        after = finish_export_frame(np.zeros_like(before), 2, {}, details, options, (0, 0, 120, 100), None)
+        self.assertGreater(int(before[9, 50, 1]), 200)
+        self.assertGreater(int(after[9, 80, 1]), 200)
+        self.assertGreater(int(before[9, 75, 2]), 200)
+        self.assertGreater(int(after[9, 105, 2]), 200)
+        scene['reference_to_motion'] = None
+        fixed = finish_export_frame(np.zeros_like(before), 3, {}, details, options, (0, 0, 120, 100), None)
+        np.testing.assert_array_equal(before, fixed)
 
     def test_custom_hud_position_and_font_export_with_odd_crop(self):
         ffmpeg = resolve_ffmpeg_executable('ffmpeg')

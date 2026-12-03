@@ -13,10 +13,10 @@ from PySide6.QtGui import QFontMetricsF
 from PySide6.QtGui import QImage
 from PySide6.QtGui import QOpenGLContext
 from PySide6.QtGui import QPainter
-from PySide6.QtGui import QPainterPath
 from PySide6.QtGui import QPen
 from PySide6.QtGui import QTransform
 from rendering.marker_symbols import draw_coordinate_marker
+from rendering.metric_grid import MetricGridPathCache, draw_metric_grid, metric_axis_geometry
 from PySide6.QtGui import QPolygonF
 from PySide6.QtOpenGL import QOpenGLFramebufferObject
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
@@ -25,16 +25,15 @@ from PySide6.QtWidgets import QWidget
 from rendering.gl_overlay_renderer import GlOverlayRenderer, axis_label_offset
 from rendering.gl_video_renderer import GlVideoFrameRenderer
 from rendering.overlay_data_store import FrameOverlayPacket
-from rendering.overlay_data_store import TextInstance
+from rendering.overlay_data_store import (FLAG_DETECTED, FLAG_MERGE_ORIGINAL, FLAG_RAW_DISCARDED,
+                                         FLAG_RAW_ID, OverlayStyle, TextInstance, track_text_instances)
+from rendering.hud_renderer import positioned_text_runs
 from core.reviewer_core import display_track_id
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 from rendering.reviewer_render import track_color
 from rendering.class_counts import count_classes
 from rendering.trail_styles import wave_points
-from core.scale_calibration import axis_ticks
-from core.scale_calibration import calibration_local_scale
-from core.scale_calibration import calibration_mean_scale
 from core.scale_calibration import calibration_to_json_value
 from core.scale_calibration import compact_json as compact_scale_json
 from core.scale_calibration import normalize_calibration
@@ -108,6 +107,8 @@ class _VideoCanvasMixin:
         self.mpv_direct_render = False
         self.mpv_direct_render_once = False
         self._image: QImage | None = None
+        self.annotation_canvas_size: tuple[int, int] | None = None
+        self.annotation_source_size: tuple[int, int] | None = None
         self.native_video_mode = False
         self.zoom = 1.0
         self.pan = QPoint(0, 0)
@@ -140,6 +141,7 @@ class _VideoCanvasMixin:
         self.selection_arrow_always = False
         self.overlay_show_ids = True
         self.overlay_show_confidence = False
+        self.overlay_text_style = OverlayStyle()
         self.overlay_box_thickness = 1
         self.overlay_marker_mode = "box"
         self.overlay_point_size = 7
@@ -168,11 +170,10 @@ class _VideoCanvasMixin:
         self.scale_bar_overlay: list[dict[str, Any]] = []
         self.scale_bar_overlay_visible = False
         self.scale_angle_overlay: list[dict[str, Any]] = []
-        self.metric_grid_overlay: list[list[list[float]]] = []
-        self._metric_grid_path = QPainterPath()
-        self._metric_grid_transform = QTransform()
+        self.metric_plane = None
+        self._metric_axis_signature = None
+        self._metric_grid_cache = MetricGridPathCache()
         self.metric_grid_overlay_visible = False
-        self.metric_grid_style: dict[str, Any] = {}
         self.overlay_geometry_rasterized = False
         self._vector_box_cache = None
         self.last_painted_frame = None
@@ -481,6 +482,7 @@ class _VideoCanvasMixin:
             or self._image.width() != width
             or self._image.height() != height
         )
+        self.annotation_canvas_size = self.annotation_source_size = None
         if image_size_changed:
             self._image = QImage(width, height, QImage.Format.Format_RGB888)
             self._image.fill(QColor(0, 0, 0))
@@ -732,11 +734,7 @@ class _VideoCanvasMixin:
                 ),
                 framebuffer=int(self.defaultFramebufferObject()),
                 source_to_output=self.video_to_display_matrix,
-                output_size=(
-                    (max(1, int(self._image.width())), max(1, int(self._image.height())))
-                    if self._image is not None
-                    else None
-                ),
+                output_size=self.picture_size,
                 pixel_ratio=pixel_ratio,
                 draw_geometry=True if tracking_packet is not None else self.gl_overlay_draw_geometry,
                 draw_trails=True if tracking_packet is not None else self.gl_overlay_draw_trails,
@@ -818,11 +816,7 @@ class _VideoCanvasMixin:
 
     def static_overlay_state_signature(self) -> tuple[Any, ...]:
         self._update_rects()
-        image_size = (
-            (max(1, int(self._image.width())), max(1, int(self._image.height())))
-            if self._image is not None
-            else (0, 0)
-        )
+        image_size = self.picture_size or (0, 0)
         scale_px_per_cm = safe_float(
             self.overlay_video_info.get("scale")
             or self.overlay_video_info.get("scale_px_per_cm"),
@@ -841,7 +835,7 @@ class _VideoCanvasMixin:
         )
         axis_step_signature = None
         if (
-            self._image is not None
+            self.picture_size is not None
             and math.isfinite(scale_px_per_cm)
             and scale_px_per_cm > 0
         ):
@@ -856,7 +850,10 @@ class _VideoCanvasMixin:
             )
         return (
             image_size,
-            tuple(self.axis_origin_point) if self.axis_origin_point is not None else None,
+            self._rects_key,
+            self.video_to_display_matrix is not None,
+            self._metric_axis_signature,
+            self.axis_origin_point,
             self.axis_preview_point,
             bool(self.overlay_show_axes),
             round(float(self.overlay_axis_width), 4),
@@ -875,102 +872,52 @@ class _VideoCanvasMixin:
         )
 
     def build_gl_static_overlay_packet(self) -> FrameOverlayPacket | None:
-        if self._image is None:
+        if (size := self.picture_size) is None:
             return None
-        width = max(1, int(self._image.width()))
-        height = max(1, int(self._image.height()))
+        width, height = size
         trail_segments: list[tuple[float, float, float, float]] = []
         trail_colors: list[tuple[int, int, int, int]] = []
         trail_widths: list[float] = []
         trail_styles: list[int] = []
         text: list[TextInstance] = []
 
-        origin = self.axis_preview_point or self.axis_origin_point
-        if (self.overlay_show_axes or self.axis_preview_point is not None) and origin is not None:
-            hx, hy = float(origin[0]), float(origin[1])
+        origin, axes, ticks = self.metric_axes_for_view()
+        if origin is not None:
             axis_color = QColor(self.overlay_axis_color)
             axis_color.setAlpha(self.overlay_axis_alpha)
+            axis_rgba = self._qcolor_rgba(axis_color)
             label_color = QColor(self.overlay_axis_label_color)
             label_color.setAlpha(self.overlay_axis_alpha)
+            label_rgba = self._qcolor_rgba(label_color)
+            outline_rgba = (0, 0, 0, int(self.overlay_axis_alpha))
 
-            def add_segment(
-                segment: tuple[float, float, float, float],
-                rgba: tuple[int, int, int, int],
-                line_width: float,
-            ) -> None:
+            def add_segment(segment, rgba, line_width):
                 trail_segments.append(segment)
                 trail_colors.append(rgba)
                 trail_widths.append(max(0.5, float(line_width)))
                 trail_styles.append(0)
 
-            axes = ((0.0, hy, float(width), hy), (hx, 0.0, hx, float(height)))
-            if self.overlay_axis_width > 0 and self.overlay_axis_outline_width > 0:
-                outline_rgba = (0, 0, 0, int(self.overlay_axis_alpha))
-                outline_width = (
-                    float(self.overlay_axis_width)
-                    + float(self.overlay_axis_outline_width) * 2.0
-                )
-                for segment in axes:
-                    add_segment(segment, outline_rgba, outline_width)
             if self.overlay_axis_width > 0:
-                axis_rgba = self._qcolor_rgba(axis_color)
+                if self.overlay_axis_outline_width > 0:
+                    outline_width = self.overlay_axis_width + self.overlay_axis_outline_width * 2
+                    for segment in axes:
+                        add_segment(segment, outline_rgba, outline_width)
                 for segment in axes:
                     add_segment(segment, axis_rgba, self.overlay_axis_width)
 
-            text.append(
-                TextInstance(
-                    hx,
-                    hy,
-                    "origin (0,0)",
-                    self._qcolor_rgba(label_color),
-                    self.overlay_axis_label_font_size,
-                    500,
-                    (0, 0, 0, 255),
+            text.append(TextInstance(*origin, "origin (0,0)", label_rgba,
+                                     self.overlay_axis_label_font_size, 500, (0, 0, 0, 255),
+                                     self.overlay_axis_label_outline_width, 6., -6.))
+            for segment, point, value, horizontal in ticks:
+                add_segment(segment, axis_rgba, max(0.5, self.overlay_axis_width - 1.0))
+                label = f"{value:g}"
+                text.append(TextInstance(
+                    *point, label, label_rgba, self.overlay_axis_label_font_size, 500, outline_rgba,
                     self.overlay_axis_label_outline_width,
-                    6.0,
-                    -6.0,
-                )
-            )
-            _step_cm, x_ticks, y_ticks = self.metric_axis_ticks(hx, hy, width, height)
-            display_scale = max(1.0e-9, self.display_scale())
-            if self.overlay_axis_width > 0 and (x_ticks or y_ticks):
-                tick_half = float(self.overlay_axis_tick_len) / display_scale
-                tick_width = max(0.5, float(self.overlay_axis_width) - 1.0)
-                axis_rgba = self._qcolor_rgba(axis_color)
-                for x, value_cm in x_ticks:
-                    add_segment(
-                        (x, hy - tick_half, x, hy + tick_half),
-                        axis_rgba,
-                        tick_width,
-                    )
-                    text.append(
-                        TextInstance(
-                            x, hy, f"{value_cm:g}", self._qcolor_rgba(label_color),
-                            self.overlay_axis_label_font_size, 500,
-                            (0, 0, 0, int(self.overlay_axis_alpha)),
-                            self.overlay_axis_label_outline_width,
-                            *axis_label_offset(f"{value_cm:g}", self.overlay_axis_label_font_size,
-                                self.overlay_axis_tick_len, horizontal=True, pixel_font=True,
-                                outline_width=self.overlay_axis_label_outline_width),
-                        )
-                    )
-                for y, value_cm in y_ticks:
-                    add_segment(
-                        (hx - tick_half, y, hx + tick_half, y),
-                        axis_rgba,
-                        tick_width,
-                    )
-                    text.append(
-                        TextInstance(
-                            hx, y, f"{value_cm:g}", self._qcolor_rgba(label_color),
-                            self.overlay_axis_label_font_size, 500,
-                            (0, 0, 0, int(self.overlay_axis_alpha)),
-                            self.overlay_axis_label_outline_width,
-                            *axis_label_offset(f"{value_cm:g}", self.overlay_axis_label_font_size,
-                                self.overlay_axis_tick_len, horizontal=False, pixel_font=True,
-                                outline_width=self.overlay_axis_label_outline_width),
-                        )
-                    )
+                    *axis_label_offset(label, self.overlay_axis_label_font_size,
+                                       self.overlay_axis_tick_len, horizontal=horizontal, pixel_font=True,
+                                       outline_width=self.overlay_axis_label_outline_width),
+                ))
 
         if not trail_segments and not text:
             return None
@@ -1129,7 +1076,25 @@ class _VideoCanvasMixin:
         self.set_mpv_gl_renderer(None)
         self.update()
 
+    @property
+    def picture_size(self) -> tuple[int, int] | None:
+        if self.annotation_canvas_size is not None:
+            return self.annotation_canvas_size
+        if self._image is not None and not self._image.isNull():
+            return self._image.width(), self._image.height()
+        return None
+
+    def set_annotation_canvas(self, size: tuple[int, int], source_size: tuple[int, int] | None) -> None:
+        if (self.annotation_canvas_size, self.annotation_source_size) == (size, source_size):
+            return
+        self.annotation_canvas_size, self.annotation_source_size = size, source_size
+        self._image = None
+        self.clear_gl_video()
+        self.invalidate_gl_static_overlay()
+        self.refresh_gl_static_overlay_packet()
+
     def set_video_dimensions(self, width: int, height: int) -> None:
+        self.annotation_canvas_size = self.annotation_source_size = None
         width = max(1, int(width or 1))
         height = max(1, int(height or 1))
         if self._image is None or self._image.width() != width or self._image.height() != height:
@@ -1151,14 +1116,10 @@ class _VideoCanvasMixin:
         self.gl_video_source_to_output = None
         self.gl_video_output_size = None
         self.gl_video_renderer.clear()
-        old_size = (
-            (int(self._image.width()), int(self._image.height()))
-            if self._image is not None
-            else None
-        )
+        old_size = self.picture_size
+        self.annotation_canvas_size = self.annotation_source_size = None
         self._image = image
-        new_size = (int(image.width()), int(image.height()))
-        if old_size != new_size:
+        if old_size != self.picture_size:
             self.invalidate_gl_static_overlay()
             self.refresh_gl_static_overlay_packet()
         self.update()
@@ -1248,6 +1209,7 @@ class _VideoCanvasMixin:
         gpu_overlay: bool = False,
         geometry_rasterized: bool = False,
         class_counts: dict[str, int] | None = None,
+        text_style: OverlayStyle | None = None,
         request_update: bool = True,
     ) -> None:
         self._vector_box_cache = None
@@ -1285,6 +1247,11 @@ class _VideoCanvasMixin:
         self.overlay_id_outline_width = max(0.0, float(id_outline_width or 0.0))
         self.overlay_id_outline_color = self.tuple_qcolor(id_outline_color or QColor(0, 0, 0))
         self.overlay_id_colors = dict(id_colors or {})
+        self.overlay_text_style = text_style or OverlayStyle(
+            show_ids=show_ids, show_confidence=show_confidence, id_font_size=self.overlay_id_font_size,
+            id_font_weight=self.overlay_id_font_weight, id_outline_width=self.overlay_id_outline_width,
+            id_outline_rgba=self.overlay_id_outline_color.getRgb(), id_colors=self.overlay_id_colors,
+        )
         self.overlay_manual_id_colors = {str(key): tuple(int(v) for v in value[:3]) for key, value in dict(manual_id_colors or {}).items()}
         self.overlay_frame_id = max(1, int(frame_id or 1))
         self.overlay_total_frames = max(1, int(total_frames or 1))
@@ -1293,7 +1260,7 @@ class _VideoCanvasMixin:
         axis_settings = dict(axis_settings or {})
         self.overlay_axis_width = max(0.0, float(axis_settings.get("width", 3) or 0.0))
         self.overlay_axis_color = self.tuple_qcolor(axis_settings.get("color", (255, 255, 255)))
-        self.overlay_axis_alpha = max(0, min(255, int(axis_settings.get("alpha", 220) or 220)))
+        self.overlay_axis_alpha = max(0, min(255, safe_int(axis_settings.get("alpha"), 220)))
         self.overlay_axis_outline_width = max(0.0, float(axis_settings.get("outline_width", 1) or 0.0))
         self.overlay_axis_tick_len = max(0.0, float(axis_settings.get("tick_len", 8) or 0.0))
         self.overlay_axis_tick_min_spacing = max(1.0, float(axis_settings.get("tick_min_spacing", 55) or 1.0))
@@ -1304,7 +1271,8 @@ class _VideoCanvasMixin:
         if static_config_signature != self.gl_static_overlay_config_signature:
             self.gl_static_overlay_config_signature = static_config_signature
             self.invalidate_gl_static_overlay()
-        self.refresh_gl_static_overlay_packet()
+        if self.metric_plane is None:
+            self.refresh_gl_static_overlay_packet()
         if request_update:
             self.update()
 
@@ -1551,7 +1519,7 @@ class _VideoCanvasMixin:
             painter.drawEllipse(QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2))
 
     def draw_vector_trails(self, painter: QPainter) -> None:
-        if self._image is None:return
+        if self.picture_size is None:return
         self._update_rects()
         scale = self.display_scale()
         grouped_lines: dict[tuple[int, int, int, int, float, str], list[tuple[QPointF, QPointF]]] = {}
@@ -1575,19 +1543,35 @@ class _VideoCanvasMixin:
                 bucket.append((p1, p2, offset*scale))
                 offset += length
         for (red, green, blue, alpha, thickness, style), lines in grouped_lines.items():
-            if not lines:
+            left = min(min(p1.x(), p2.x()) for p1, p2, _ in lines)
+            top = min(min(p1.y(), p2.y()) for p1, p2, _ in lines)
+            right = max(max(p1.x(), p2.x()) for p1, p2, _ in lines)
+            bottom = max(max(p1.y(), p2.y()) for p1, p2, _ in lines)
+            # The layer is opaque where strokes intersect. Its alpha is applied once
+            # during composition, so crossing a trail never doubles its opacity.
+            pad = thickness * 3 + 3
+            rect = QRectF(left - pad, top - pad, right - left + 2 * pad, bottom - top + 2 * pad)
+            region = rect.toAlignedRect().intersected(self.rect())
+            if region.isEmpty():
                 continue
-            layer = QImage(self.size(), QImage.Format.Format_ARGB32_Premultiplied)
+            layer = QImage(region.size(), QImage.Format.Format_ARGB32_Premultiplied)
             layer.fill(Qt.GlobalColor.transparent)
             layer_painter = QPainter(layer)
             layer_painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            opaque_color = QColor(int(red), int(green), int(blue), 255)
-            for p1, p2, offset in lines:
-                self.draw_styled_line(layer_painter, p1, p2, opaque_color, float(thickness), style, offset=offset)
+            layer_painter.translate(-region.x(), -region.y())
+            color = QColor(red, green, blue)
+            if style == 'solid':
+                pen = QPen(color, thickness, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+                layer_painter.setPen(pen)
+                for p1, p2, _ in lines:
+                    layer_painter.drawLine(p1, p2)
+            else:
+                for p1, p2, offset in lines:
+                    self.draw_styled_line(layer_painter, p1, p2, color, thickness, style, offset=offset)
             layer_painter.end()
             painter.save()
-            painter.setOpacity(float(alpha) / 255.0)
-            painter.drawImage(0, 0, layer)
+            painter.setOpacity(alpha / 255.0)
+            painter.drawImage(region.topLeft(), layer)
             painter.restore()
 
     def draw_styled_line(
@@ -1873,34 +1857,7 @@ class _VideoCanvasMixin:
             if self.overlay_marker_mode == "point":
                 if selected or not self.overlay_geometry_rasterized:
                     self.draw_marker_symbol(painter, item, rect, selected)
-                if (safe_int(item.get("merge_original_preview"), 0) == 1):
-                    if self.overlay_show_ids:
-                        self.draw_outlined_text(
-                            painter,
-                            rect.bottomRight().toPoint() + QPoint(2, 16),
-                            display_track_id(item.get("track_id")),
-                            QColor(0, 0, 0),
-                            size=self.overlay_id_font_size,
-                            weight=self.overlay_id_font_weight,
-                            outline=QColor(255, 255, 255, 220),
-                            outline_width=max(0.5, self.overlay_id_outline_width),
-                            italic=item.get('Source') == 'Raw' or bool(item.get('_raw_id_label', False)),
-                        )
-                    continue
-                if self.overlay_show_ids:
-                    id_color = QColor(0,0,0) if item.get('_preview_discarded') else self.track_qcolor(item.get("track_id"))
-                    text = display_track_id(item.get("track_id")) + str(item.get("_lab_marker", ""))
-                    self.draw_outlined_text(
-                        painter,
-                        rect.bottomLeft().toPoint() + QPoint(0, 16),
-                        text,
-                        id_color,
-                        size=self.overlay_id_font_size,
-                        weight=self.overlay_id_font_weight,
-                        outline=self.overlay_id_outline_color,
-                        outline_width=self.overlay_id_outline_width,
-                        italic=item.get('Source') == 'Raw' or bool(item.get('_raw_id_label', False)),
-                    )
+                self.draw_box_text(painter, item, rect, color)
                 continue
             if self.overlay_marker_mode == "none":
                 if selected:
@@ -1909,20 +1866,7 @@ class _VideoCanvasMixin:
                     painter.fillRect(rect, selected_fill)
                     painter.setPen(QPen(color, 3))
                     painter.drawRect(rect)
-                if self.overlay_show_ids:
-                    id_color = QColor(0,0,0) if item.get('_preview_discarded') else self.track_qcolor(item.get("track_id"))
-                    text = display_track_id(item.get("track_id")) + str(item.get("_lab_marker", ""))
-                    self.draw_outlined_text(
-                        painter,
-                        rect.bottomLeft().toPoint() + QPoint(0, 16),
-                        text,
-                        id_color,
-                        size=self.overlay_id_font_size,
-                        weight=self.overlay_id_font_weight,
-                        outline=self.overlay_id_outline_color,
-                        outline_width=self.overlay_id_outline_width,
-                        italic=item.get('Source') == 'Raw' or bool(item.get('_raw_id_label', False)),
-                    )
+                self.draw_box_text(painter, item, rect, color)
                 continue
             merge_original = (safe_int(item.get("merge_original_preview"), 0) == 1)
             merge_final = bool(
@@ -1936,18 +1880,7 @@ class _VideoCanvasMixin:
                     painter.setBrush(Qt.BrushStyle.NoBrush)
                     painter.setPen(QPen(QColor(0, 0, 0), max(1.0, self.overlay_box_thickness)))
                     painter.drawRect(rect)
-                    if self.overlay_show_ids:
-                        self.draw_outlined_text(
-                            painter,
-                            rect.bottomRight().toPoint() + QPoint(2, 16),
-                            display_track_id(item.get("track_id")),
-                            QColor(0, 0, 0),
-                            size=self.overlay_id_font_size,
-                            weight=self.overlay_id_font_weight,
-                            outline=QColor(255, 255, 255, 220),
-                            outline_width=max(0.5, self.overlay_id_outline_width),
-                            italic=item.get('Source') == 'Raw' or bool(item.get('_raw_id_label', False)),
-                        )
+                self.draw_box_text(painter, item, rect, color)
                 continue
             rgb, width = self.box_marker_styles.get(safe_int(item.get('track_id'), None), (None, None))
             box_color = QColor(*rgb) if rgb is not None and not item.get('_preview_discarded') else color
@@ -1960,31 +1893,13 @@ class _VideoCanvasMixin:
                 painter.setPen(QPen(box_color, 3))
                 painter.drawRect(rect)
             if self.overlay_geometry_rasterized:
-                if self.overlay_show_confidence:
-                    conf = safe_float(item.get("confidence"), math.nan)
-                    if math.isfinite(conf) and (safe_int(item.get("detected"), 0) or 0) == 1:
-                        painter.setPen(color)
-                        painter.drawText(rect.topLeft() + QPoint(0, -3), f"{conf:.2f}%")
-                if self.overlay_show_ids:
-                    id_color = QColor(0,0,0) if item.get('_preview_discarded') else self.track_qcolor(item.get("track_id"))
-                    text = display_track_id(item.get("track_id")) + str(item.get("_lab_marker", ""))
-                    self.draw_outlined_text(
-                        painter,
-                        rect.bottomLeft().toPoint() + QPoint(0, 16),
-                        text,
-                        id_color,
-                        size=self.overlay_id_font_size,
-                        weight=self.overlay_id_font_weight,
-                        outline=self.overlay_id_outline_color,
-                        outline_width=self.overlay_id_outline_width,
-                        italic=item.get('Source') == 'Raw' or bool(item.get('_raw_id_label', False)),
-                    )
+                self.draw_box_text(painter, item, rect, color)
                 continue
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            if box_width > 0 and safe_int(item.get("is_first_frame"), 0):
+            if self.overlay_text_style.show_track_ends and box_width > 0 and safe_int(item.get("is_first_frame"), 0):
                 painter.setPen(QPen(QColor(0, 240, 240), 2))
                 painter.drawRect(rect.adjusted(-2, -2, 2, 2))
-            if box_width > 0 and safe_int(item.get("is_last_frame"), 0):
+            if self.overlay_text_style.show_track_ends and box_width > 0 and safe_int(item.get("is_last_frame"), 0):
                 painter.setPen(QPen(QColor(0, 0, 0), max(3.0, box_width + 2.0)))
                 painter.drawRect(rect.adjusted(2, 2, -2, -2))
             if box_width > 0:
@@ -2008,32 +1923,36 @@ class _VideoCanvasMixin:
                     painter.setPen(QPen(diagonal_color, diagonal_thickness))
                     painter.drawLine(rect.topLeft(), rect.bottomRight())
                     painter.drawLine(rect.bottomLeft(), rect.topRight())
-            if self.overlay_show_confidence:
-                conf = safe_float(item.get("confidence"), math.nan)
-                if math.isfinite(conf) and (safe_int(item.get("detected"), 0) or 0) == 1:
-                    painter.setPen(color)
-                    painter.drawText(rect.topLeft() + QPoint(0, -3), f"{conf:.2f}%")
-            if self.overlay_show_ids:
-                id_color = QColor(0,0,0) if item.get('_preview_discarded') else self.track_qcolor(item.get("track_id"))
-                text = display_track_id(item.get("track_id")) + str(item.get("_lab_marker", ""))
-                self.draw_outlined_text(
-                    painter,
-                    rect.bottomLeft().toPoint() + QPoint(0, 16),
-                    text,
-                    id_color,
-                    size=self.overlay_id_font_size,
-                    weight=self.overlay_id_font_weight,
-                    outline=self.overlay_id_outline_color,
-                    outline_width=self.overlay_id_outline_width,
-                    italic=item.get('Source') == 'Raw' or bool(item.get('_raw_id_label', False)),
-                )
+            self.draw_box_text(painter, item, rect, color)
         painter.setOpacity(1.0)
 
+    def draw_box_text(self, painter, item, rect, color):
+        style = self.overlay_text_style
+        if not style.show_ids and not style.show_confidence and not style.track_labels:
+            return
+        flags = int(FLAG_DETECTED) if safe_int(item.get('detected'), 0) == 1 else 0
+        if safe_int(item.get('merge_original_preview'), 0) == 1:
+            flags |= int(FLAG_MERGE_ORIGINAL)
+        if item.get('_preview_discarded'):
+            flags |= int(FLAG_RAW_DISCARDED)
+        if item.get('Source') == 'Raw' or item.get('_raw_id_label'):
+            flags |= int(FLAG_RAW_ID)
+        track_id = safe_int(item.get('track_id'), -1)
+        text = track_text_instances((rect.left(), rect.top(), rect.right(), rect.bottom()),
+                                    track_id, safe_float(item.get('confidence')), flags, color.getRgb(),
+                                    style, id_label=display_track_id(track_id) + str(item.get('_lab_marker', '')),
+                                    id_rgb=self.track_qcolor(track_id).getRgb()[:3])
+        for instance in text:
+            for pos, part, weight, italic in positioned_text_runs(painter, instance, QPointF(instance.x, instance.y)):
+                self.draw_outlined_text(painter, pos, part, QColor(*instance.rgba), size=instance.size,
+                                        weight=weight, outline=QColor(*instance.outline_rgba),
+                                        outline_width=instance.outline_width, italic=italic)
+
     def display_scale(self) -> float:
-        if self._image is None or self._image.width() <= 0:
+        if (size := self.picture_size) is None:
             return 1.0
         self._update_rects()
-        return float(self._draw_rect.width()) / float(max(1, self._image.width()))
+        return self._draw_rect.width() / size[0]
 
     def nice_cm_step(self, screen_px_per_cm: float) -> float:
         for step in [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]:
@@ -2041,35 +1960,34 @@ class _VideoCanvasMixin:
                 return float(step)
         return 1000.0
 
-    def metric_axis_ticks(
-        self,
-        hx: float,
-        hy: float,
-        width: float,
-        height: float,
-    ) -> tuple[float, list[tuple[float, float]], list[tuple[float, float]]]:
-        """Return non-uniform X/Y tick pixels and signed centimetre labels."""
-        fallback = safe_float(
-            self.overlay_video_info.get("scale") or self.overlay_video_info.get("scale_px_per_cm"),
-            math.nan,
+    def metric_overlay_view(self):
+        """Map the visible canvas, including the area beside a fixed video."""
+        self._update_rects()
+        clip = QRectF(self.rect())
+        if self.video_to_display_matrix is not None:
+            clip = clip.intersected(self._draw_rect)
+        scale = max(self.display_scale(), 1e-9)
+        view = QTransform()
+        view.translate(self._draw_rect.x(), self._draw_rect.y())
+        view.scale(scale, scale)
+        return view, clip, view.inverted()[0].mapRect(clip), scale
+
+    def metric_axes_for_view(self):
+        origin = self.axis_preview_point or self.axis_origin_point
+        if (not self.overlay_show_axes and self.axis_preview_point is None) or origin is None or self.picture_size is None:
+            return None, [], []
+        plane = self.metric_plane
+        if plane is None or not plane['has_origin']:
+            fallback = safe_float(self.overlay_video_info.get("scale") or self.overlay_video_info.get("scale_px_per_cm"))
+            calibration = normalize_calibration(self.overlay_video_info.get("scale_calibration"), fallback)
+            plane = dict(calibration=calibration, origin=origin, transform=np.eye(3))
+        _, _, bounds, scale = self.metric_overlay_view()
+        axes, ticks = metric_axis_geometry(
+            plane['calibration'] if self.overlay_axis_width > 0 else None,
+            plane['origin'], plane['transform'], bounds,
+            lambda px_per_cm: self.nice_cm_step(px_per_cm * scale), self.overlay_axis_tick_len / scale,
         )
-        calibration = normalize_calibration(
-            self.overlay_video_info.get("scale_calibration"),
-            fallback,
-        )
-        if calibration is None:
-            return math.nan, [], []
-        local = calibration_local_scale(calibration, hx, hy, fallback)
-        if not math.isfinite(local) or local <= 0:
-            local = calibration_mean_scale(calibration, fallback)
-        if not math.isfinite(local) or local <= 0:
-            return math.nan, [], []
-        step_cm = self.nice_cm_step(local * max(1.0e-9, self.display_scale()))
-        return (
-            step_cm,
-            axis_ticks(calibration, hx, hy, width, step_cm, horizontal=True),
-            axis_ticks(calibration, hy, hx, height, step_cm, horizontal=False),
-        )
+        return origin, axes, ticks
 
     def set_scale_bar_overlay(
         self,
@@ -2083,61 +2001,27 @@ class _VideoCanvasMixin:
         self.scale_angle_overlay = [dict(item) for item in list(angles or [])]
         self.update()
 
-    def set_metric_grid_overlay(
-        self,
-        polylines: list[list[list[float]]] | None,
-        *,
-        visible: bool,
-        style: dict[str, Any] | None = None,
-        transform: np.ndarray | None = None,
-    ) -> None:
-        if polylines is not self.metric_grid_overlay:
-            self.metric_grid_overlay = polylines or []
-            path = QPainterPath()
-            for line in self.metric_grid_overlay:
-                if len(line) >= 2:
-                    path.moveTo(*line[0])
-                    for point in line[1:]:
-                        path.lineTo(*point)
-            self._metric_grid_path = path
-        self._metric_grid_transform = QTransform(*transform.T.flat) if transform is not None else QTransform()
-        self.metric_grid_overlay_visible = visible and not self._metric_grid_path.isEmpty()
-        self.metric_grid_style = dict(style or {})
-        self.update()
+    def set_metric_overlay(self, plane):
+        axis_signature = (plane['signature'], plane['transform'].tobytes()) if plane is not None else None
+        if axis_signature != self._metric_axis_signature:
+            self._metric_axis_signature = axis_signature
+            self.invalidate_gl_static_overlay()
+        was_visible = self.metric_grid_overlay_visible
+        self.metric_plane = plane
+        self.metric_grid_overlay_visible = bool(plane and plane.get('style'))
+        if was_visible or self.metric_grid_overlay_visible:
+            self.update()
 
-    def draw_metric_grid_overlay(self, painter: QPainter) -> None:
-        if not self.metric_grid_overlay_visible or self._image is None:
+    def draw_metric_grid_overlay(self, painter):
+        if not self.metric_grid_overlay_visible or self.picture_size is None:
             return
-        style = dict(self.metric_grid_style or {})
-        color_raw = style.get("color", (255, 255, 255))
-        try:
-            color = QColor(int(color_raw[0]), int(color_raw[1]), int(color_raw[2]))
-        except Exception:
-            color = QColor(255, 255, 255)
-        color.setAlpha(max(0, min(255, safe_int(style.get("alpha"), 120) or 120)))
-        width = max(0.1, safe_float(style.get("width"), 1.0))
-        outline = max(0.0, safe_float(style.get("outline_width"), 0.0))
-        name = str(style.get("style", "solid") or "solid").lower()
-        pen_style = {
-            "dash": Qt.PenStyle.DashLine,
-            "dashed": Qt.PenStyle.DashLine,
-            "dot": Qt.PenStyle.DotLine,
-            "dotted": Qt.PenStyle.DotLine,
-            "dash-dot": Qt.PenStyle.DashDotLine,
-            "dashdot": Qt.PenStyle.DashDotLine,
-        }.get(name, Qt.PenStyle.SolidLine)
-        self._update_rects()
-        view = QTransform()
-        view.translate(self._draw_rect.x(), self._draw_rect.y())
-        view.scale(self._draw_rect.width() / self._image.width(), self._draw_rect.height() / self._image.height())
-        # Transform the geometry only. Zoom and camera motion must not scale the pen or its dashes.
-        path = (self._metric_grid_transform * view).map(self._metric_grid_path)
-        if outline > 0:
-            painter.strokePath(path, QPen(QColor(0, 0, 0, color.alpha()), width + 2.0 * outline, pen_style))
-        painter.strokePath(path, QPen(color, width, pen_style))
+        view, clip, bounds, _ = self.metric_overlay_view()
+        plane = self.metric_plane
+        path = self._metric_grid_cache.path(plane, bounds, plane['transform'])
+        draw_metric_grid(painter, view.map(path), plane['style'], clip)
 
     def draw_scale_bar_overlay(self, painter: QPainter) -> None:
-        if not self.scale_bar_overlay_visible or self._image is None:
+        if not self.scale_bar_overlay_visible or self.picture_size is None:
             return
         blue = QColor(0, 0, 255)
         for bar in self.scale_bar_overlay:
@@ -2276,70 +2160,52 @@ class _VideoCanvasMixin:
                 )
 
     def draw_coordinate_axes(self, painter: QPainter) -> None:
-        origin_point = self.axis_preview_point or self.axis_origin_point
-        if (not self.overlay_show_axes and self.axis_preview_point is None) or origin_point is None or self._image is None:
+        origin, axes, ticks = self.metric_axes_for_view()
+        if origin is None:
             return
-        hx, hy = float(origin_point[0]), float(origin_point[1])
-        width = max(1, self._image.width())
-        height = max(1, self._image.height())
-        x_left = self.video_to_widget_float(0, hy)
-        x_right = self.video_to_widget_float(width, hy)
-        y_top = self.video_to_widget_float(hx, 0)
-        y_bottom = self.video_to_widget_float(hx, height)
+        view, clip, _, _ = self.metric_overlay_view()
         axis_color = QColor(self.overlay_axis_color)
         axis_color.setAlpha(self.overlay_axis_alpha)
         label_color = QColor(self.overlay_axis_label_color)
         label_color.setAlpha(self.overlay_axis_alpha)
-        if self.overlay_axis_width > 0 and self.overlay_axis_outline_width > 0:
-            painter.setPen(QPen(QColor(0, 0, 0, self.overlay_axis_alpha), self.overlay_axis_width + self.overlay_axis_outline_width * 2, Qt.PenStyle.SolidLine))
-            painter.drawLine(x_left, x_right)
-            painter.drawLine(y_top, y_bottom)
-        if self.overlay_axis_width > 0:
-            painter.setPen(QPen(axis_color, self.overlay_axis_width, Qt.PenStyle.SolidLine))
-            painter.drawLine(x_left, x_right)
-            painter.drawLine(y_top, y_bottom)
-        self.draw_outlined_text(
-            painter,
-            self.video_to_widget_float(hx, hy) + QPoint(6, -6),
-            "origin (0,0)",
-            label_color,
-            size=self.overlay_axis_label_font_size,
-            weight=500,
-            outline=QColor(0, 0, 0),
-            outline_width=self.overlay_axis_label_outline_width,
-        )
-        _step_cm, x_ticks, y_ticks = self.metric_axis_ticks(hx, hy, width, height)
-        if self.overlay_axis_width <= 0 or (not x_ticks and not y_ticks):
-            return
-        painter.setPen(QPen(axis_color, max(0.5, self.overlay_axis_width - 1.0)))
-        tick_len = self.overlay_axis_tick_len
-        for x, value_cm in x_ticks:
-            p = self.video_to_widget_float(x, hy)
-            painter.drawLine(QPointF(p.x(), p.y() - tick_len), QPointF(p.x(), p.y() + tick_len))
-            offset = axis_label_offset(f"{value_cm:g}", self.overlay_axis_label_font_size,
-                tick_len, horizontal=True, device=painter.device(),
-                outline_width=self.overlay_axis_label_outline_width)
+        outline = QColor(0, 0, 0, self.overlay_axis_alpha)
+
+        def draw_line(line):
+            x1, y1, x2, y2 = line
+            painter.drawLine(view.map(QPointF(x1, y1)), view.map(QPointF(x2, y2)))
+
+        painter.save()
+        try:
+            painter.setClipRect(clip, Qt.ClipOperation.IntersectClip)
+            if self.overlay_axis_width > 0:
+                if self.overlay_axis_outline_width > 0:
+                    painter.setPen(QPen(outline, self.overlay_axis_width + self.overlay_axis_outline_width * 2))
+                    for line in axes:
+                        draw_line(line)
+                painter.setPen(QPen(axis_color, self.overlay_axis_width))
+                for line in axes:
+                    draw_line(line)
             self.draw_outlined_text(
-                painter, QPointF(p) + QPointF(*offset), f"{value_cm:g}", label_color,
-                size=self.overlay_axis_label_font_size, weight=500,
-                outline=QColor(0, 0, 0, self.overlay_axis_alpha),
+                painter, view.map(QPointF(*origin)) + QPointF(6, -6), "origin (0,0)", label_color,
+                size=self.overlay_axis_label_font_size, weight=500, outline=QColor(0, 0, 0),
                 outline_width=self.overlay_axis_label_outline_width,
             )
-        for y, value_cm in y_ticks:
-            p = self.video_to_widget_float(hx, y)
-            painter.drawLine(QPointF(p.x() - tick_len, p.y()), QPointF(p.x() + tick_len, p.y()))
-            offset = axis_label_offset(f"{value_cm:g}", self.overlay_axis_label_font_size,
-                tick_len, horizontal=False, device=painter.device(),
-                outline_width=self.overlay_axis_label_outline_width)
-            self.draw_outlined_text(
-                painter, QPointF(p) + QPointF(*offset), f"{value_cm:g}", label_color,
-                size=self.overlay_axis_label_font_size, weight=500,
-                outline=QColor(0, 0, 0, self.overlay_axis_alpha),
-                outline_width=self.overlay_axis_label_outline_width,
-            )
+            for line, point, value, horizontal in ticks:
+                painter.setPen(QPen(axis_color, max(.5, self.overlay_axis_width - 1)))
+                draw_line(line)
+                label = f"{value:g}"
+                offset = axis_label_offset(label, self.overlay_axis_label_font_size, self.overlay_axis_tick_len,
+                    horizontal=horizontal, device=painter.device(), outline_width=self.overlay_axis_label_outline_width)
+                self.draw_outlined_text(
+                    painter, view.map(QPointF(*point)) + QPointF(*offset), label, label_color,
+                    size=self.overlay_axis_label_font_size, weight=500, outline=outline,
+                    outline_width=self.overlay_axis_label_outline_width,
+                )
+        finally:
+            painter.restore()
 
     def draw_fixed_hud(self, painter: QPainter) -> None:
-        if self._image is None:
+        if self.picture_size is None:
             return
         from rendering.hud_renderer import draw_hud
         counts = self.overlay_class_counts
@@ -2360,7 +2226,7 @@ class _VideoCanvasMixin:
         self.update()
 
     def zoom_at(self, factor: float, anchor: QPoint | None = None) -> None:
-        if self._image is None:
+        if self.picture_size is None:
             return
         if anchor is None:
             anchor = self.rect().center()
@@ -2378,15 +2244,12 @@ class _VideoCanvasMixin:
         self.update()
 
     def _update_rects(self) -> None:
-        if self._image is None:
+        if (size := self.picture_size) is None:
             self._base_rect = QRectF()
             self._draw_rect = QRectF()
             self._rects_key = None
             return
-        img_w = self._image.width()
-        img_h = self._image.height()
-        if img_w <= 0 or img_h <= 0:
-            return
+        img_w, img_h = size
         widget_w, widget_h = self.width(), self.height()
         key = (img_w, img_h, widget_w, widget_h, self.zoom, self.pan.x(), self.pan.y())
         if key == self._rects_key:
@@ -2471,15 +2334,24 @@ class _VideoCanvasMixin:
             elif self.mpv_gl_renderer is None:
                 painter.fillRect(self.rect(), QColor(0, 0, 0))
 
-            if self._image is None:
+            size = self.picture_size
+            if size is None:
                 painter.setPen(QPen(QColor(180, 180, 180)))
-                painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, tr("Open a video and annotations"))
+                painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, tr("Open a video or an annotation file"))
                 return
 
             self._update_rects()
             if not self.native_video_mode or display_exact_video:
-                if not self.render_gl_video(painter):
+                if self._image is not None and not self.render_gl_video(painter):
                     painter.drawImage(self._draw_rect, self._image)
+            if self.annotation_source_size is not None:
+                width, height = self.annotation_source_size
+                corners = [(0, 0), (width, 0), (width, height), (0, height)]
+                boundary = QPolygonF([QPointF(self.video_to_widget_float(*self.source_to_display_float(x, y)))
+                                      for x, y in corners])
+                painter.setPen(QPen(QColor(155, 155, 155), 1))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPolygon(boundary)
             if not self.overlay_display_enabled:
                 text = tr("Unconfirmed")
                 font = QFont()
@@ -2492,6 +2364,7 @@ class _VideoCanvasMixin:
                     outline=QColor(0,0,0), outline_width=2)
                 return
             gl_overlay_drawn = self.render_gl_overlay(painter)
+            self.refresh_gl_static_overlay_packet()
             gl_static_overlay_drawn = self.render_gl_static_overlay(painter)
             for point, style in self.coordinate_markers:
                 if point is not None:
@@ -2504,10 +2377,10 @@ class _VideoCanvasMixin:
             if not gl_static_overlay_drawn:
                 self.draw_coordinate_axes(painter)
             self.draw_scale_bar_overlay(painter)
-            if self.allow_outside_click:
+            if self.allow_outside_click and (self.annotation_canvas_size is None or self.annotation_source_size):
                 origin = self.video_to_widget_float(0, 0)
-                x_axis = self.video_to_widget_float(self._image.width(), 0)
-                y_axis = self.video_to_widget_float(0, self._image.height())
+                x_axis = self.video_to_widget_float(size[0], 0)
+                y_axis = self.video_to_widget_float(0, size[1])
                 painter.setPen(QPen(QColor(110, 170, 255, 160), 1, Qt.PenStyle.DashLine))
                 painter.drawLine(origin, x_axis)
                 painter.drawLine(origin, y_axis)
@@ -2563,17 +2436,19 @@ class _VideoCanvasMixin:
                 self.identity_review_paint(painter)
         finally:
             painter.end()
-            if self._image is not None and native_render_error is None:
+            if self.picture_size is not None and native_render_error is None:
                 self.last_painted_frame = self.overlay_frame_id
 
     def widget_to_video_float(self, pos: QPoint, *, allow_outside: bool = False) -> tuple[float, float]:
         self._update_rects()
-        if self._image is None or self._draw_rect.width() <= 0 or self._draw_rect.height() <= 0:
+        size = self.picture_size
+        if size is None or self._draw_rect.width() <= 0 or self._draw_rect.height() <= 0:
             return 0.0, 0.0
-        if (not allow_outside) and (not self._draw_rect.contains(pos)):
+        if not allow_outside and not self._draw_rect.contains(pos) and (
+                self.annotation_canvas_size is None or self.annotation_source_size is not None):
             raise ValueError("outside video")
-        x = (pos.x() - self._draw_rect.x()) / self._draw_rect.width() * self._image.width()
-        y = (pos.y() - self._draw_rect.y()) / self._draw_rect.height() * self._image.height()
+        x = (pos.x() - self._draw_rect.x()) / self._draw_rect.width() * size[0]
+        y = (pos.y() - self._draw_rect.y()) / self._draw_rect.height() * size[1]
         return x, y
 
     def widget_to_source_float(self, pos: QPoint, *, allow_outside: bool = False) -> tuple[float, float]:
@@ -2585,19 +2460,20 @@ class _VideoCanvasMixin:
             x, y = self.widget_to_source_float(pos, allow_outside=allow_outside)
         except ValueError:
             return None
-        if not allow_outside:
-            source_w = safe_int(self.overlay_video_info.get("source_width"), None) or safe_int(self.overlay_video_info.get("video_width"), None) or safe_int(self.overlay_video_info.get("original_width"), None) or (self._image.width() if self._image else 0)
-            source_h = safe_int(self.overlay_video_info.get("source_height"), None) or safe_int(self.overlay_video_info.get("video_height"), None) or safe_int(self.overlay_video_info.get("original_height"), None) or (self._image.height() if self._image else 0)
+        if not allow_outside and (self.annotation_canvas_size is None or self.annotation_source_size):
+            width, height = self.annotation_source_size or self.picture_size or (0, 0)
+            source_w = safe_int(self.overlay_video_info.get("source_width"), None) or safe_int(self.overlay_video_info.get("video_width"), None) or safe_int(self.overlay_video_info.get("original_width"), None) or width
+            source_h = safe_int(self.overlay_video_info.get("source_height"), None) or safe_int(self.overlay_video_info.get("video_height"), None) or safe_int(self.overlay_video_info.get("original_height"), None) or height
             x = min(max(0, x), max(0, source_w - 1))
             y = min(max(0, y), max(0, source_h - 1))
         return int(round(x)), int(round(y))
 
     def video_to_widget_float(self, x: float, y: float) -> QPoint:
         self._update_rects()
-        if self._image is None:
+        if (size := self.picture_size) is None:
             return QPoint()
-        wx = self._draw_rect.x() + float(x) / max(1, self._image.width()) * self._draw_rect.width()
-        wy = self._draw_rect.y() + float(y) / max(1, self._image.height()) * self._draw_rect.height()
+        wx = self._draw_rect.x() + float(x) / size[0] * self._draw_rect.width()
+        wy = self._draw_rect.y() + float(y) / size[1] * self._draw_rect.height()
         return QPoint(int(round(wx)), int(round(wy)))
 
     def hit_scale_point_marker(self, pos: QPoint) -> tuple[int, int] | None:
@@ -2669,7 +2545,7 @@ class _VideoCanvasMixin:
             return
         if event.button() == Qt.MouseButton.LeftButton:
             if self.marker_pick_active or self.allow_outside_click:
-                if self._image is not None:
+                if self.picture_size is not None:
                     coord = self.widget_to_video(pos, allow_outside=True)
                     if coord is not None:
                         self.mouseVideoClicked.emit(*coord, False, False)

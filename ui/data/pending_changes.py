@@ -19,9 +19,11 @@ COMMAND_FIELDS = {
     "set_scale": {"scale_calibration"},
     "set_scale_calibration": {"scale_calibration"},
     "set_info_events": {"info_events"},
+    "set_track_label": {"track_labels"},
 }
 CAMERA_FIELDS = {
     "camera_motion", "camera_anchor_count", "camera_threshold", "camera_hud_scale", "camera_anchor_keyframes",
+    "camera_anchor_names", "camera_motion_model",
 }
 MATCH_FIELDS = set(MATCH_ALIGNMENT_FIELDS)
 BINDING_EVENTS = {"manual_bind", "manual_unbind", "manual_reject", "manual_ignore", "manual_restore"}
@@ -159,9 +161,12 @@ class PendingChangesMixin:
             scale_calibration=self.compact_scale_calibration(), info_events=self.compact_session_events(),
             camera_motion=int(camera["enabled"]), camera_anchor_count=camera["anchor_count"],
             camera_threshold=camera["threshold"], camera_hud_scale=camera["hud_scale"],
-            camera_anchor_keyframes=camera["keyframes"],
+            camera_anchor_keyframes=camera["keyframes"], camera_anchor_names=camera["anchor_names"],
+            camera_motion_model=camera["model"],
             **self.current_manual_boutlist_fields(),
         )
+        if session.working_track_labels:
+            metadata['track_labels'] = dict(session.working_track_labels)
         actions = {command_key(command): command for command in session.commands}
         actions.update({event_key(event): dict(event) if frozen else event
                         for event in self.manual_history_entries
@@ -218,6 +223,10 @@ class PendingChangesMixin:
                 names = {row["key"]: self.marker_name(row) for row in self.marker_definitions()}
                 parts = [(key, names.get(key, key), before.get(key), after.get(key))
                          for key in sorted(before.keys() | after.keys()) if before.get(key) != after.get(key)]
+            elif field == "track_labels":
+                before, after = before or {}, after or {}
+                parts = [(tid, tr('Label · ID {v0}', v0=tid), before.get(tid), after.get(tid))
+                         for tid in sorted(before.keys() | after.keys()) if before.get(tid) != after.get(tid)]
             elif field == "info_events":
                 saved_actions = self.session._saved_project_state[0]
                 commands = {command_key(command): command for command in self.session.commands}
@@ -276,10 +285,9 @@ class PendingChangesMixin:
             start, end = (restore.get(name, current[name]) for name in ("analysis_start_frame", "analysis_end_frame"))
             if start is not None and end is not None and start > end:
                 restore.update({name: before.get(name) for name in ("analysis_start_frame", "analysis_end_frame")})
-        if key == "camera_anchor_count" and any(len(points) > restore[key]
-                                                for points in self.compact_camera_state()["keyframes"].values()):
-            self.statusBar().showMessage(tr("Restore the extra anchor slots before reducing the anchor count."), 6000)
-            return
+        if key in {"camera_anchor_names", "camera_anchor_keyframes"} and "camera_anchor_names" in fields:
+            restore.update({name: before.get(name) for name in
+                            ("camera_anchor_names", "camera_anchor_keyframes", "camera_anchor_count")})
         linked = fields.keys() & (restore.keys() - {key})
         if linked:
             message = tr("Restore the saved values of these linked fields?") + "\n\n"
@@ -316,6 +324,8 @@ class PendingChangesMixin:
                 QMessageBox.warning(self, tr("Restore saved value"), tr(str(exc)))
                 return
             self.commit_info_points({"markers": graph}, note="Restored saved value", sync=False)
+        elif item.field == "track_labels":
+            self.set_track_label(item.part, item.before)
         elif item.field == "info_events":
             events = self.compact_session_events()
             edits = []
@@ -358,7 +368,8 @@ class PendingChangesMixin:
             current = self.compact_camera_state()
             for field, name in (("camera_motion", "enabled"), ("camera_anchor_count", "anchor_count"),
                                 ("camera_threshold", "threshold"), ("camera_hud_scale", "hud_scale"),
-                                ("camera_anchor_keyframes", "keyframes")):
+                                ("camera_anchor_keyframes", "keyframes"), ("camera_anchor_names", "anchor_names"),
+                                ("camera_motion_model", "model")):
                 if field in restore:
                     current[name] = restore.pop(field)
             restore.update(camera_anchor_keyframes=current, camera_motion=current["enabled"])

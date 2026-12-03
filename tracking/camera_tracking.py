@@ -77,16 +77,16 @@ class CameraAnchorBuffer(TrackingBuffer):
         if compact:
             samples = [(f, points[self.slot]) for f, points in sorted(result.items())
                        if len(points) > self.slot and points[self.slot] is not None]
-            for index in range(1, len(samples)):
+            for index in range(1, len(samples) - 1):
                 frame, point = samples[index]
                 row = self.rows.get(frame)
                 existing = keyframes.get(frame, ())
                 if (row is None or row.get('position_source') not in ('template_track', 'guided_track')
                         or (len(existing) > self.slot and existing[self.slot] is not None)
                         or samples[index - 1][1] != point
-                        or (index + 1 < len(samples) and samples[index + 1][1] != point)):
+                        or samples[index + 1][1] != point):
                     continue
-                # Interior or trailing duplicates preserve interpolation exactly.
+                # Keep both observed endpoints when compacting equal interior samples.
                 result[frame][self.slot] = None
                 if not any(value is not None for value in result[frame]):
                     result.pop(frame)

@@ -32,6 +32,7 @@ from rendering.reviewer_render import set_gpu_layer_tensor_cache_limit
 from rendering.reviewer_render import set_trail_alpha_bucket_step
 from rendering.reviewer_render import track_color
 from rendering.hud_renderer import HUD_TYPES, HUD_DEFAULTS, parse_hud_position
+from rendering.track_text import TEXT_ANCHORS, TEXT_PLACEMENTS
 from core.session_recovery import DEFAULT_LAYER_CACHE_DIR
 from core.session_recovery import DEFAULT_RECOVERY_DIR
 from typing import Any
@@ -141,16 +142,53 @@ class DataDisplayMixin:
         box.addWidget(self.ids_while_playing_check, 0, 2)
         box.addWidget(self.confidence_while_playing_check, 0, 3)
 
+        self.track_text_controls = {}
+        for row, (kind, heading) in enumerate((('id', 'ID:'), ('label', 'Label:'),
+                                               ('confidence', 'Confidence:')), 1):
+            anchor, dx, dy = TEXT_PLACEMENTS[kind]
+            combo = QComboBox()
+            combo.setSizeAdjustPolicy(QtComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setProperty('clipCurrentText', True)
+            for key, (title, *_) in TEXT_ANCHORS.items():
+                combo.addItem(title, key)
+            combo.setCurrentIndex(combo.findData(anchor))
+            combo.currentIndexChanged.connect(self.refresh_display)
+            x, y = spin(dx, -2048, 2048), spin(dy, -2048, 2048)
+            self.track_text_controls[kind] = (combo, x, y)
+            box.addWidget(QLabel(tr(heading)), row, 0)
+            box.addWidget(combo, row, 1)
+            offset = QHBoxLayout()
+            offset.setSpacing(4)
+            offset.addWidget(QLabel(tr('Offset px:')))
+            for prefix, field in (('x:', x), ('y:', y)):
+                offset.addWidget(QLabel(tr(prefix)), 0, Qt.AlignRight)
+                field.setPreferredWidth(54)
+                field.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                set_help(field, tr('Text offset in display pixels.'))
+                offset.addWidget(field, 1)
+            box.addLayout(offset, row, 2, 1, 2)
+
         self.box_thickness_spin = dspin(1.0, 0.0, 10.0)
         self.box_shape_check = QCheckBox(tr("Box"))
         self.point_shape_check = QCheckBox(tr("Point"))
         self.box_shape_check.setChecked(True)
         self.box_shape_check.stateChanged.connect(lambda _state: self.marker_mode_changed("box"))
         self.point_shape_check.stateChanged.connect(lambda _state: self.marker_mode_changed("point"))
-        box.addWidget(QLabel(tr("Box line:")), 1, 0)
-        box.addWidget(self.box_thickness_spin, 1, 1)
-        box.addWidget(self.box_shape_check, 1, 2)
-        box.addWidget(self.point_shape_check, 1, 3)
+        self.track_labels_check = QCheckBox(tr('Label'))
+        self.track_ends_check = QCheckBox(tr('Ends'))
+        set_help(self.track_ends_check, tr('Show cyan on the first frame and black on the last frame of an ID.'))
+        modes = QHBoxLayout()
+        modes.setContentsMargins(0, 0, 0, 0)
+        modes.setSpacing(5)
+        for widget in (self.box_shape_check, self.point_shape_check, self.track_labels_check, self.track_ends_check):
+            modes.addWidget(widget)
+        modes.addStretch()
+        for widget in (self.track_labels_check, self.track_ends_check):
+            widget.setChecked(True)
+            widget.toggled.connect(self.refresh_display)
+        box.addWidget(QLabel(tr("Box line:")), 4, 0)
+        box.addWidget(self.box_thickness_spin, 4, 1)
+        box.addLayout(modes, 4, 2, 1, 2)
 
         self.point_size_spin = dspin(6.0, 0.5, 80.0)
         self.point_fill_check = QCheckBox(tr("Fill points"))
@@ -164,13 +202,13 @@ class DataDisplayMixin:
         self.point_fill_color_btn.clicked.connect(lambda: self.pick_plain_color("point_fill"))
         self.update_color_button(self.point_fill_color_btn, self.point_fill_color)
         self.point_fill_alpha_spin = spin(150, 0, 255)
-        box.addWidget(QLabel(tr("Point size:")), 2, 0)
-        box.addWidget(self.point_size_spin, 2, 1)
-        box.addWidget(self.point_fill_check, 2, 2)
-        box.addWidget(self.point_fill_use_id_check, 2, 3)
-        box.addWidget(QLabel(tr("alpha:")), 3, 0)
-        box.addWidget(self.point_fill_alpha_spin, 3, 1)
-        box.addWidget(self.point_fill_color_btn, 3, 2, 1, 2)
+        box.addWidget(QLabel(tr("Point size:")), 5, 0)
+        box.addWidget(self.point_size_spin, 5, 1)
+        box.addWidget(self.point_fill_check, 5, 2)
+        box.addWidget(self.point_fill_use_id_check, 5, 3)
+        box.addWidget(QLabel(tr("alpha:")), 6, 0)
+        box.addWidget(self.point_fill_alpha_spin, 6, 1)
+        box.addWidget(self.point_fill_color_btn, 6, 2, 1, 2)
 
         self.id_font_size_spin = dspin(10.0, 1.0, 48.0)
         self.id_font_weight_spin = spin(500, 100, 999, 70)
@@ -179,13 +217,13 @@ class DataDisplayMixin:
         self.id_outline_color_btn = QPushButton(tr("Outline color"))
         self.id_outline_color_btn.clicked.connect(lambda: self.pick_plain_color("id_outline"))
         self.update_color_button(self.id_outline_color_btn, self.id_outline_color)
-        box.addWidget(QLabel(tr("ID size:")), 4, 0)
-        box.addWidget(self.id_font_size_spin, 4, 1)
-        box.addWidget(QLabel(tr("weight:")), 4, 2, alignment=Qt.AlignRight)
-        box.addWidget(self.id_font_weight_spin, 4, 3)
-        box.addWidget(QLabel(tr("outline:")), 5, 0)
-        box.addWidget(self.id_outline_width_spin, 5, 1)
-        box.addWidget(self.id_outline_color_btn, 5, 2, 1, 2)
+        box.addWidget(QLabel(tr("ID size:")), 7, 0)
+        box.addWidget(self.id_font_size_spin, 7, 1)
+        box.addWidget(QLabel(tr("weight:")), 7, 2, alignment=Qt.AlignRight)
+        box.addWidget(self.id_font_weight_spin, 7, 3)
+        box.addWidget(QLabel(tr("outline:")), 8, 0)
+        box.addWidget(self.id_outline_width_spin, 8, 1)
+        box.addWidget(self.id_outline_color_btn, 8, 2, 1, 2)
 
         self.change_id_color_btn = QPushButton(tr("ID color"))
         self.change_id_color_btn.clicked.connect(self.change_selected_id_color)
@@ -196,11 +234,11 @@ class DataDisplayMixin:
         self.avoid_colors_edit.setPlaceholderText(tr("#ffffff; 255,255,255"))
         self.pick_avoid_color_btn = QPushButton(tr("Pick from video"))
         self.pick_avoid_color_btn.clicked.connect(self.start_pick_avoid_color)
-        box.addWidget(self.change_id_color_btn, 6, 0, 1, 2)
-        box.addWidget(self.assign_colors_btn, 6, 2, 1, 1)
-        box.addWidget(self.avoid_colors_check, 6, 3, 1, 1)
-        box.addWidget(self.avoid_colors_edit, 7, 0, 1, 3)
-        box.addWidget(self.pick_avoid_color_btn, 7, 3, 1, 1)
+        box.addWidget(self.change_id_color_btn, 9, 0, 1, 2)
+        box.addWidget(self.assign_colors_btn, 9, 2, 1, 1)
+        box.addWidget(self.avoid_colors_check, 9, 3, 1, 1)
+        box.addWidget(self.avoid_colors_edit, 10, 0, 1, 3)
+        box.addWidget(self.pick_avoid_color_btn, 10, 3, 1, 1)
         outer.addWidget(box_group)
 
         axis_group = QGroupBox(tr("Axis"))
@@ -406,8 +444,7 @@ class DataDisplayMixin:
         self.decoder_ffprobe_browse_btn.clicked.connect(self.choose_ffprobe_path)
         self.decoder_seek_combo = QComboBox()
         self.decoder_seek_combo.addItems(["fast", "accurate"])
-        self.decoder_seek_combo.setEnabled(False)
-        self.decoder_seek_combo.setToolTip(tr("Frame seeking is managed by the timestamp index."))
+        self.decoder_seek_combo.setToolTip(tr("FFmpeg seeks near the indexed keyframe in fast mode and starts earlier in accurate mode. Both verify the requested picture."))
         seek_mode = str(self.settings.value("decoder/ffmpeg_seek", "fast"))
         if seek_mode in {"fast", "accurate"}:
             self.decoder_seek_combo.setCurrentText(seek_mode)
@@ -469,7 +506,7 @@ class DataDisplayMixin:
         self.opengl_mode_combo.setToolTip(tr("Auto chooses a working OpenGL renderer or Qt raster. Save and restart to switch OpenGL implementations."))
         self.opengl_mode_combo.currentTextChanged.connect(self.sync_display_control_states)
         self.preview_audio_check = QCheckBox(tr("Sound"))
-        self.preview_audio_check.setToolTip(tr("Play audio during continuous forward playback, with pitch correction at different speeds."))
+        self.preview_audio_check.setToolTip(tr("Play audio during continuous forward or reverse playback, with pitch correction at different speeds."))
         self.preview_volume_spin = SimpleIntEdit()
         self.preview_volume_spin.setRange(0, 100)
         self.preview_volume_spin.setToolTip(tr("Preview volume (0–100%)"))
@@ -521,10 +558,9 @@ class DataDisplayMixin:
         advanced.setVerticalSpacing(4)
         advanced.addWidget(QLabel(tr("Frame backend:")), 0, 0)
         advanced.addWidget(self.decoder_backend_combo, 0, 1)
-        seek_label = QLabel(tr("Seek:"))
-        seek_label.setEnabled(False)
-        seek_label.setToolTip(self.decoder_seek_combo.toolTip())
-        advanced.addWidget(seek_label, 0, 2)
+        self.decoder_seek_label = QLabel(tr("Seek:"))
+        self.decoder_seek_label.setToolTip(self.decoder_seek_combo.toolTip())
+        advanced.addWidget(self.decoder_seek_label, 0, 2)
         advanced.addWidget(self.decoder_seek_combo, 0, 3, 1, 2)
         advanced.addWidget(QLabel(tr("Threads:")), 1, 0)
         advanced.addWidget(self.decoder_threads_spin, 1, 1)
@@ -556,11 +592,16 @@ class DataDisplayMixin:
         canvas_layout.setContentsMargins(6, 5, 6, 5)
         canvas_layout.setHorizontalSpacing(5)
         canvas_layout.setVerticalSpacing(4)
-        self.camera_canvas_expand_check = QCheckBox(tr("Expanded motion canvas"))
+        self.camera_canvas_fixed_video_check = QCheckBox(tr("Fixed video"))
+        self.camera_canvas_fixed_video_check.setChecked(True)
+        set_help(self.camera_canvas_fixed_video_check, tr("Keep the video fixed in the viewer. Axis and grid follow camera motion."))
+        self.camera_canvas_fixed_video_check.clicked.connect(self.select_fixed_camera_video)
+        self.camera_canvas_expand_check = QCheckBox(tr("Fixed canvas"))
         set_help(self.camera_canvas_expand_check, help_message('data.display.camera_canvas_expand_check'))
         self.camera_canvas_expand_check.stateChanged.connect(self.camera_canvas_expand_changed)
-        canvas_layout.addWidget(self.camera_canvas_expand_check, 0, 0, 1, 2)
-        canvas_layout.addWidget(QLabel(tr("Uses Camera keyframes/motion; Warp mode same as overlay.")), 1, 0, 1, 4)
+        canvas_layout.addWidget(self.camera_canvas_fixed_video_check, 0, 0)
+        canvas_layout.addWidget(self.camera_canvas_expand_check, 0, 1)
+        canvas_layout.setColumnStretch(2, 1)
 
         overlay_group = QGroupBox(tr("Overlay renderer"))
         overlay = QGridLayout(overlay_group)
@@ -1049,6 +1090,7 @@ class DataDisplayMixin:
     def preview_decoder_options(self):
         return dict(backend=self.decoder_backend_combo.currentText(),
                     hwaccel=self.decoder_hwaccel_combo.currentText(),
+                    ffmpeg_seek=self.decoder_seek_combo.currentText(),
                     ffmpeg_path=self.decoder_ffmpeg_edit.text(),
                     ffprobe_path=self.decoder_ffprobe_edit.text(),
                     video_codec=self.decoder_codec_combo.currentText(),
@@ -1704,6 +1746,8 @@ class DataDisplayMixin:
             self.theme_combo.setCurrentIndex(max(0,self.theme_combo.findData(str(s.value('ui/theme','system')))))
             bool_items = [
                 (self.ids_check, "display/show_ids", True),
+                (self.track_labels_check, "display/show_labels", True),
+                (self.track_ends_check, "display/show_track_ends", True),
                 (self.ids_while_playing_check, "display/ids_while_playing", True),
                 (self.confidence_check, "display/show_confidence", False),
                 (self.confidence_while_playing_check, "display/confidence_while_playing", False),
@@ -1852,6 +1896,14 @@ class DataDisplayMixin:
                 (self.overlay_preview_backend_combo, "display/overlay_preview_backend", "OpenGL"),
                 (self.metric_grid_style_combo, "display/metric_grid_style", "solid"),
             ]
+            for kind, (combo, x, y) in self.track_text_controls.items():
+                default, dx, dy = TEXT_PLACEMENTS[kind]
+                parts = str(s.value(f'display/{kind}_text_position', f'{default} {dx:g} {dy:g}')).split()
+                if len(parts) == 3 and (index := combo.findData(parts[0])) >= 0:
+                    default, dx, dy = parts[0], safe_int(parts[1], dx), safe_int(parts[2], dy)
+                combo.setCurrentIndex(combo.findData(default))
+                x.setValue(dx)
+                y.setValue(dy)
             for widget, key, default in combo_items:
                 value = s.value(key, default)
                 if key == "display/overlay_render_mode":
@@ -1970,10 +2022,18 @@ class DataDisplayMixin:
             self.set_widget_value_quietly(field, self.hud_positions[name])
         self.refresh_display()
 
+    def track_text_placements(self):
+        return {kind: (combo.currentData(), x.value(), y.value())
+                for kind, (combo, x, y) in self.track_text_controls.items()}
+
     def display_settings_values(self) -> dict:
         values = {
             "ui/timeline_units": self.frame_units_combo.currentData() if hasattr(self, 'frame_units_combo') else self.settings.value('ui/timeline_units', 'frame'),
             "display/show_ids": int(self.ids_check.isChecked()),
+            "display/show_labels": int(self.track_labels_check.isChecked()),
+            "display/show_track_ends": int(self.track_ends_check.isChecked()),
+            **{f'display/{kind}_text_position': f'{anchor} {dx:g} {dy:g}'
+               for kind, (anchor, dx, dy) in self.track_text_placements().items()},
             "display/ids_while_playing": int(self.ids_while_playing_check.isChecked()),
             "display/show_confidence": int(self.confidence_check.isChecked()),
             "display/confidence_while_playing": int(self.confidence_while_playing_check.isChecked()),
@@ -2528,6 +2588,7 @@ class DataDisplayMixin:
     def sync_display_control_states(self) -> None:
         if not hasattr(self, "ids_check"):
             return
+        self.camera_canvas_fixed_video_check.setChecked(not self.camera_canvas_expand_check.isChecked())
         preview_legacy = self.preview_overlay_backend() == "cpu"
         self.set_widget_value_quietly(self.overlay_export_backend_combo,
             {'cpu': 'Qt raster', 'opengl': 'OpenGL'}.get(self.preview_overlay_backend(), 'Auto'))
@@ -2587,8 +2648,11 @@ class DataDisplayMixin:
                 self.id_outline_width_spin,
                 self.id_outline_color_btn,
             ],
-            ids_enabled,
+            ids_enabled or self.track_labels_check.isChecked() or self.confidence_check.isChecked(),
         )
+        for kind, enabled in (('id', ids_enabled), ('label', self.track_labels_check.isChecked()),
+                              ('confidence', self.confidence_check.isChecked())):
+            self.set_controls_enabled(self.track_text_controls[kind], enabled)
         self.confidence_while_playing_check.setEnabled(self.confidence_check.isChecked())
         self.box_thickness_spin.setEnabled(self.box_shape_check.isChecked() or self.point_shape_check.isChecked())
 
@@ -2645,6 +2709,8 @@ class DataDisplayMixin:
         mpv_gl = render_mode == "mpv_gl"
         backend = self.decoder_backend_combo.currentText().strip().lower() if hasattr(self, "decoder_backend_combo") else "opencv"
         ffmpeg_backend = backend == "ffmpeg"
+        self.decoder_seek_label.setEnabled(ffmpeg_backend)
+        self.decoder_seek_combo.setEnabled(ffmpeg_backend)
         self.decoder_hwaccel_combo.setEnabled(ffmpeg_backend and not self.software_decode_only)
         self.decoder_codec_combo.setEnabled(ffmpeg_backend and not self.software_decode_only)
         self.decoder_threads_spin.setEnabled(ffmpeg_backend)
@@ -2673,6 +2739,12 @@ class DataDisplayMixin:
         self.request_selection_indicator(self.current_frame)
         self.refresh_display()
 
+    def select_fixed_camera_video(self, checked):
+        if checked:
+            self.camera_canvas_expand_check.setChecked(False)
+        else:
+            self.camera_canvas_fixed_video_check.setChecked(True)
+
     def camera_canvas_expand_changed(self, *_args) -> None:
         self._camera_canvas_cache = None
         if not hasattr(self, "canvas"):
@@ -2692,8 +2764,8 @@ class DataDisplayMixin:
             if current_mode != "cpu_frames" and not loading:
                 answer = QMessageBox.question(
                     self,
-                    tr("Expanded canvas requires cpu_frames"),
-                    tr("Expanded motion canvas cannot share mpv's native video surface.\n\n"
+                    tr("Fixed canvas requires cpu_frames"),
+                    tr("Fixed canvas cannot share mpv's native video surface.\n\n"
                     "Switch the renderer to cpu_frames and use the OpenGL PBO/warp path?"),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes,
@@ -2720,7 +2792,7 @@ class DataDisplayMixin:
                 answer = QMessageBox.question(
                     self,
                     tr("Keep cpu_frames renderer?"),
-                    tr("Expanded motion canvas is disabled.\n\n"
+                    tr("Switched to Fixed video.\n\n"
                     "Keep using the cpu_frames renderer?"),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes,

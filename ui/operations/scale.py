@@ -25,7 +25,6 @@ from core.scale_calibration import calibration_type
 from core.scale_calibration import compact_json as compact_scale_json
 from core.scale_calibration import derive_calibration
 from core.scale_calibration import fit_bar
-from core.scale_calibration import grid_polylines
 from core.scale_calibration import nice_tick_step_cm
 from core.scale_calibration import normalize_calibration
 from typing import Any
@@ -485,13 +484,8 @@ class OperationsScaleMixin:
             return
         if not self.scale_pending_bars:
             self.scale_pending_space = self.current_scale_storage_space()
-        if self.scale_pending_space == "camera_canvas":
-            geometry = self.camera_canvas_geometry()
-            width = float(geometry.get("width", self.session.width or 1)) if geometry else float(self.session.width or 1)
-            height = float(geometry.get("height", self.session.height or 1)) if geometry else float(self.session.height or 1)
-        else:
-            width = float(self.session.width or 1)
-            height = float(self.session.height or 1)
+        geometry = self.camera_canvas_geometry() if self.scale_pending_space == "camera_canvas" else None
+        width, height = (geometry["width"], geometry["height"]) if geometry else self.session.annotation_view_size()
         cx = width / 2.0
         top = height / 4.0
         bottom = top + height / 2.0
@@ -1146,7 +1140,7 @@ class OperationsScaleMixin:
         da = da / np.linalg.norm(da)
         db = db / np.linalg.norm(db) * (1.0 if branch == 0 else -1.0)
         intersection = self.scale_line_intersection(a0, a1, b0, b1)
-        width = float(self.session.width or 1); height = float(self.session.height or 1)
+        width, height = self.session.annotation_view_size()
         curve: list[list[float]] = []
         label_point: np.ndarray
         if intersection is not None and -2*width <= intersection[0] <= 3*width and -2*height <= intersection[1] <= 3*height:
@@ -1258,111 +1252,83 @@ class OperationsScaleMixin:
                     return
         self.handle_canvas_confirm_requested()
 
-    def metric_grid_origin_in_scale_space(self, calibration: Any, point=None) -> tuple[float, float]:
-        """Return the requested Metric-grid node origin in calibration pixel space."""
-        space = str(calibration.get("space", "source") if isinstance(calibration, dict) else "source")
-        if point is None:
-            point = self.marker_reference_point('origin')
-        if point is None:
-            return 0.0, 0.0
-        x, y, frame = point
-        if space == "camera_canvas":
-            mapped = self.source_point_to_camera_canvas(x, y, frame if self.camera_motion_enable_check.isChecked() else self.current_frame)
-        elif not self.camera_motion_enable_check.isChecked():
-            return x, y
-        else:
-            mapped = self.camera_canvas_transform_point(
-                self.camera_reference_matrix(frame, self.scale_reference_frame(), expanded=False), x, y)
-        if mapped is not None:
-            return float(mapped[0]), float(mapped[1])
-        return x, y
+    def metric_overlay_scene(self, calibration, *, preview=False, origin_override=None):
+        """Describe the reference plane shared by the Axis and metric grid."""
+        point = origin_override or self.marker_reference_point('origin')
+        placement = int(point[2]) if point is not None else 1
+        lines = calibration.get('lines', ()) if isinstance(calibration, dict) else ()
+        reference = int(lines[0].get('reference_frame') or placement) if lines else placement
+        expanded = self.camera_expanded_canvas_enabled()
+        moving = hasattr(self, 'camera_motion_enable_check') and self.camera_motion_enable_check.isChecked()
+        frame = int(self.current_frame)
+        transform = np.eye(3)
+        reference_to_motion = None
+        origin = None if point is None else tuple(point[:2])
+        if isinstance(calibration, dict) and calibration.get('space') == 'camera_canvas':
+            # Legacy Scale data expressed in the expanded canvas.
+            source_to_canvas = self.camera_canvas_matrix_for_frame(reference)
+            if source_to_canvas is not None:
+                if point is not None:
+                    matrix = self.camera_canvas_matrix_for_frame(placement) if moving else source_to_canvas
+                    origin = self.camera_canvas_transform_point(matrix, *point[:2])
+                if not expanded:
+                    canvas_to_source = np.linalg.inv(source_to_canvas)
+                    if moving:
+                        reference_to_motion = np.linalg.inv(self.camera_motion_matrix_for_frame(reference)) @ canvas_to_source
+                        transform = self.camera_motion_matrix_for_frame(frame) @ reference_to_motion
+                    else:
+                        transform = canvas_to_source
+        elif moving:
+            if point is not None and placement != reference:
+                origin = self.camera_canvas_transform_point(
+                    self.camera_reference_matrix(placement, reference, expanded=False), *point[:2])
+            if expanded:
+                transform = self.camera_reference_matrix(reference, expanded=True)
+            else:
+                reference_to_motion = np.linalg.inv(self.camera_motion_matrix_for_frame(reference))
+                transform = self.camera_motion_matrix_for_frame(frame) @ reference_to_motion
 
-    def refresh_metric_grid_overlay(self, *, preview: bool = False) -> None:
-        """Rebuild the optional metric grid from the authoritative Scale model."""
-        if not hasattr(self, "canvas"):
+        spacing = self.metric_grid_size_spin.value()
+        samples = 9 if preview else 33
+        return {
+            'calibration': calibration,
+            'signature': (compact_scale_json(calibration), origin, spacing, samples),
+            'origin': (0., 0.) if origin is None else origin,
+            'has_origin': origin is not None,
+            'spacing': spacing,
+            'samples': samples,
+            'transform': transform,
+            'reference_to_motion': reference_to_motion,
+        }
+
+    def metric_grid_style(self):
+        return {
+            'color': self.color_tuple(self.metric_grid_color),
+            'alpha': self.metric_grid_alpha_spin.value(),
+            'width': self.metric_grid_width_spin.value(),
+            'style': self.metric_grid_style_combo.currentText(),
+            'outline_width': self.metric_grid_outline_spin.value(),
+        }
+
+    def refresh_metric_grid_overlay(self, *, preview=False):
+        if not hasattr(self, 'canvas') or not hasattr(self, 'metric_grid_check'):
             return
-        if not hasattr(self, "metric_grid_check") or not self.metric_grid_check.isChecked():
-            if self.canvas.metric_grid_overlay_visible:
-                self.canvas.set_metric_grid_overlay([], visible=False, style={})
+        show_grid = self.metric_grid_check.isChecked()
+        if not (show_grid or self.axis_check.isChecked() or self._marker_origin_preview):
+            self.canvas.set_metric_overlay(None)
             return
         calibration = (
-            self.scale_interactive_preview_calibration()
-            if preview and self.scale_edit_active
-            else self.scale_pending_calibration()
-            if self.scale_edit_active
+            self.scale_interactive_preview_calibration() if preview and self.scale_edit_active
+            else self.scale_pending_calibration() if self.scale_edit_active
             else self.current_committed_scale_calibration()
         )
-        mean = calibration_mean_scale(calibration, math.nan)
-        if calibration is None or not math.isfinite(mean) or mean <= 0:
-            self.canvas.set_metric_grid_overlay([], visible=False, style={})
-            return
-        space = str(calibration.get("space", "source") if isinstance(calibration, dict) else "source")
-        if space == "camera_canvas":
-            info = self.camera_canvas_geometry(frame_id=int(self.current_frame))
-            if info is not None:
-                width = float(info.get("width", self.session.width or 1))
-                height = float(info.get("height", self.session.height or 1))
-            else:
-                width = float(self.session.width or 1)
-                height = float(self.session.height or 1)
-        else:
-            width = float(self.session.width or 1)
-            height = float(self.session.height or 1)
-        origin = self.metric_grid_origin_in_scale_space(calibration, self._marker_origin_preview)
-        samples = 9 if preview or (self._marker_origin_preview and self._marker_draft is None) else 33
-        grid_cm = max(1.0e-6, float(self.metric_grid_size_spin.value()))
-        payload = calibration_to_json_value(calibration, mean)
-        cache_key = (
-            compact_scale_json(payload) if payload is not None else "",
-            round(width, 6), round(height, 6),
-            round(float(origin[0]), 6), round(float(origin[1]), 6),
-            round(grid_cm, 9),
-            samples,
+        scene = self.metric_overlay_scene(
+            calibration, preview=preview or (self._marker_origin_preview is not None and self._marker_draft is None),
+            origin_override=self._marker_origin_preview,
         )
-        if cache_key in self._metric_grid_cache:
-            lines = self._metric_grid_cache[cache_key]
-            self._metric_grid_cache.move_to_end(cache_key)
-        else:
-            try:
-                lines = grid_polylines(
-                    calibration,
-                    width,
-                    height,
-                    origin_px=origin,
-                    grid_cm=grid_cm,
-                    samples=samples,
-                )
-            except Exception:
-                lines = []
-            self._metric_grid_cache[cache_key] = lines
-            self._metric_grid_cache.move_to_end(cache_key)
-            while len(self._metric_grid_cache) > 8:
-                self._metric_grid_cache.popitem(last=False)
-        color = self.metric_grid_color if hasattr(self, "metric_grid_color") else QColor(255, 255, 255)
-        style = {
-            "color": (int(color.red()), int(color.green()), int(color.blue())),
-            "alpha": int(self.metric_grid_alpha_spin.value()),
-            "width": float(self.metric_grid_width_spin.value()),
-            "style": self.metric_grid_style_combo.currentText().strip().lower(),
-            "outline_width": float(self.metric_grid_outline_spin.value()),
-        }
-        frame = int(self.current_frame)
-        if space != 'camera_canvas':
-            matrix = (self.camera_reference_matrix(self.scale_reference_frame(), frame)
-                      if self.camera_motion_enable_check.isChecked() else np.eye(3))
-        elif self.camera_expanded_canvas_enabled():
-            matrix = np.eye(3)
-        else:
-            matrix = self.camera_canvas_matrix_for_frame(frame)
-            try:
-                matrix = np.linalg.inv(matrix) if matrix is not None else None
-            except np.linalg.LinAlgError:
-                matrix = None
-        display_key = (cache_key, matrix.tobytes() if matrix is not None else None, tuple(style.items()))
-        if self.canvas.metric_grid_overlay_visible and getattr(self, '_metric_grid_display_key', None) == display_key:
-            return
-        self._metric_grid_display_key = display_key
-        self.canvas.set_metric_grid_overlay(lines, visible=matrix is not None, style=style, transform=matrix)
+        if show_grid and calibration is not None:
+            scene['style'] = self.metric_grid_style()
+        self.canvas.set_metric_overlay(scene)
 
     def refresh_scale_bar_overlay(self, *, interactive: bool = False) -> None:
         if not hasattr(self, "canvas"):

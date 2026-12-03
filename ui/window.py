@@ -591,7 +591,6 @@ class MainWindow(
         self.scale_angle_display_overlays: list[dict[str, Any]] = []
         self._scale_pending_cache_key: str | None = None
         self._scale_pending_cache_value: Any = None
-        self._metric_grid_cache: OrderedDict[tuple[Any, ...], list[list[list[float]]]] = OrderedDict()
         self._scale_drag_active = False
         self._closing = False
         self._build_ui()

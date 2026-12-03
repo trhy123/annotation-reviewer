@@ -270,7 +270,7 @@ class Edit_CommandsMixin:
             else:
                 self.session.invalidate_incremental_save()
         ops = history_ops if history_ops is not None else ({command.op} if command else set())
-        if ops and ops <= {'set_info_points', 'set_info_events'}:
+        if ops and ops <= {'set_info_points', 'set_info_events', 'set_track_label'}:
             self.after_lightweight_metadata_changed(message, command, ops=ops)
             return
         if "set_capture" in ops:
@@ -442,9 +442,16 @@ class Edit_CommandsMixin:
     def after_lightweight_metadata_changed(self, message: str, command: EditCommand, *, ops=None) -> None:
         """Commit non-geometric metadata without rebuilding video/binding layers."""
         ops = ops if ops is not None else {command.op}
-        self._annotation_revision += 1
-        if hasattr(self,'filter_controller'):
-            self.filter_controller.invalidate()
+        if ops != {'set_track_label'}:
+            self._annotation_revision += 1
+            if hasattr(self,'filter_controller'):
+                self.filter_controller.invalidate()
+        if 'set_track_label' in ops:
+            if self.tabs.currentWidget() is self.ids_table_widget:
+                self.update_ids_table()
+            self.track_table_dirty = True
+            self.update_selected_info()
+            self.refresh_display()
         self.operation_label.setText(tr(message))
         if "set_info_events" in ops:
             self.update_info_events_table()

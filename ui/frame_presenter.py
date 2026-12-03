@@ -47,8 +47,10 @@ class Frame_PresenterMixin:
             profile_phases.append((name, (now - profile_last) * 1000.0))
             profile_last = now
 
+        annotation_only = self.session.video_path is None and self.session.annotation_path is not None
         native = (
-            frame_override is None
+            not annotation_only
+            and frame_override is None
             and self.native_playback_enabled()
             and self.mpv_available
             and not self.camera_expanded_canvas_enabled()
@@ -70,7 +72,7 @@ class Frame_PresenterMixin:
         frame = (
             np.ascontiguousarray(frame_override)
             if frame_override is not None
-            else (None if native else self.read_video_frame(frame_id, sequential_skip=sequential_skip))
+            else (None if native or annotation_only else self.read_video_frame(frame_id, sequential_skip=sequential_skip))
         )
         profile_mark("read")
         self.current_frame = frame_id
@@ -96,7 +98,7 @@ class Frame_PresenterMixin:
             self.active_manual_frame = int(frame_id)
         if native:
             self.canvas.set_video_dimensions(int(self.session.width or 1), int(self.session.height or 1))
-        if frame is not None or native:
+        if frame is not None or native or annotation_only:
             playing = self.playback_is_running() and not update_panels
             revision = int(self._annotation_revision)
             auto_snapshot_ready = (
@@ -230,6 +232,9 @@ class Frame_PresenterMixin:
             axis_origin_point = self.marker_position('origin', frame_id)
             coordinate_markers = self.coordinate_marker_overlay(frame_id)
             video_info = self.session.video_info()
+            annotation_size = self.session.annotation_view_size() if annotation_only else None
+            if annotation_size:
+                video_info['width'], video_info['height'] = annotation_size
             video_info['hud'] = self.hud_settings()
             if self.video_pts_index is not None:
                 video_info['frame_pts'] = self.video_pts_index.pts
@@ -276,6 +281,9 @@ class Frame_PresenterMixin:
                 video_info['scale_calibration'] = self.scale_calibration_for_display(
                     self.current_committed_scale_calibration(), frame_id)
             self.canvas.set_coordinate_transform(camera_canvas_matrix)
+            if annotation_only:
+                source_size = annotation_size if self.session.width > 0 and self.session.height > 0 else None
+                self.canvas.set_annotation_canvas((video_info['width'], video_info['height']), source_size)
             self.update_marker_preview()
             profile_mark("camera_canvas")
             rasterized_trails = False
@@ -310,7 +318,8 @@ class Frame_PresenterMixin:
             )
             if gl_path and not auto_snapshot_ready:
                 class_counts = count_classes(dynamic_items if lab_active else overlay_items)
-            self.canvas.box_marker_styles = self.marker_box_styles()
+            style = self.current_overlay_style(playing=playing)
+            self.canvas.box_marker_styles = style.box_styles
             self.canvas.set_overlay(
                 [] if gl_path else overlay_items,
                 selected_uids=current_uids,
@@ -353,11 +362,11 @@ class Frame_PresenterMixin:
                 gpu_overlay=bool(hasattr(self, "gpu_overlay_check") and self.gpu_overlay_check.isChecked()),
                 geometry_rasterized=geometry_rasterized,
                 class_counts=class_counts,
+                text_style=style,
                 request_update=not gl_path,
             )
             self.refresh_scale_bar_overlay()
             if gl_path:
-                style = self.current_overlay_style(playing=playing)
                 packet_generation = self.prepare_overlay_packet_generation(
                     frame_id,
                     style=style,
@@ -378,7 +387,7 @@ class Frame_PresenterMixin:
                     packet_selected = current_uids
                     packet_selected_tracks = set()  # Source-scoped UID selection, never numeric-ID aliases.
                     packet_match_colors = {}
-                packet_image_size = (
+                packet_image_size = annotation_size or (
                     max(1, int(self.session.width or 1)),
                     max(1, int(self.session.height or 1)),
                 )

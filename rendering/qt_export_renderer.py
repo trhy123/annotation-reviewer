@@ -8,7 +8,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPen, QTransform, QPolygonF
 from rendering.gl_overlay_renderer import build_geometry_instances
 from rendering.overlay_data_store import FLAG_MATCHED, FLAG_MERGE_FINAL, FLAG_SELECTED
-from rendering.hud_renderer import draw_text
+from rendering.hud_renderer import draw_text_instance
 from rendering.trail_styles import segment_offsets, wave_points
 
 
@@ -109,9 +109,7 @@ class OffscreenQtCompositor:
                     point = QPointF(text.x, text.y)
                     if not text.screen_space:
                         point = transform.map(point)
-                    draw_text(painter, point.x()+text.screen_offset_x, point.y()+text.screen_offset_y,
-                              text.text, size=text.size, color=text.rgba, outline=text.outline_rgba,
-                              outline_width=text.outline_width, weight=text.weight, italic=text.italic)
+                    draw_text_instance(painter, text, point)
             finally:
                 painter.end()
             result.append((request.frame_id, frame))

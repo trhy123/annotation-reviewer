@@ -7,6 +7,17 @@ import cv2
 import numpy as np
 
 
+CAMERA_MODE_MIN_POINTS = {"translation": 1, "similarity": 2, "affine": 3, "perspective": 4}
+
+
+def interpolate_available_camera_points(frames, keys, points):
+    """Interpolate only within this anchor's observed range."""
+    frames = np.asarray(frames, dtype=np.int64)
+    positions = interpolate_camera_points(frames, keys, points)
+    positions[(frames < keys[0]) | (frames > keys[-1])] = np.nan
+    return positions
+
+
 def interpolate_camera_points(frames, sample_frames, sample_points):
     """Interpolate one anchor in integer pixels, holding its end positions outside its range."""
     frames = np.asarray(frames, dtype=np.int64)
@@ -67,11 +78,54 @@ def transform_trail_polylines(trails, matrix):
             for trail, start, end in zip(trails, [0, *ends[:-1]], ends)]
 
 
+def fit_camera_motion(ref, cur, mode, threshold):
+    """Fit the requested model or the next supported, non-degenerate one."""
+    modes = list(CAMERA_MODE_MIN_POINTS)
+    maximum = modes.index(mode) if mode in modes else len(modes) - 1
+    count = len(ref)
+    if np.all(cur - ref == cur[0] - ref[0]):
+        maximum = 0
+    for model in reversed(modes[:maximum + 1]):
+        if count < CAMERA_MODE_MIN_POINTS[model]:
+            continue
+        matrix = np.eye(3, dtype=float)
+        inliers = count
+        if model == "perspective":
+            found, mask = cv2.findHomography(ref, cur, cv2.RANSAC if count > 4 else 0,
+                                             max(1.0, threshold))
+            if found is None or abs(found[2, 2]) <= 1e-9:
+                continue
+            matrix = found / found[2, 2]
+            if mask is not None:
+                inliers = int(mask.sum())
+        elif model == "affine":
+            design = np.column_stack((ref, np.ones(count)))
+            coefficients, _, rank, _ = np.linalg.lstsq(design, cur, rcond=None)
+            if rank < 3:
+                continue
+            matrix[:2] = coefficients.T
+        elif model == "similarity":
+            ref_center, cur_center = ref.mean(axis=0), cur.mean(axis=0)
+            relative_ref, relative_cur = ref - ref_center, cur - cur_center
+            norm_sq = np.square(relative_ref).sum()
+            if norm_sq <= 1e-12:
+                continue
+            a = (relative_ref * relative_cur).sum() / norm_sq
+            b = (relative_ref[:, 0] @ relative_cur[:, 1] - relative_ref[:, 1] @ relative_cur[:, 0]) / norm_sq
+            matrix[:2, :2] = [[a, -b], [b, a]]
+            matrix[:2, 2] = cur_center - matrix[:2, :2] @ ref_center
+        else:
+            matrix[:2, 2] = np.rint((cur - ref).mean(axis=0))
+            return matrix, model, inliers
+        if np.isfinite(matrix).all() and abs(np.linalg.det(matrix)) > 1e-9:
+            return matrix, model, inliers
+
+
 def camera_motion_from_anchors(
     current_points: list[tuple[int, int]],
     reference_points: list[tuple[int, int]],
     activity_points: list[tuple[int, int]] | None = None,
-    *, threshold: float = 1.0,
+    *, threshold: float = 1.0, mode: str = "auto",
 ) -> dict[str, Any]:
     if not current_points or not reference_points:
         return {"active": False, "dx": 0, "dy": 0, "model": "none", "homography": np.eye(3, dtype=float).tolist()}
@@ -96,63 +150,8 @@ def camera_motion_from_anchors(
     centroid_delta = np.mean(movement_deltas, axis=0) if len(movement_deltas) else np.array([0.0, 0.0])
     dx = int(round(float(centroid_delta[0]))) if active else 0
     dy = int(round(float(centroid_delta[1]))) if active else 0
-    matrix = np.eye(3, dtype=float)
-    model = "translation"
-    inliers = int(count)
-    if absolute_movement > 0.0:
-        if count == 1 or np.all(absolute_deltas == absolute_deltas[0]):
-            matrix[:2, 2] = np.rint(absolute_deltas[0])
-            model = "translation"
-        elif count == 2:
-            ref_vec = ref[1] - ref[0]
-            cur_vec = cur[1] - cur[0]
-            ref_len = float(np.linalg.norm(ref_vec))
-            cur_len = float(np.linalg.norm(cur_vec))
-            if ref_len > 1.0e-6 and cur_len > 1.0e-6:
-                scale = cur_len / ref_len
-                ref_angle = math.atan2(float(ref_vec[1]), float(ref_vec[0]))
-                cur_angle = math.atan2(float(cur_vec[1]), float(cur_vec[0]))
-                theta = cur_angle - ref_angle
-                cos_t = math.cos(theta)
-                sin_t = math.sin(theta)
-                a = scale * cos_t
-                b = scale * sin_t
-                ref_center = np.mean(ref, axis=0)
-                cur_center = np.mean(cur, axis=0)
-                tx = float(cur_center[0] - (a * ref_center[0] - b * ref_center[1]))
-                ty = float(cur_center[1] - (b * ref_center[0] + a * ref_center[1]))
-                matrix = np.array([[a, -b, tx], [b, a, ty], [0.0, 0.0, 1.0]], dtype=float)
-                model = "similarity"
-            else:
-                matrix = np.array([[1.0, 0.0, float(dx)], [0.0, 1.0, float(dy)], [0.0, 0.0, 1.0]], dtype=float)
-                model = "translation"
-        elif count == 3:
-            affine = cv2.getAffineTransform(ref[:3].astype(np.float32), cur[:3].astype(np.float32))
-            if affine is not None and np.isfinite(affine).all():
-                matrix = np.vstack([affine.astype(float), [0.0, 0.0, 1.0]])
-                model = "affine"
-            else:
-                matrix = np.array([[1.0, 0.0, float(dx)], [0.0, 1.0, float(dy)], [0.0, 0.0, 1.0]], dtype=float)
-                model = "translation"
-        else:
-            method = cv2.RANSAC if count > 4 else 0
-            found, mask = cv2.findHomography(ref, cur, method, max(1.0, threshold))
-            if found is not None and np.isfinite(found).all() and abs(float(found[2, 2])) > 1.0e-9:
-                matrix = found / float(found[2, 2])
-                model = "perspective"
-                if mask is not None:
-                    inliers = int(np.asarray(mask).astype(bool).sum())
-            else:
-                affine, mask = cv2.estimateAffine2D(ref, cur, method=cv2.RANSAC, ransacReprojThreshold=max(1.0, threshold))
-                if affine is not None and np.isfinite(affine).all():
-                    matrix = np.vstack([affine.astype(float), [0.0, 0.0, 1.0]])
-                    model = "affine"
-                    if mask is not None:
-                        inliers = int(np.asarray(mask).astype(bool).sum())
-                else:
-                    matrix = np.array([[1.0, 0.0, float(dx)], [0.0, 1.0, float(dy)], [0.0, 0.0, 1.0]], dtype=float)
-                    model = "translation"
-    else:
+    matrix, model, inliers = fit_camera_motion(ref, cur, mode, threshold)
+    if absolute_movement == 0.0:
         model = "none"
     return {
         "active": active,
@@ -164,6 +163,27 @@ def camera_motion_from_anchors(
         "inlier_count": int(inliers),
         "homography": matrix.tolist(),
     }
+
+def camera_anchor_references(samples, mode="auto", threshold=1.0):
+    """Bring late-starting anchors into the established reference space when they overlap."""
+    references = [None] * len(samples)
+    for start in sorted({keys[0] for keys, _ in samples if keys}):
+        known, observed = [], []
+        for ref, (keys, points) in zip(references, samples):
+            if ref is not None and keys[0] <= start <= keys[-1]:
+                known.append(ref)
+                observed.append(interpolate_camera_points([start], keys, points)[0])
+        entering = [slot for slot, (keys, _) in enumerate(samples) if keys and keys[0] == start]
+        positions = [samples[slot][1][0] for slot in entering]
+        if known:
+            transform = camera_motion_from_anchors(observed, known, threshold=threshold, mode=mode)["homography"]
+            projected = transform_points_homography(positions, np.linalg.inv(transform))
+            positions = [tuple(value) if np.isfinite(value).all() else point
+                         for value, point in zip(projected, positions)]
+        for slot, point in zip(entering, positions):
+            references[slot] = point
+    return references
+
 
 def expanded_motion_bounds(inverses, width, height, *, include_reference=True, whole_polygons=False, pad=4):
     """Return padded integer bounds around the inverse-warped video corners."""
@@ -184,21 +204,31 @@ def expanded_motion_bounds(inverses, width, height, *, include_reference=True, w
 class TrailCameraMotion:
     """Camera transforms shared by trail compilation, picking and rendering."""
 
-    def __init__(self, key, samples, legacy_motion, threshold):
+    def __init__(self, key, samples, legacy_motion, threshold, mode="auto", bounds=None):
         self.key = key
         self.samples = tuple((tuple(frames), tuple(points)) for frames, points in samples if frames)
         self.legacy_motion = legacy_motion
         self.threshold = threshold
+        self.mode = mode
+        self.reference = np.asarray(camera_anchor_references(self.samples, mode, threshold))
+        self.bounds = bounds or ((
+            min(keys[0] for keys, _ in self.samples), max(keys[-1] for keys, _ in self.samples)
+        ) if self.samples else None)
 
     def matrices(self, frames):
         if self.samples:
-            points = [interpolate_camera_points(frames, keys, values) for keys, values in self.samples]
-            reference = [values[0] for _, values in self.samples]
-            if len(points) == 1:
-                return translation_matrices(points[0] - reference[0])
-            return np.asarray([camera_motion_from_anchors(list(current), reference, list(current),
-                                                            threshold=self.threshold)['homography']
-                               for current in zip(*points)], dtype=float)
+            if self.bounds is not None:
+                frames = np.clip(frames, *self.bounds)
+            points = np.stack([interpolate_available_camera_points(frames, keys, values)
+                               for keys, values in self.samples], axis=1)
+            reference = self.reference
+            valid = np.isfinite(points).all(axis=2)
+            if len(self.samples) == 1 or self.mode == "translation":
+                offsets = np.nansum(points - reference, axis=1) / np.maximum(valid.sum(axis=1)[:, None], 1)
+                return translation_matrices(np.rint(offsets))
+            return np.asarray([camera_motion_from_anchors(list(current[mask]), list(reference[mask]),
+                                                            threshold=self.threshold, mode=self.mode)['homography']
+                               for current, mask in zip(points, valid)], dtype=float)
         result = []
         for frame in frames:
             motion = self.legacy_motion.get(int(frame), {})
@@ -227,10 +257,19 @@ class TrailCameraMotion:
                 if math.isfinite(x) and math.isfinite(y)]
 
     def to_reference(self, frames, points):
+        return self.project(frames, points, inverse=True)
+
+    def from_reference(self, frames, points):
+        return self.project(frames, points, inverse=False)
+
+    def project(self, frames, points, *, inverse):
         if not len(points):
             return points
+        points = np.asarray(points, dtype=float)
         unique, indexes = np.unique(np.asarray(frames, dtype=np.int64), return_inverse=True)
-        matrices = inverse_camera_matrices(self.matrices(unique))
+        matrices = self.matrices(unique)
+        if inverse:
+            matrices = inverse_camera_matrices(matrices)
         if np.all(matrices[:, :, :2] == np.eye(3)[:, :2]) and np.all(matrices[:, 2, 2] == 1):
             return points + matrices[indexes, :2, 2]
         result = np.empty((len(points), 2), dtype=float)

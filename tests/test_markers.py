@@ -226,8 +226,11 @@ class MarkerTests(unittest.TestCase):
 
         def check_intersection(expected):
             vertical, horizontal = [], []
-            for line in w.canvas.metric_grid_overlay:
-                a, b = [w.canvas._metric_grid_transform.map(QPointF(*p)) for p in (line[0], line[-1])]
+            _, _, bounds, _ = w.canvas.metric_overlay_view()
+            plane = w.canvas.metric_plane
+            path = w.canvas._metric_grid_cache.path(plane, bounds, plane['transform'])
+            for line in path.toSubpathPolygons():
+                a, b = line[0], line[-1]
                 if abs(a.x() - b.x()) < 1e-6:
                     vertical.append(a.x())
                 if abs(a.y() - b.y()) < 1e-6:
@@ -256,12 +259,56 @@ class MarkerTests(unittest.TestCase):
             w.show_frame(6, update_panels=False, frame_override=image)
             self.assertIsNone(w.canvas.axis_preview_point)
             check_intersection(w.canvas.axis_origin_point)
+            grid = w.export_metric_grid()
+            np.testing.assert_allclose(grid['transform'], w.canvas.metric_plane['transform'])
+            self.assertEqual(grid['origin'], w.canvas.metric_plane['origin'])
             w.show_frame(5, update_panels=False, frame_override=image)
             check_intersection(w.canvas.axis_preview_point)
             w.clear_marker_draft()
             self.assertIsNone(w.canvas.axis_preview_point)
             self.assertEqual(marker_coordinate(w.session, 'origin'), original)
             check_intersection(w.canvas.axis_origin_point)
+
+    def test_fixed_video_axes_and_grid_extend_outside_the_picture(self):
+        import numpy as np
+        from PySide6.QtCore import QSignalBlocker
+
+        w = self.select_marker('origin')
+        w.session.working_info_points['axis_origin'] = dict(x=80, y=-30, frame=1)
+        w.session.scale_calibration = w.session.scale_px_per_cm = 10.
+        w.camera_motion_keyframes = {1: [(20, 20)], 9: [(50, 30)]}
+        w.camera_motion_enable_check.setChecked(True)
+        w.metric_grid_check.setChecked(True)
+        w.metric_grid_size_spin.setValue(2.)
+        w.axis_check.setChecked(True)
+        w.canvas.resize(400, 500)
+        image = np.zeros((100, 200, 3), dtype=np.uint8)
+
+        for expanded in (False, True):
+            with QSignalBlocker(w.camera_canvas_expand_check):
+                w.camera_canvas_expand_check.setChecked(expanded)
+            origins = []
+            for frame in (1, 9):
+                w.show_frame(frame, update_panels=False, frame_override=image)
+                origin, axes, _ = w.canvas.metric_axes_for_view()
+                origins.append(origin)
+                view, clip, bounds, _ = w.canvas.metric_overlay_view()
+                vertical = axes[-1]
+                np.testing.assert_allclose(vertical, (origin[0], bounds.top(), origin[0], bounds.bottom()))
+                if not expanded:
+                    self.assertEqual(len(axes), 2)
+                    self.assertLess(vertical[1], 0)
+                    self.assertGreater(vertical[3], 100)
+                    self.assertLess(view.map(QPointF(*origin)).y(), w.canvas._draw_rect.top())
+                    self.assertGreater(clip.height(), w.canvas._draw_rect.height())
+                    plane = w.canvas.metric_plane
+                    grid = w.canvas._metric_grid_cache.path(plane, bounds, plane['transform'])
+                    self.assertLessEqual(grid.boundingRect().top(), bounds.top())
+                    self.assertGreaterEqual(grid.boundingRect().bottom(), bounds.bottom())
+            if expanded:
+                np.testing.assert_allclose(origins[0], origins[1])
+            else:
+                np.testing.assert_allclose(np.subtract(origins[1], origins[0]), (30., 10.))
 
     def test_start_and_end_set_or_clear_only_the_named_boundary(self):
         for title, field in (('Start', 'start_frame'), ('End', 'end_frame')):

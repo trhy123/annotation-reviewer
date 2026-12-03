@@ -212,7 +212,7 @@ The public build workflow includes path and configuration tests for Windows, mac
 
 ## Languages and Documentation
 
-See the [English user manual](docs/en/00_Annotation_Reviewer_User_Manual.md) or [中文操作手册](docs/zh/00_操作手册.md). Each feature has its own chapter.
+See the [English user manual](docs/en/00_Annotation_Reviewer_User_Manual.md) or [中文操作手册](docs/zh/00_操作手册.md). Each feature has its own chapter. The [analysis example](examples/analysis_example/README.md) includes sample analysis, statistical summaries, and reusable utilities.
 
 The interface defaults to English. Choose a language in Display → Others → Language or press **Alt+L** to cycle through the list. Changes apply immediately. Save settings can keep the language choice for the next launch.
 

@@ -265,17 +265,28 @@ def transform_positions(xy, offset=(0.,0.), center=(0.,0.), scale=1., rotation=0
 
 class CurvePreview:
     """Exact initial points, local editable intervals and a delta-only journal."""
-    def __init__(self, rows, start, end, mode='Bezier', mapping='Keep timing', fill=False, scope=None, ranges=None):
+    def __init__(self, rows, start, end, mode='Bezier', mapping='Keep timing', fill=False, scope=None, ranges=None,
+                 camera_motion=None):
         self.mode, self.mapping = mode, mapping
         self.ranges = ranges
+        self.camera_motion = camera_motion
         frames = sorted(f for f in rows if start <= f <= end)
         groups = [frames[bisect_left(frames, a):bisect_right(frames, b)] for a, b in ranges] if ranges else [frames]
         self.rows = {int(f): dict(rows[f]) for group in groups for f in group}
         if len(self.rows) < 2:
             raise ValueError("Select a range containing at least two existing positions.")
+        if camera_motion is not None:
+            xy = [(row['x'], row['y']) for row in self.rows.values()]
+            points = camera_motion.to_reference(list(self.rows), xy)
+            if not np.isfinite(points).all():
+                raise ValueError("Camera transform cannot map this trajectory.")
+            for row, (x, y) in zip(self.rows.values(), points):
+                row.update(x=float(x), y=float(y))
         self.added = set()
         if fill:
             for group in groups:
+                if scope is not None:
+                    group = group[bisect_left(group, scope[0]):bisect_right(group, scope[1])]
                 for first, last in zip(group[:-1], group[1:]):
                     for f in range(first+1, last):
                         t = (f-first)/(last-first)
@@ -368,7 +379,7 @@ class CurvePreview:
         """Retain editable handles and the lightweight gesture journal."""
         import copy
         from media.video_timeline import resolve_picture_refs, UnresolvedPicture
-        result = copy.deepcopy(self)
+        result = copy.deepcopy(self, {id(self.camera_motion): self.camera_motion})
         rows = {f: resolve_picture_refs(r, mapper) for f, r in result.rows.items()}
         labels = {f: int(r['frame']) for f, r in rows.items()}
         frames = [labels[f] for f in self.frames]

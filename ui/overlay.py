@@ -400,6 +400,8 @@ class OverlayMixin:
         )
 
     def current_overlay_style(self, *, playing: bool) -> OverlayStyle:
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
+        show_labels = self.track_labels_check.isChecked() and not (lab and lab.active())
         show_ids = bool(self.ids_check.isChecked() and ((not playing) or self.ids_while_playing_check.isChecked()))
         show_confidence = bool(
             self.confidence_check.isChecked()
@@ -428,6 +430,9 @@ class OverlayMixin:
             selected_alpha=int(SELECTED_BOX_FILL_ALPHA),
             id_colors=dict(self.id_color_overrides),
             box_styles=self.marker_box_styles(),
+            show_track_ends=self.track_ends_check.isChecked(),
+            track_labels=dict(self.session.working_track_labels) if show_labels else {},
+            text_placements=self.track_text_placements(),
         )
 
     @Slot(str)
@@ -1193,7 +1198,7 @@ class OverlayMixin:
             if cache_key is not None and self._preview_trail_layer_cache_key == cache_key:
                 layers = self._preview_trail_layer_cache
             else:
-                layers = self.idle_layer_cache.get(cache_key, allow_disk=not self.timer.isActive()) if cache_key is not None and idle_cache_enabled else None
+                layers = self.idle_layer_cache.get(cache_key) if cache_key is not None and idle_cache_enabled else None
                 if layers is None and use_gpu_raster and not static_simple_trails and not idle_cache_enabled:
                     draw_vector_trails_on_frame(
                         frame,
@@ -1217,7 +1222,7 @@ class OverlayMixin:
                     self._preview_trail_layer_cache_key = cache_key
                     self._preview_trail_layer_cache = layers
                     if idle_cache_enabled:
-                        self.idle_layer_cache.put(cache_key, layers, persist=not self.timer.isActive())
+                        self.idle_layer_cache.put(cache_key, layers, persist=False)
             blend_overlay_layers_on_frame(frame, layers, use_gpu=use_gpu, copy=False)
             return frame, True
         except RuntimeError as exc:
@@ -1261,6 +1266,7 @@ class OverlayMixin:
             "gpu_primitives": True,
             "show_ids": False,
             "show_confidence": False,
+            "show_track_ends": self.track_ends_check.isChecked(),
             "show_hud": False,
             "show_axes": False,
             "show_camera_hud": False,

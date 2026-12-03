@@ -26,7 +26,7 @@ Render selects the video presentation mode. Frame backend selects the decoder us
 | Threads | Number of decoding threads, not template-matching or YOLO Workers |
 | Index workers | Blank / 0 starts one segment, then adjusts up to 4 workers from measured aggregate throughput and current RAM. 1–8 sets a manual upper limit. Keep at least 512 MiB or 10% of total RAM free; a new worker is estimated at `width × height × 48 bytes + 64 MiB`. Auto waits before admitting another segment under pressure. Existing scans finish normally. Short videos use one scan; overlap must match before joining, otherwise use a single scan. Applies on the next index job; this is admission control, not an OS memory limit. |
 | Reverse MiB | Reverse-frame buffer budget, 0–16384 MiB. Blank / 0 uses up to 4 GiB or one eighth of RAM left after the system reserve; manual requests are capped at one quarter. RAM is sampled once per second during playback, shrinking future blocks under pressure. Already decoding / queued pictures drain normally. At least three full-size pictures are needed. The budget is a ceiling, not a fill target; decoder and display allocations are extra. |
-| Seek | Disabled. The timestamp index governs exact frame navigation. |
+| Seek | Available with the FFmpeg frame backend. Click **Apply** to switch. Once the index is ready, `fast` seeks near the indexed keyframe and retries from an earlier point if needed. `accurate` starts decoding earlier on the first attempt. Both verify the requested picture for CPU playback, reverse playback, and exact frame reads. |
 | FFmpeg / FFprobe | Paths to decoding and media-information tools |
 | libmpv library | Path to the dynamic library required for mpv_gl playback |
 
@@ -57,7 +57,7 @@ Decoder → Render GPU requests an OS rendering preference. On Windows choose Au
 
 **mpv (forward)** controls libmpv forward playback. **FFmpeg (CPU / reverse)** controls decoding in cpu_frames and reverse playback. Each row has its own device selector. The status below shows the active decoder and device. Choose `none` for software decoding. Auto reports its selected decoder and falls back to software silently. Manual device selection is available for supported APIs. On Windows, selecting a D3D11VA device in mpv requires the runtime with the D3D11 copy-back device option. Changing the API resets its device to Auto. Apply restarts preview decoding at the current position. **Advanced** contains the backend, seek, threads, codec, runtime paths and version information. The asterisks identify the two graphics settings that require saving and restarting.
 
-**Sound** enables audio in continuous forward playback with either video backend. Both use the selected libmpv library for audio output. The adjacent field sets volume from 0 to 100 percent. Speed changes preserve pitch. Pause, frame steps, seeking and reverse playback are silent. Sound is off by default. Save Decoder settings to keep the preference.
+**Sound** enables audio in continuous forward or reverse playback with either video backend. Both use the selected libmpv library for audio output. The adjacent field sets volume from 0 to 100 percent. Speed changes preserve pitch. Audio pauses during frame steps, seeking, and pause. Reverse audio depends on the source and runtime's reverse decoding support. Sound is off by default. Save Decoder settings to keep the preference.
 
 ### 14.2.4 Color and HDR preview
 

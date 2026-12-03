@@ -69,7 +69,7 @@ def _start_rawvideo_process(command):
 
 
 class OrdinalVideoCapture:
-    def __init__(self, path, api=None, *, ffmpeg=None, ffprobe=None, input_args=(), output_filter='', prefer_ffmpeg=False, preview=False, cache_limit_bytes=96*1024*1024, cancelled=None):
+    def __init__(self, path, api=None, *, ffmpeg=None, ffprobe=None, input_args=(), output_filter='', prefer_ffmpeg=False, preview=False, cache_limit_bytes=96*1024*1024, cancelled=None, seek_mode='fast'):
         self.path = str(path)
         self.cap = cv2.VideoCapture(self.path) if api is None else cv2.VideoCapture(self.path, api)
         self.ffmpeg = ffmpeg or _media_executable('ffmpeg')
@@ -84,7 +84,7 @@ class OrdinalVideoCapture:
         self.position = self.cv_position = 0
         self.process = None
         self.pipe_position = None
-        self.seek_margin = .05
+        self.seek_margin = 1. if seek_mode == 'accurate' else .05
         self.decoder_info = {}
         self.cache = OrderedDict()
         self.cache_bytes = 0

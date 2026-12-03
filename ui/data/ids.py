@@ -1,5 +1,7 @@
 from __future__ import annotations
 from app.i18n import tr
+from PySide6.QtWidgets import QInputDialog
+from core.reviewer_core import EditCommand
 from ui.browse_history import browse_selection
 from PySide6.QtWidgets import QSplitter, QTextEdit, QAbstractScrollArea, QHeaderView, QVBoxLayout, QHBoxLayout, QWidget, QLabel, QPushButton, QSizePolicy, QStackedLayout
 from ui.widgets import QTableWidget
@@ -61,6 +63,8 @@ class DataIdsMixin:
         for column, name in enumerate(columns):
             if name in ('x', 'y'):
                 table.horizontalHeaderItem(column).setToolTip(help_message('ids.coordinate_range', axis=name))
+            elif name == 'Label':
+                table.horizontalHeaderItem(column).setToolTip(tr('Double-click a label to edit it.'))
         configure_table_headers(table)
         fileish = [table_column_is_fileish(col) for col in columns]
         left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -72,6 +76,10 @@ class DataIdsMixin:
                 item = QTableWidgetItem()
                 if col in ('Frames', 'Interpolated frames'):
                     item.setData(Qt.ItemDataRole.DisplayRole, int(row.get(col, 0)))
+                elif col == 'Label':
+                    label = self.session.working_track_labels.get(tid, '')
+                    item.setText(label.replace('\n', r'\n'))
+                    item.setToolTip(label.replace(r'\n', '\n'))
                 else:
                     item.setText(str(row.get(col,'')))
                 if tid is not None:
@@ -182,7 +190,7 @@ class DataIdsMixin:
                 baseline_counts = self._ids_baseline_bucket_counts
         if hasattr(self, 'filter_rows_for_view'):
             df = self.filter_rows_for_view(df)
-        columns = ["class", "ID(track_id)", "x", "y", "frame", "Frames", "Interpolated frames", "manual_track_name", "raw_track_id"]
+        columns = ["class", "ID(track_id)", "x", "y", "frame", "Frames", "Interpolated frames", "manual_track_name", "raw_track_id", "Label"]
         if df.empty or "track_id" not in df.columns:
             for bucket,table in self.ids_tables.items():
                 table._ids_items_by_track = {}
@@ -215,6 +223,38 @@ class DataIdsMixin:
         self._table_updating = False
         self._ids_table_refresh_key = key
         self._ids_table_data_key = data_key
+
+    def edit_ids_table_label(self, row, column, table):
+        if getattr(self, '_preview_ids_key', None) is not None or column != table.columnCount() - 1:
+            return
+        item = table.item(row, column)
+        if item is None:
+            return
+        track_id = safe_int(item.data(Qt.ItemDataRole.UserRole), None)
+        if track_id is None or track_id not in self.session.track_index or self.annotation_commit_busy():
+            return
+        session = self.session
+        current = session.working_track_labels.get(track_id, '')
+        label, accepted = QInputDialog.getText(
+            self, tr('Track label'),
+            tr('Label for ID {v0}', v0=display_track_id(track_id)) + '\n' +
+            tr(r'Use \n for a line break, **bold** or *italic* for emphasis.'),
+            text=current.replace('\n', r'\n'))
+        if accepted and self.session is session:
+            self.set_track_label(track_id, label)
+
+    def set_track_label(self, track_id, label):
+        label = str(label or '').strip()
+        if len(label) > 64 or any(ord(char) < 32 or 127 <= ord(char) < 160 for char in label):
+            self.statusBar().showMessage(tr('Use at most 64 characters. Enter \\n for a line break.'), 6000)
+            return False
+        before = self.session.working_track_labels.get(track_id, '')
+        if label == before:
+            return False
+        return self.confirm_and_apply(
+            EditCommand('set_track_label', {'track_id': track_id, 'label': label, 'previous_label': before}),
+            confirm=False,
+        )
 
     @browse_selection
     def ids_table_clicked(self, row_idx: int, _col_idx: int, table: QTableWidget | None = None) -> None:

@@ -12,7 +12,6 @@ import threading
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
@@ -39,6 +38,7 @@ from rendering.overlay_data_store import (
     OverlayDataStore,
     OverlayStyle,
     TextInstance,
+    deterministic_track_rgb,
 )
 from rendering.trail_overlay_store import TrailOverlayStore, TrailRenderConfig
 
@@ -275,10 +275,8 @@ def _draw_camera_markers(frame: np.ndarray, markers: list[dict[str, Any]]) -> No
             _put_text_alpha_outline(frame, label[:24], (px + 10, max(14, py - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color_bgr, 1)
 
 
-@lru_cache(maxsize=8192)
 def _generate_color(track_id: int) -> tuple[int, int, int]:
-    rng = np.random.default_rng(int(track_id) * 9973 + 17)
-    return tuple(int(v) for v in rng.integers(70, 255, size=3))
+    return deterministic_track_rgb(track_id)[::-1]
 
 
 def _manual_bee_color(track_name: str) -> tuple[int, int, int]:
@@ -357,7 +355,7 @@ def dataframe_to_frame_details(df: pd.DataFrame, frame_id: int | None = None) ->
             "row_uid": _text_value(row.get("_review_uid")),
             "row_index": safe_int(row.get("_source_row_index"), -1) or -1,
             "frame": int(fid),
-            "track_id": safe_int(row.get("track_id"), -1) or -1,
+            "track_id": safe_int(row.get("track_id"), -1),
             "raw_track_id": safe_int(row.get("raw_track_id"), -1) if "raw_track_id" in row.index else -1,
             "det_row_id": safe_int(row.get("det_row_id"), None) if "det_row_id" in row.index else None,
             "class": _text_value(row.get("class")),
@@ -690,7 +688,7 @@ def render_annotated_frame(
 
 
 def track_color(track_id: Any) -> tuple[int, int, int]:
-    return tuple(int(v) for v in _generate_color(safe_int(track_id, -1) or -1))
+    return _generate_color(safe_int(track_id, -1))
 
 
 def draw_trajectory_trails(
@@ -1445,21 +1443,6 @@ def _trail_layer(
     return entry["overlay"], entry["mask"], alpha_key
 
 
-def _draw_trail_line_layer(
-    layers: dict[int, dict[str, np.ndarray]],
-    frame_shape: tuple[int, ...],
-    alpha: float,
-    p1: tuple[int, int],
-    p2: tuple[int, int],
-    color: tuple[int, int, int],
-    thickness: int,
-    style: str,
-    *, offset: float = 0.,
-) -> None:
-    overlay, mask, _alpha_key = _trail_layer(layers, frame_shape, alpha)
-    _draw_cv_line_styled(overlay, p1, p2, color, thickness, style, offset=offset, coverage_mask=mask)
-
-
 def _blend_trail_layers(frame: np.ndarray, layers: dict[int, dict[str, np.ndarray]], *, use_gpu: bool = False) -> None:
     if use_gpu:
         entries: list[tuple[np.ndarray, np.ndarray, float]] = []
@@ -1480,20 +1463,39 @@ def _rasterize_vector_trails_to_layer_dict(
     if not trails:
         return {}
     layers: dict[int, dict[str, np.ndarray]] = {}
+    pending = {}
+
+    def flush_solid(alpha_key):
+        color, thickness, lines = pending.pop(alpha_key)
+        overlay, mask = layers[alpha_key]["overlay"], layers[alpha_key]["mask"]
+        if not lines:
+            return
+        if len(lines) == 1:
+            left, right = lines[0]
+            cv2.line(overlay, left, right, color, thickness, cv2.LINE_AA)
+            cv2.line(mask, left, right, 255, thickness, cv2.LINE_AA)
+        else:
+            contours = np.asarray(lines, dtype=np.int32)
+            cv2.polylines(overlay, contours, False, color, thickness, cv2.LINE_AA)
+            cv2.polylines(mask, contours, False, 255, thickness, cv2.LINE_AA)
+
     for segment in trails:
         points = segment.get("points", [])
         if not isinstance(points, (list, tuple)) or len(points) < 2:
             continue
         alpha_raw = safe_float(segment.get("alpha"), 120.0)
         alpha = max(0.0, min(1.0, alpha_raw / 255.0 if alpha_raw > 1.0 else alpha_raw))
-        if alpha <= 0:
-            continue
         thickness = max(0, int(round(safe_float(segment.get("thickness"), 1.0))))
-        if thickness <= 0:
+        if alpha <= 0 or thickness <= 0:
             continue
         style = str(segment.get("style") or ("dot" if bool(segment.get("dotted", False)) else "solid")).strip().lower()
         color = _rgb_to_bgr(segment.get("color", (255, 255, 0)))
-        offset = float(segment.get("offset",0))
+        patterned = "wave" in style or "wavy" in style or "dash" in style or "dot" in style
+        overlay, mask, alpha_key = _trail_layer(layers, frame_shape, alpha)
+        if alpha_key in pending and (patterned or pending[alpha_key][:2] != (color, thickness)):
+            flush_solid(alpha_key)
+        lines = None if patterned else pending.setdefault(alpha_key, (color, thickness, []))[2]
+        offset = float(segment.get("offset", 0))
         for left, right in zip(points[:-1], points[1:]):
             if not isinstance(left, (tuple, list)) or not isinstance(right, (tuple, list)) or len(left) < 2 or len(right) < 2:
                 continue
@@ -1501,21 +1503,17 @@ def _rasterize_vector_trails_to_layer_dict(
             y1 = safe_float(left[1], math.nan)
             x2 = safe_float(right[0], math.nan)
             y2 = safe_float(right[1], math.nan)
-            if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
+            if not (math.isfinite(x1) and math.isfinite(y1) and math.isfinite(x2) and math.isfinite(y2)):
                 continue
-            phase = offset
-            offset += math.hypot(x2-x1,y2-y1)
-            _draw_trail_line_layer(
-                layers,
-                frame_shape,
-                alpha,
-                (int(round(x1)), int(round(y1))),
-                (int(round(x2)), int(round(y2))),
-                color,
-                thickness,
-                style,
-                offset=phase,
-            )
+            a = (round(x1), round(y1))
+            b = (round(x2), round(y2))
+            if lines is not None:
+                lines.append((a, b))
+            else:
+                _draw_cv_line_styled(overlay, a, b, color, thickness, style, offset=offset, coverage_mask=mask)
+                offset += math.hypot(x2 - x1, y2 - y1)
+    for alpha_key in tuple(pending):
+        flush_solid(alpha_key)
     return layers
 
 
@@ -2727,21 +2725,6 @@ def _augment_gl_export_packet(
             )
         )
 
-    grid = display_options.get('metric_grid') or {}
-    if grid.get('lines'):
-        grid_style = grid['style']
-        inverse = (np.linalg.inv(grid.get('matrices', {}).get(int(frame_id), np.eye(3)))
-                   if grid.get('space') == 'camera_canvas' else np.eye(3))
-        code = {'dash': 1, 'dot': 2, 'dash-dot': 3}.get(grid_style['style'], 0)
-        rgba = (*grid_style['color'], grid_style['alpha'])
-        for line in grid['lines']:
-            points = np.column_stack((np.asarray(line, dtype=float), np.ones(len(line)))) @ inverse.T
-            points = points[:, :2] / points[:, 2:3]
-            for a, b in zip(points[:-1], points[1:]):
-                if grid_style['outline_width']:
-                    add_segment(a, b, (0, 0, 0, rgba[3]),
-                                grid_style['width']+2*grid_style['outline_width'], style=code)
-                add_segment(a, b, rgba, grid_style['width'], style=code)
     if bool(display_options.get("show_axes", False)):
         origin = display_options.get("axis_origin")
         if origin and len(origin) >= 2:
@@ -3044,12 +3027,12 @@ def render_display_configured_frame(
                     )
                 continue
             if box_width > 0:
-                if safe_int(item.get("is_first_frame"), 0):
+                if display_options.get('show_track_ends', True) and safe_int(item.get("is_first_frame"), 0):
                     if use_gpu_primitives:
                         _append_rect_primitive(primitive_items, left - 2, top - 2, right + 2, bottom + 2, (240, 240, 0), max(1, box_thickness))
                     else:
                         cv2.rectangle(out, (left - 2, top - 2), (right + 2, bottom + 2), (240, 240, 0), max(1, box_thickness), cv2.LINE_AA)
-                if safe_int(item.get("is_last_frame"), 0):
+                if display_options.get('show_track_ends', True) and safe_int(item.get("is_last_frame"), 0):
                     if use_gpu_primitives:
                         _append_rect_primitive(primitive_items, left + 2, top + 2, right - 2, bottom - 2, (0, 0, 0), max(3, box_thickness + 2))
                     else:
@@ -3392,7 +3375,7 @@ def apply_expanded_camera_canvas(frame: np.ndarray, fid: int, canvas: dict[str, 
 
 
 def export_annotated_video(
-    video_path: str | Path,
+    video_path: str | Path | None,
     df: pd.DataFrame,
     video_info: dict[str, Any],
     output_path: str | Path,
@@ -3407,8 +3390,11 @@ def export_annotated_video(
     display_options: dict[str, Any] | None = None,
     ffmpeg_path: str | None = None,
     frame_ranges: list[tuple[int, int]] | None = None,
+    playback_speed: float = 1.0,
 ) -> Path:
-    video_path = Path(video_path)
+    playback_speed = safe_float(playback_speed)
+    if not math.isfinite(playback_speed) or playback_speed <= 0:
+        raise ValueError("Export speed must be a positive finite number.")
     output_path = Path(output_path)
     ffmpeg_text = str(ffmpeg_path or "").strip()
     ffmpeg_exe = ffmpeg_text if ffmpeg_text else shutil.which("ffmpeg")
@@ -3416,17 +3402,30 @@ def export_annotated_video(
         ffmpeg_exe = shutil.which(ffmpeg_exe) or ffmpeg_exe
     if not ffmpeg_exe:
         raise RuntimeError("ffmpeg was not found on PATH.")
-    cap = OrdinalVideoCapture(str(video_path), ffmpeg=ffmpeg_exe)
-    if not cap.isOpened():
-        raise RuntimeError(f"Could not open video: {video_path}")
-    width = int(video_info.get("width") or cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
-    height = int(video_info.get("height") or cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
-    fps = float(video_info.get("fps") or cap.get(cv2.CAP_PROP_FPS) or 25.0)
-    cap._index()
-    total_frames = int(cap.index.frame_count if cap.index is not None else
-                       video_info.get("total_frames") or cap.get(cv2.CAP_PROP_FRAME_COUNT) or 1)
-    hud_video_info = dict(video_info, fps=fps, total_frames=total_frames,
-                          frame_pts=cap.index.pts if cap.index is not None else ())
+    fps = safe_float(video_info.get("fps"), 25.0)
+    if fps <= 0:
+        fps = 25.0
+    cap = OrdinalVideoCapture(str(video_path), ffmpeg=ffmpeg_exe) if video_path is not None else None
+    frame_pts = ()
+    if cap is None:
+        width, height = (int(video_info[key]) for key in ("width", "height"))
+        total_frames = max(1, int(video_info.get("total_frames") or 1))
+    else:
+        if not cap.isOpened():
+            cap.release()
+            raise RuntimeError(f"Could not open video: {video_path}")
+        width = int(video_info.get("width") or cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        height = int(video_info.get("height") or cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        stream_fps = safe_float(cap.get(cv2.CAP_PROP_FPS), 0.0)
+        if stream_fps > 0:
+            fps = stream_fps
+        cap._index()
+        if cap.index is not None:
+            frame_pts = cap.index.pts
+            total_frames = cap.index.frame_count
+        else:
+            total_frames = int(video_info.get("total_frames") or cap.get(cv2.CAP_PROP_FRAME_COUNT) or 1)
+    hud_video_info = dict(video_info, fps=fps, total_frames=total_frames, frame_pts=frame_pts)
     selected_ranges: list[tuple[int, int]] = []
     requested_ranges = frame_ranges if frame_ranges is not None else [(1, total_frames)]
     normalized_requested_ranges = sorted(
@@ -3446,16 +3445,35 @@ def export_annotated_video(
         else:
             selected_ranges.append((start, end))
     if not selected_ranges:
-        cap.release()
+        if cap is not None:
+            cap.release()
         raise RuntimeError("The export frame range contains no source frames.")
     export_total_frames = sum(end - start + 1 for start, end in selected_ranges)
+    export_fps = fps * playback_speed
+    if len(frame_pts) > 1:
+        # Some containers report the field or packet rate rather than the decoded picture rate.
+        end_of_video = frame_pts[-1] + (frame_pts[-1] - frame_pts[-2])
+        duration = math.fsum(
+            (frame_pts[end] if end < len(frame_pts) else end_of_video) - frame_pts[start - 1]
+            for start, end in selected_ranges
+        )
+        if math.isfinite(duration) and duration > 0:
+            export_fps = (export_total_frames / duration) * playback_speed
+    if not math.isfinite(export_fps) or export_fps <= 0:
+        if cap is not None:
+            cap.release()
+        raise ValueError("The export speed does not yield a valid output frame rate.")
     export_backend = str(
         (display_options or {}).get("overlay_export_backend", "Auto")
     ).strip().lower()
     qt_raster = export_backend == 'qt raster'
     retained_gl_export = export_backend in {"auto", "opengl", "qt raster"}
     final_options = dict(display_options or {})
+    if final_options.get('metric_grid'):
+        final_options['metric_grid'] = dict(final_options['metric_grid'])
     display_options = dict(final_options, show_hud=False, show_camera_hud=False)
+    if final_options.get('metric_axes'):
+        display_options['show_axes'] = False
     from PySide6.QtGui import QGuiApplication
     export_qt_app = QGuiApplication.instance() or QGuiApplication([])
     from rendering.export_annotations import crop_bounds, finish_export_frame
@@ -3484,7 +3502,8 @@ def export_annotated_video(
     try:
         bounds = crop_bounds(final_options.get('frame_rect'), output_width, output_height)
     except ValueError:
-        cap.release()
+        if cap is not None:
+            cap.release()
         raise
     retained_overlay_store: OverlayDataStore | None = None
     retained_trail_store: TrailOverlayStore | None = None
@@ -3518,6 +3537,9 @@ def export_annotated_video(
                     ),
                     id_colors=dict(options.get("id_colors", {})),
                     box_styles=options.get("marker_box_styles", {}),
+                    show_track_ends=bool(options.get('show_track_ends', True)),
+                    track_labels=options.get('track_labels', {}),
+                    text_placements=options.get('text_placements', {}),
                 )
             retained_trail_config = options.get("_retained_trail_config")
             if not isinstance(retained_trail_config, TrailRenderConfig):
@@ -3570,7 +3592,6 @@ def export_annotated_video(
             )
             compositor_type = OffscreenQtCompositor if qt_raster else OffscreenGlCompositor
             gl_compositor = compositor_type((output_width, output_height))
-            final_options.pop('metric_grid', None)
         except Exception as exc:
             if gl_compositor is not None:
                 try:
@@ -3578,7 +3599,8 @@ def export_annotated_video(
                 except Exception:
                     pass
                 gl_compositor = None
-            cap.release()
+            if cap is not None:
+                cap.release()
             raise RuntimeError(
                 f"{'Qt raster' if qt_raster else 'OpenGL'} export initialization failed. No fallback was applied. "
                 "Choose Export backend CPU to retry. "
@@ -3594,7 +3616,7 @@ def export_annotated_video(
     filters = ['pad=ceil(iw/2)*2:ceil(ih/2)*2'] if bounds[2] % 2 or bounds[3] % 2 else []
     pixel_format_args = ["-pix_fmt", "yuv420p"]
     if encoder_name.endswith("_nvenc"):
-        nvenc = _probe_nvenc(ffmpeg_exe, encoder_name, encoder_args, bounds[2], bounds[3], fps)
+        nvenc = _probe_nvenc(ffmpeg_exe, encoder_name, encoder_args, bounds[2], bounds[3], export_fps)
         if nvenc is None:
             if warning_callback:
                 warning_callback("NVENC unavailable. Export is using libx264.")
@@ -3619,7 +3641,7 @@ def export_annotated_video(
         "-s",
         f"{bounds[2]}x{bounds[3]}",
         "-r",
-        str(fps),
+        str(export_fps),
         "-i",
         "-",
         "-an",
@@ -3641,7 +3663,8 @@ def export_annotated_video(
             **_hidden_subprocess_kwargs(),
         )
     except Exception:
-        cap.release()
+        if cap is not None:
+            cap.release()
         if gl_compositor is not None:
             try:
                 gl_compositor.close()
@@ -3668,6 +3691,10 @@ def export_annotated_video(
         )
     def iter_export_source_frames():
         for start, end in selected_ranges:
+            if cap is None:
+                for frame_id in range(start, end + 1):
+                    yield frame_id, np.zeros((height, width, 3), dtype=np.uint8)
+                continue
             cap.set(cv2.CAP_PROP_POS_FRAMES, int(start) - 1)
             frame_id = int(start) - 1
             while frame_id < int(end):
@@ -4081,11 +4108,11 @@ def export_annotated_video(
         if gl_compositor is not None:
             gl_compositor.close()
             gl_compositor = None
-        cap.release()
         if progress_callback:
             progress_callback(int(export_total_frames), int(export_total_frames))
     finally:
-        cap.release()
+        if cap is not None:
+            cap.release()
         if retained_packet_executor is not None:
             retained_packet_executor.shutdown(wait=True, cancel_futures=True)
         if gl_compositor is not None:

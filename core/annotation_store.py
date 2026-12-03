@@ -306,7 +306,7 @@ def load_annotations(path, *, cancelled=None, read_undo=False):
                 df[key] = pd.Series('', index=df.index, dtype=object)
                 if len(df): df.at[df.index[0], key] = packed(meta[key])
         events = [json.loads(v) for v, in db.execute('SELECT event_json FROM events ORDER BY position')]
-        if 'info_events' not in meta:
+        if events and 'info_events' not in meta:
             df['info_events'] = pd.Series('', index=df.index, dtype=object)
             if len(df): df.at[df.index[0], 'info_events'] = packed(events)
             meta['info_events'] = events

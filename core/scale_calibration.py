@@ -593,7 +593,8 @@ def _projective_1d_metric_to_pixel(
     a, b, c = [float(z) for z in fit["coeff"]]
     den = c * r + 1.0
     q = np.divide(a * r + b, den, out=np.full(r.shape, np.nan), where=np.abs(den) > 1e-12)
-    scale = np.divide(abs(a - b * c), den * den, out=np.full(r.shape, np.nan), where=np.abs(den) > 1e-12)
+    # Use the same bounded cross-scale as the forward mapping beyond the ruler.
+    scale = _projective_1d_scale_for_q(frame, q)
     v = (cross_cm + cross0) * scale
     origin = np.asarray(fit["origin_px"], dtype=float)
     u = np.asarray(frame["u"], dtype=float)
@@ -1757,20 +1758,21 @@ def axis_pixel_for_offset_cm(value: Any, origin_coord_px: float, target_cm: floa
     return float((lo+hi)/2)
 
 
-def axis_ticks(calibration, origin: float, fixed: float, extent: float, step_cm: float, *, horizontal: bool) -> list[tuple[float, float]]:
+def axis_ticks(calibration, origin: float, fixed: float, extent: float, step_cm: float, *,
+               horizontal: bool, minimum: float = 0.) -> list[tuple[float, float]]:
     """Locate all visible ticks on one image axis, evaluating each trial in a batch."""
     scalar = isinstance(calibration, (int, float))
     if scalar:
-        first_cm, last_cm = -origin / calibration, (extent - origin) / calibration
+        first_cm, last_cm = (minimum - origin) / calibration, (extent - origin) / calibration
     else:
-        first_cm = axis_offset_cm(calibration, origin, 0., fixed, horizontal=horizontal)
+        first_cm = axis_offset_cm(calibration, origin, minimum, fixed, horizontal=horizontal)
         last_cm = axis_offset_cm(calibration, origin, extent, fixed, horizontal=horizontal)
     if not (math.isfinite(first_cm) and math.isfinite(last_cm)):
         return []
     first = math.ceil(min(first_cm, last_cm) / step_cm)
     last = math.floor(max(first_cm, last_cm) / step_cm)
     # Near a projective horizon the metric extent can greatly exceed the image resolution.
-    capacity = max(1, math.ceil(extent) + 1)
+    capacity = max(1, math.ceil(extent - minimum) + 1)
     stride = max(1, (last - first + capacity) // capacity)
     indices = range(-(-first // stride) * stride, last + 1, stride)
     sign = 1 if horizontal else -1
@@ -1781,7 +1783,7 @@ def axis_ticks(calibration, origin: float, fixed: float, extent: float, step_cm:
     if not targets.size:
         return []
     # Match the single-tick solver's brackets, including when the origin is off screen.
-    lo = np.where(targets > 0, max(0., origin), 0.)
+    lo = np.where(targets > 0, max(minimum, origin), minimum)
     hi = np.where(targets < 0, min(extent, origin), extent)
     lo_cm = np.where(lo == origin, 0., first_cm)
     hi_cm = np.where(hi == origin, 0., last_cm)
@@ -1859,6 +1861,7 @@ def grid_polylines(
     grid_cm: float = 5.0,
     samples: int = 33,
     max_lines: int = 300,
+    pixel_corners: np.ndarray | None = None,
 ) -> list[list[list[float]]]:
     """Return a metric grid in calibration pixel space.
 
@@ -1878,24 +1881,28 @@ def grid_polylines(
     ox, oy = float(origin_px[0]), float(origin_px[1])
     lines_out: list[list[list[float]]] = []
 
-    corners = pixels_to_metric(
-        cal,
-        np.asarray([[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]], dtype=float),
-        origin_px=(ox, oy),
-    )
+    if pixel_corners is None:
+        pixel_corners = np.array([[0., 0.], [w, 0.], [w, h], [0., h]])
+    # A non-uniform calibration can reach its extrema between two corners.
+    t = np.linspace(0., 1., max(2, int(samples)))[:, None, None]
+    boundary = pixel_corners + t * (np.roll(pixel_corners, -1, axis=0) - pixel_corners)
+    corners = pixels_to_metric(cal, boundary.reshape(-1, 2), origin_px=(ox, oy))
     finite_rows = np.isfinite(corners).all(axis=1)
     if not finite_rows.any():
         return []
     valid = corners[finite_rows]
     xmin, ymin = np.min(valid, axis=0)
     xmax, ymax = np.max(valid, axis=0)
-    xs = np.arange(math.ceil(xmin / step) * step, math.floor(xmax / step) * step + step * 0.5, step)
-    ys = np.arange(math.ceil(ymin / step) * step, math.floor(ymax / step) * step + step * 0.5, step)
-    if len(xs) + len(ys) > max_lines:
-        factor = max(1, math.ceil((len(xs) + len(ys)) / max_lines))
-        step *= factor
-        xs = np.arange(math.ceil(xmin / step) * step, math.floor(xmax / step) * step + step * 0.5, step)
-        ys = np.arange(math.ceil(ymin / step) * step, math.floor(ymax / step) * step + step * 0.5, step)
+    # Bound the number of lines before allocating, including near a perspective vanishing line.
+    span = float(xmax - xmin) + float(ymax - ymin)
+    if not math.isfinite(span):
+        return []
+    ratio = span / max(1, max_lines - 2) / step
+    if not math.isfinite(ratio):
+        return []
+    step *= max(1, math.ceil(ratio))
+    xs = np.arange(math.ceil(xmin / step), math.floor(xmax / step) + 1, dtype=float) * step
+    ys = np.arange(math.ceil(ymin / step), math.floor(ymax / step) + 1, dtype=float) * step
 
     n = 2 if isinstance(cal, (int, float)) else max(2, int(samples))
     metric_lines: list[np.ndarray] = []

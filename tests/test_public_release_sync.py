@@ -34,6 +34,11 @@ class PublicReleaseSyncTests(unittest.TestCase):
         (self.source / 'docs/build/build_manual.py').write_text('print("documentation builder")\n', encoding='utf-8')
         (self.source / 'ARCHITECTURE.md').write_text('Architecture', encoding='utf-8')
         (self.source / 'private_application.py').write_text('PRIVATE_APPLICATION_SENTINEL', encoding='utf-8')
+        example = self.source / 'examples/analysis_example'
+        (example / 'utils').mkdir(parents=True)
+        (example / 'utils/readers.py').write_text('def read(): pass\n', encoding='utf-8')
+        (example / 'inputs').mkdir()
+        (example / 'inputs/private.csv').write_text('PRIVATE_SAMPLE_SENTINEL', encoding='utf-8')
         (self.source / 'README.md').write_text('Private developer README', encoding='utf-8')
         (self.source / 'README_zh.md').write_text('中文项目说明', encoding='utf-8')
         syncer.git(self.source, 'add', '.')
@@ -142,6 +147,8 @@ class PublicReleaseSyncTests(unittest.TestCase):
     def test_document_export_includes_scripts_and_excludes_application(self):
         files = syncer.documents(self.source, self.source_commit, 'refs/tags/0.58', '0.58', None)
         self.assertIn('docs/build/build_manual.py', files)
+        self.assertIn('examples/analysis_example/utils/readers.py', files)
+        self.assertNotIn('examples/analysis_example/inputs/private.csv', files)
         self.assertNotIn('private_application.py', files)
         source_readme = syncer.git(self.source, 'show', 'refs/tags/0.58:README.md').stdout
         self.assertTrue(files['README.md'].endswith(b'\n---\n\n' + source_readme))

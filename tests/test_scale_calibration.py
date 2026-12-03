@@ -255,6 +255,10 @@ def test_projective_1d_extends_to_full_equal_depth_metric_grid() -> None:
     # Same 150 pixel horizontal width represents more cm where px/cm is smaller.
     assert metric[3, 0] > metric[1, 0]
 
+    outside_ruler = np.array([[100., -200.], [800., 620.]])
+    metric = pixels_to_metric(cal, outside_ruler, origin_px=origin)
+    np.testing.assert_allclose(metrics_to_pixel(cal, metric, origin_px=origin), outside_ruler, atol=1e-6)
+
     grid = grid_polylines(cal, 1000.0, 600.0, origin_px=origin, grid_cm=5.0, samples=7)
     horizontal = [np.asarray(line, dtype=float) for line in grid if np.ptp(np.asarray(line)[:, 1]) < 1e-7]
     assert horizontal, "projective_1d should show full 2-D preview rows"

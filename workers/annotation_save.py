@@ -84,6 +84,7 @@ class AnnotationSaveWorker(CsvSaveWorker):
                         motion = expand_camera_motion_for_save(
                             frames.dropna().astype(int), self.camera_payload.get('keyframes', {}),
                             int(self.camera_payload.get('anchor_count', 1)),
+                            mode=self.camera_payload.get("model", "auto"), threshold=self.camera_payload.get("threshold", 1),
                         )
                     for column, axis in (('camera_motion_dx', 0), ('camera_motion_dy', 1)):
                         out[column] = frames.map({int(f): int(v[axis]) for f, v in motion.items()}).fillna(0).astype(int)

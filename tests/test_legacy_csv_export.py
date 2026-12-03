@@ -102,7 +102,7 @@ class LegacyCsvExportTests(unittest.TestCase):
         self.assertEqual(reopened.working_info_points['review_notes'], '中文')
         self.assertEqual(reopened.working_info_events, [dict(type='capture', start=2, end=2)])
 
-    def test_embedded_markers_roundtrip_without_sidecar(self):
+    def test_embedded_metadata_roundtrip_without_sidecar(self):
         from core.markers import HIVE_REFERENCE, marker_coordinate, marker_value
 
         position = dict(x=-25, y=17, frame=2)
@@ -118,6 +118,7 @@ class LegacyCsvExportTests(unittest.TestCase):
         self.session.add_command(EditCommand('set_info_points', {'values': values}))
         self.session.add_command(EditCommand('set_info_events', {'events': [dict(type='alarm', start=1, end=2)]}))
         self.session.add_command(EditCommand('set_capture', {'capture_frame': 2}))
+        self.session.add_command(EditCommand('set_scale', {'scale_px_per_cm': 12.75}))
         saved = self.session.export_legacy_csv(self.output)[2]
         metadata = json.loads(saved.read_text(encoding='utf-8'))
         self.assertNotIn('annotation_file', metadata)
@@ -132,6 +133,8 @@ class LegacyCsvExportTests(unittest.TestCase):
         self.assertEqual(reopened.working_info_points['marker_types'], values['marker_types'])
         self.assertEqual(reopened.working_info_points['review_notes'], values['review_notes'])
         self.assertEqual(reopened.working_capture_frame, 2)
+        self.assertEqual(reopened.annotation_metadata['scale_calibration'], 12.75)
+        self.assertEqual(reopened.scale_px_per_cm, 12.75)
         self.assertEqual(reopened.working_info_events, [dict(type='alarm', start=1, end=2)])
         self.assertNotIn('my_verdict', reopened.annotation_metadata)
         self.assertEqual(reopened.working_df['source_annotation_path'].tolist(), ['clip_a.csv', 'clip_b.csv', 'clip_a.csv'])

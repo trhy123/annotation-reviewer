@@ -332,6 +332,7 @@ class InputMixin:
         table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table.cellClicked.connect(lambda row, col, source=table: self.ids_table_clicked(row, col, source))
+        table.cellDoubleClicked.connect(lambda row, col, source=table: self.edit_ids_table_label(row, col, source))
         table.itemSelectionChanged.connect(lambda source=table: self.ids_table_selection_changed(source))
         table.setStyleSheet("QTableWidget::item:selected { background: rgb(255, 230, 0); color: black; }")
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
@@ -521,11 +522,13 @@ class InputMixin:
             if self.nudge_selected_scale_point(dx, dy):
                 return
         if self.selected_camera_anchor_index is not None and key in {Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down} and not (mods & Qt.KeyboardModifier.ControlModifier):
-            points = self.normalise_camera_points(self.camera_motion_keyframes.get(int(self.current_frame)) or self.interpolated_camera_anchors(int(self.current_frame)))
-            if not points or int(self.selected_camera_anchor_index) >= len(points):
+            frame = int(self.current_frame)
+            points = (self.camera_point_slots(self.camera_motion_keyframes[frame]) if frame in self.camera_motion_keyframes
+                      else self.interpolated_camera_anchor_slots(frame))
+            idx = int(self.selected_camera_anchor_index)
+            if not points or idx >= len(points) or points[idx] is None:
                 self.statusBar().showMessage(tr("Set this camera anchor with a canvas click before moving it."))
                 return
-            idx = max(0, min(int(self.selected_camera_anchor_index), len(points) - 1))
             dx = -1 if key == Qt.Key.Key_Left else (1 if key == Qt.Key.Key_Right else 0)
             dy = -1 if key == Qt.Key.Key_Up else (1 if key == Qt.Key.Key_Down else 0)
             x, y = points[idx]

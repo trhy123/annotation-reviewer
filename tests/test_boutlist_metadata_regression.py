@@ -668,20 +668,36 @@ class BoutlistMetadataTests(unittest.TestCase):
             self.assertEqual(window.session.scale_calibration['matrix_px_to_cm'], original['matrix_px_to_cm'])
             self.assertEqual(window.session.scale_px_per_cm, 15)
 
-    def test_boutlist_alignment_defaults_do_not_dirty_legacy_files(self):
+    def test_boutlist_metadata_defaults_do_not_dirty_legacy_files(self):
         from core.annotation_store import metadata
 
         inherited = self.root / 'legacy.sqlite'
         explicit = self.root / 'explicit.sqlite'
-        for path, fields in ((inherited, {}), (explicit, {'frame_offset': 0})):
+        for path, fields in ((inherited, {}), (explicit, {'frame_offset': 0, 'info_events': [],
+                                                        'markers': {'check_frame': 4}})):
             with ResultStore(path) as store:
                 store.save(rows(), metadata_values=fields)
         with window_support.SettingsRoundtripTests.window(self, self.root / 'settings.ini') as w, \
                 patch('ui.operations.file.QMessageBox.critical') as failed:
-            row = {'frame_offset': 3, 'trk_fps': 50}
+            events = [{'type': 'Note', 'start': 2, 'end': 4}]
+            w.marker_types = [*w.marker_types, {'key': 'check_frame', 'name': 'Check', 'kind': 'frame',
+                                                'enabled': True, 'tip': '', 'style': {}}]
+            row = {'frame_offset': 3, 'trk_fps': 50, 'analysis_start_frame': 2, 'analysis_end_frame': 6,
+                   'capture_frame': 5, 'scale_px_per_cm': 12, 'nest_x_px': 42, 'nest_y_px': 24,
+                   'camera_motion': '1', 'info_events': events, 'review_notes': 'From Boutlist',
+                   'check_frame': '5'}
             w.load_annotation(inherited, metadata_override=row, auto_open_video=False)
             self.assertEqual(w.match_shift_spin.value(), 3)
             self.assertEqual(w.match_trk_fps_spin.value(), 50)
+            self.assertEqual(w.session.working_analysis_start_frame, 2)
+            self.assertEqual(w.session.working_analysis_end_frame, 6)
+            self.assertEqual(w.session.working_capture_frame, 5)
+            self.assertEqual(w.session.scale_px_per_cm, 12)
+            self.assertEqual((w.session.working_hive_x_px, w.session.working_hive_y_px), (42, 24))
+            self.assertTrue(w.camera_motion_enable_check.isChecked())
+            self.assertEqual(w.session.working_info_events, events)
+            self.assertEqual(w.session.working_info_points['review_notes'], 'From Boutlist')
+            self.assertEqual(w.session.working_info_points['markers'], {'check_frame': 5})
             self.assertFalse(w.session.dirty)
             self.assertFalse(w.pending_project_changes()[2])
             self.assertIsNone(getattr(w, '_metadata_conflict_dialog', None))
@@ -690,6 +706,8 @@ class BoutlistMetadataTests(unittest.TestCase):
             w.load_annotation(explicit, metadata_override=row, auto_open_video=False)
             self.assertFalse(w.session.dirty)
             self.assertEqual(w.match_shift_spin.value(), 0)
+            self.assertEqual(w.session.working_info_events, [])
+            self.assertEqual(w.session.working_info_points['markers'], {'check_frame': 4})
             self.assertIsNotNone(w._metadata_conflict_dialog)
             w._metadata_conflict_dialog.reject()
             w.apply_confirmed_bout_metadata({'frame_offset': 3})

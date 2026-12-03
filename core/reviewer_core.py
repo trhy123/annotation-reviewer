@@ -570,6 +570,8 @@ class AnnotationSession:
         self.working_info_points: dict[str, Any] = {}
         self.info_events: list[dict[str, Any]] = []
         self.working_info_events: list[dict[str, Any]] = []
+        self.base_track_labels: dict[int, str] = {}
+        self.working_track_labels: dict[int, str] = {}
         self.dirty = False
         self._save_generation = 0
         self._saved_generation = 0
@@ -585,6 +587,8 @@ class AnnotationSession:
         if 'annotation_path' not in state:
             state['annotation_path'] = state.pop('csv_path', None)
         self.__dict__.update(state)
+        self.__dict__.setdefault('base_track_labels', {})
+        self.__dict__.setdefault('working_track_labels', {})
 
     def edit_checkpoint(self) -> None:
         check = getattr(self, '_edit_cancel_check', None)
@@ -693,7 +697,7 @@ class AnnotationSession:
                     lambda value: copy.deepcopy(value) if isinstance(value, (dict, list, set)) else value
                 )
         for attr in ("metadata", "working_info_points", "working_info_events",
-                     "scale_calibration", "persisted_history", "store_metadata"):
+                     "working_track_labels", "scale_calibration", "persisted_history", "store_metadata"):
             if hasattr(self, attr):
                 setattr(snapshot, attr, [] if compact and attr == 'persisted_history' else copy.deepcopy(getattr(self, attr)))
         if compact or not retain_commands:
@@ -750,9 +754,18 @@ class AnnotationSession:
         candidates = [self.total_frames]
         if not self.working_df.empty:
             candidates.append(safe_int(pd.to_numeric(self.working_df["frame"], errors="coerce").max(), 1) or 1)
-        if self.working_capture_frame:
-            candidates.append(int(self.working_capture_frame))
+        candidates.append(self.metadata_frame_limit())
         return max(1, *(int(v) for v in candidates if v))
+
+    def metadata_frame_limit(self) -> int:
+        capture = int(self.working_capture_frame or 0)
+        if self.video_path is not None:
+            return capture
+        from core.markers import extra_analysis_boundaries
+        bounds = [1, capture, self.working_analysis_start_frame, self.working_analysis_end_frame]
+        bounds.extend(value for _, first, last in extra_analysis_boundaries(self) for value in (first, last))
+        bounds.extend(event['end'] for event in self.working_info_events)
+        return max(int(value) for value in bounds if value)
 
     def effective_analysis_end(self) -> int | None:
         if self.working_analysis_end_frame and self.working_analysis_end_frame > 0:
@@ -796,7 +809,22 @@ class AnnotationSession:
         if path.suffix.lower() in SQLITE_SUFFIXES:
             df, stored_metadata = load_annotations(path, cancelled=cancelled, read_undo=read_undo)
         else:
-            df = pd.read_csv(path, encoding="utf-8-sig", dtype={'bout_id': 'string', 'trial_id': 'string'})
+            # An embedded fixed calibration is a JSON number, which CSV inference would convert before parsing.
+            csv_types = dict.fromkeys(COMPACT_COLUMNS | {'bout_id', 'trial_id'}, 'string')
+            df = pd.read_csv(path, encoding="utf-8-sig", dtype=csv_types,
+                             converters={'track_label': str})
+            if {'track_id', 'track_label'} <= set(df.columns):
+                label_rows = df[['track_id', 'track_label']].drop_duplicates()
+                track_labels = {}
+                for raw_id, label in label_rows.itertuples(index=False, name=None):
+                    track_id = safe_int(raw_id, None)
+                    if track_id is None or not label.strip():
+                        continue
+                    if track_id in track_labels and track_labels[track_id] != label:
+                        raise ValueError(f'Conflicting track_label values for ID {track_id}.')
+                    track_labels[track_id] = label
+                legacy_metadata['track_labels'] = track_labels
+                df = df.drop(columns='track_label')
             sidecar = path.with_suffix('.metadata.json')
             if sidecar.is_file():
                 try:
@@ -854,9 +882,15 @@ class AnnotationSession:
         if isinstance(video_info, dict):
             self.fps = safe_float(video_info.get('fps'), self.fps)
             self.total_frames = safe_int(video_info.get('total_frames', video_info.get('frames')), self.total_frames)
-            size = video_info.get('size') or [self.width, self.height]
+            size = video_info.get('size')
+            if not isinstance(size, (tuple, list)) or len(size) != 2:
+                size = [self.width, self.height]
             self.width = safe_int(video_info.get('width', size[0]), self.width)
             self.height = safe_int(video_info.get('height', size[1]), self.height)
+        if self.video_path is None:
+            self.width = self.width or safe_int(self.metadata.get('resolution_width', self.metadata.get('video_width')), 0)
+            self.height = self.height or safe_int(self.metadata.get('resolution_height', self.metadata.get('video_height')), 0)
+        self.__dict__.pop('_annotation_view_size', None)
         self.persisted_history = []
         self.persisted_commands = []
         if stored_metadata:
@@ -889,6 +923,12 @@ class AnnotationSession:
 
     def _load_metadata_values(self) -> None:
         meta = self.metadata
+        labels = meta.get('track_labels')
+        self.base_track_labels = {
+            track_id: label for key, label in labels.items()
+            if (track_id := safe_int(key, None)) is not None and isinstance(label, str) and label
+        } if isinstance(labels, dict) else {}
+        self.working_track_labels = dict(self.base_track_labels)
         self.base_scale_px_per_cm = safe_float(meta.get("scale_px_per_cm"), 0.0)
         self.base_scale_calibration = normalize_calibration(
             meta.get("scale_calibration"),
@@ -952,6 +992,22 @@ class AnnotationSession:
         self.width = int(width or self.width or 0)
         self.height = int(height or self.height or 0)
 
+    def annotation_view_size(self) -> tuple[int, int]:
+        if self.width > 0 and self.height > 0:
+            return int(self.width), int(self.height)
+        if (size := getattr(self, '_annotation_view_size', None)) is None:
+            # Fit a viewport to the boxes once. This is display geometry only.
+            dimensions = []
+            for axis, box_size, minimum in (('x', 'w', 320), ('y', 'h', 180)):
+                if self.working_df.empty:
+                    dimensions.append(minimum)
+                    continue
+                edge = self.working_df[axis] + self.working_df[box_size].fillna(0) / 2
+                maximum = safe_float(edge[np.isfinite(edge)].max(), math.nan)
+                dimensions.append(max(minimum, math.ceil(maximum + 16)) if math.isfinite(maximum) else minimum)
+            size = self._annotation_view_size = tuple(dimensions)
+        return size
+
     def annotation_markers(self) -> dict[str, Any]:
         from core.boutlist_fields import standard_points
         from core.markers import marker_coordinate
@@ -995,7 +1051,10 @@ class AnnotationSession:
     def rebuild(self) -> None:
         self.edit_checkpoint()
         self.invalidate_incremental_save()
-        if self.base_df.empty and not any(command.op == "tracking_session" for command in self.commands):
+        self.working_track_labels = dict(self.base_track_labels)
+        if self.base_df.empty and not any(
+            command.op in {"add", "change_position", "tracking_session"} for command in self.commands
+        ):
             self.working_df = self.base_df.copy()
             self.working_analysis_start_frame = self.analysis_start_frame
             self.working_analysis_end_frame = self.analysis_end_frame
@@ -1009,7 +1068,7 @@ class AnnotationSession:
             for command in self.commands:
                 if command.op in {
                     "set_window", "set_capture", "set_hive", "set_scale", "set_scale_calibration",
-                    "set_info_points", "set_info_events",
+                    "set_info_points", "set_info_events", "set_track_label",
                 }:
                     self._apply_command(self.working_df, command)
             self.dirty = bool(self.commands) or self._save_generation > self._saved_generation
@@ -1482,6 +1541,8 @@ class AnnotationSession:
             if mask is not None and mask.any() and new_id is not None:
                 out.loc[mask, "track_id"] = int(new_id)
                 self._mark_rows(out, mask, edit_time, "set_id", command.note)
+                if move := params.get('_track_label_move'):
+                    self._move_track_label(*move)
                 if params.get('remove_uids'):
                     out = out.loc[~out['_review_uid'].isin(params['remove_uids'])]
             return out
@@ -1588,6 +1649,14 @@ class AnnotationSession:
                 else:
                     self.working_info_points[key] = value
             return out
+        if op == "set_track_label":
+            track_id = int(params['track_id'])
+            label = str(params.get('label', '')).strip()
+            if label:
+                self.working_track_labels[track_id] = label
+            else:
+                self.working_track_labels.pop(track_id, None)
+            return out
         if op == "set_info_events":
             events: list[dict[str, Any]] = []
             for event in list(params.get("events", []) or []):
@@ -1604,6 +1673,11 @@ class AnnotationSession:
             self.working_info_events = events
             return out
         return out
+
+    def _move_track_label(self, source_id, target_id):
+        label = self.working_track_labels.pop(source_id, None)
+        if label is not None:
+            self.working_track_labels[target_id] = label
 
     def _mark_rows(self, df: pd.DataFrame, mask: pd.Series, edit_time: str, op: str, note: str) -> None:
         ensure_review_columns_text(df)
@@ -2156,6 +2230,9 @@ class AnnotationSession:
             'raw_cache', 'raw_storage', 'raw_source_id', 'raw_metadata',
         }}
         self.update_saved_marker_metadata(values)
+        values.pop('track_labels', None)
+        if self.working_track_labels and 'track_id' in export:
+            export['track_label'] = export['track_id'].map(self.working_track_labels).fillna('')
         values = annotation_metadata_without_verification(values, self._annotation_verification_fields(values))
         for field in ANNOTATION_FILE_COLUMNS:
             values.pop(field, None)
@@ -2214,6 +2291,10 @@ class AnnotationSession:
         values.update(info_points=self.annotation_markers(), info_events=list(self.working_info_events),
                       scale_calibration=calibration_to_json_value(self.scale_calibration))
         values.update(getattr(self, 'store_metadata', {}))
+        if self.working_track_labels:
+            values['track_labels'] = self.working_track_labels
+        else:
+            values.pop('track_labels', None)
         points = values['info_points']
         # Legacy readers can still use their existing top-level field names.
         for key in REVIEWER_METADATA_KEYS:
@@ -2301,7 +2382,7 @@ class AnnotationSession:
         # The open/save path is authoritative even when a project was copied.
         for field in ANNOTATION_FILE_COLUMNS:
             values.pop(field, None)
-        remove_metadata = verification_fields | {'verify_types', 'markers', 'marker_types', *ANNOTATION_FILE_COLUMNS}
+        remove_metadata = verification_fields | {'verify_types', 'markers', 'marker_types', 'track_labels', *ANNOTATION_FILE_COLUMNS}
         points = values['info_points']
         values.update(hive_x_px=points.get('hive_x_px'), hive_y_px=points.get('hive_y_px'))
         values.update(video=video['video_path'], origin_video_file=video['video_path'],
@@ -2386,6 +2467,7 @@ INCREMENTAL_OPS = {
     "set_scale_calibration",
     "set_info_points",
     "set_info_events",
+    "set_track_label",
 }
 
 _UNDO_METADATA_FIELDS = {
@@ -2394,6 +2476,7 @@ _UNDO_METADATA_FIELDS = {
     'set_hive': ('working_hive_x_px', 'working_hive_y_px', 'working_info_points'),
     'set_info_points': ('working_info_points',),
     'set_info_events': ('working_info_events',),
+    'set_track_label': ('working_track_labels',),
 }
 
 
@@ -2422,7 +2505,7 @@ class IndexedAnnotationSession(AnnotationSession):
         self.edit_checkpoint()
         children=command.params.get("commands") or []
         ids=set()
-        if command.op in {"change_position","batch_edit"} and children:
+        if not df.empty and command.op in {"change_position","batch_edit"} and children:
             for child in children:
                 op=child.get("op") if isinstance(child,dict) else None
                 keys=("source_id","target_id") if op=="merge" else ("track_id",)
@@ -2438,7 +2521,7 @@ class IndexedAnnotationSession(AnnotationSession):
                     # or scan the entire project again.
                     geometry_only=all(child["op"]=="update_box" for child in children)
                     removes_rows=any(child["op"] in {"delete","merge"} for child in children)
-                    if not removes_rows or df.empty or safe_int(df.iloc[0]["track_id"],None) not in ids:
+                    if not removes_rows or safe_int(df.iloc[0]["track_id"],None) not in ids:
                         out=df if in_place else df.copy()
                         ensure_review_columns_text(out)
                         mask=pd.to_numeric(out["track_id"],errors="coerce").isin(ids)
@@ -2539,9 +2622,7 @@ class IndexedAnnotationSession(AnnotationSession):
     def max_frame(self) -> int:
         if getattr(self, "video_frame_count_verified", False) and self.total_frames > 0:
             return int(self.total_frames)
-        candidates = [self.total_frames, self._dataframe_frame_bounds()[1]]
-        if self.working_capture_frame:
-            candidates.append(int(self.working_capture_frame))
+        candidates = [self.total_frames, self._dataframe_frame_bounds()[1], self.metadata_frame_limit()]
         return max(1, *(int(value) for value in candidates if value))
 
     def rebuild(self) -> None:
@@ -2826,6 +2907,9 @@ class IndexedAnnotationSession(AnnotationSession):
                 self.rebuild_indexes(keep_undo=True)
         self._record_dirty_index(index)
         self._recompute_partial(affected_frames=frames, affected_tracks=tracks)
+        if move := command.params.get('_track_label_move'):
+            old_id, new_id = move
+            self._move_track_label(new_id, old_id)
         return True
 
     def commit_materialized_command(self, command: EditCommand) -> None:
@@ -3033,7 +3117,7 @@ class IndexedAnnotationSession(AnnotationSession):
         self.edit_checkpoint()
         metadata_ops = {
             "set_window", "set_capture", "set_hive", "set_scale", "set_scale_calibration",
-            "set_info_points", "set_info_events",
+            "set_info_points", "set_info_events", "set_track_label",
         }
         if (
             self.working_df.empty
@@ -3154,7 +3238,7 @@ class IndexedAnnotationSession(AnnotationSession):
             self._apply_command(self.working_df.iloc[:0], command, in_place=True)
             self._recompute_geometry(self.working_df.index)
             return True
-        if op in {"set_info_points", "set_info_events"}:
+        if op in {"set_info_points", "set_info_events", "set_track_label"}:
             self.mark_metadata_dirty()
             self._apply_command(self.working_df.iloc[:0], command, in_place=True)
             return True
@@ -3273,6 +3357,12 @@ class IndexedAnnotationSession(AnnotationSession):
         if op in {"split", "set_id"}:
             new_id = safe_int(params.get("new_id"), None)
             if new_id is not None and not idx.empty:
+                if (op == 'set_id' and not params.get('_split_action') and len(affected_tracks) == 1
+                        and new_id not in self.working_track_labels and self._index_for_track(new_id).empty):
+                    old_id = next(iter(affected_tracks))
+                    if old_id in self.working_track_labels and self._index_for_track(old_id).difference(idx).empty:
+                        params['_track_label_move'] = (old_id, new_id)
+                        self._move_track_label(old_id, new_id)
                 affected_tracks.add(int(new_id))
                 if not drop_idx.empty:
                     affected_tracks.update(self._tracks_from_index(drop_idx))
