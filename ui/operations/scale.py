@@ -25,6 +25,7 @@ from core.scale_calibration import calibration_type
 from core.scale_calibration import compact_json as compact_scale_json
 from core.scale_calibration import derive_calibration
 from core.scale_calibration import fit_bar
+from core.scale_calibration import fit_planar_calibration
 from core.scale_calibration import nice_tick_step_cm
 from core.scale_calibration import normalize_calibration
 from core.scale_calibration import rebase_calibration
@@ -37,10 +38,27 @@ from ui.widgets import QLineEdit
 
 class OperationsScaleMixin:
     def current_committed_scale_calibration(self) -> Any:
-        return normalize_calibration(
+        calibration = normalize_calibration(
             getattr(self.session, 'scale_calibration', None),
             getattr(self.session, "scale_px_per_cm", math.nan),
         )
+        if not isinstance(calibration, dict) or calibration.get('geometry_engine_version'):
+            return calibration
+        lines = calibration.get('lines', ())
+        if not lines or not all(line.get('raw_observations') and all(line['raw_observations']) for line in lines):
+            return calibration
+        if (not self.camera_motion_enable_check.isChecked()
+                or not (getattr(self, 'camera_motion_keyframes', None) or getattr(self, 'camera_motion_by_frame', None))):
+            return calibration
+        key = self.camera_interpolator_signature()
+        cached = getattr(self, '_scale_from_raw_cache', None)
+        if cached is not None and cached[0] == key and cached[1] is calibration:
+            return cached[2]
+        observed = self.scale_lines_at_reference(lines)
+        rebuilt = derive_calibration(observed, calibration_mean_scale(calibration),
+                                     constraints=calibration_constraints(calibration))
+        self._scale_from_raw_cache = (key, calibration, rebuilt)
+        return rebuilt
 
     def scale_calibration_page_visible(self) -> bool:
         if not (
@@ -65,6 +83,7 @@ class OperationsScaleMixin:
         return int(lines[0].get('reference_frame', self.current_frame)) if lines else int(self.current_frame)
 
     def scale_lines_at_reference(self, lines):
+        saved = lines
         lines = copy.deepcopy(lines)
         if not lines or not (self.camera_motion_keyframes or self.camera_motion_by_frame):
             return lines
@@ -73,7 +92,18 @@ class OperationsScaleMixin:
             frame = int(line.get('reference_frame', reference))
             line.setdefault('placement_frame', frame)
             matrix = self.camera_reference_matrix(frame, reference, expanded=False)
-            line['points'] = [list(self.camera_canvas_transform_point(matrix, x, y)) for x, y in line['points']]
+            evidence = line.get('raw_observations') or [None] * len(line['points'])
+            projected = []
+            for (x, y), observation in zip(line['points'], evidence):
+                if observation is not None:
+                    raw_matrix = self.camera_reference_matrix(observation['frame'], reference, expanded=False)
+                    point = self.camera_canvas_transform_point(raw_matrix, *observation['source_px'])
+                else:
+                    point = self.camera_canvas_transform_point(matrix, x, y)
+                if point is None:
+                    return copy.deepcopy(saved)
+                projected.append(list(point))
+            line['points'] = projected
             line['reference_frame'] = reference
         return lines
 
@@ -120,12 +150,11 @@ class OperationsScaleMixin:
             getattr(self.session, "scale_px_per_cm", math.nan),
         )
         if self.scale_pending_bars or self.scale_pending_constraints:
-            cache_key = compact_scale_json({
-                "lines": self.scale_pending_bars,
-                "constraints": self.scale_pending_constraints,
-                "space": self.scale_pending_space,
-                "fallback": round(float(fallback), 12) if math.isfinite(fallback) else None,
-            })
+            evidence_key = self.scale_evidence_signature()
+            reviewed = getattr(self, '_scale_reviewed_plane', None)
+            if reviewed is not None and reviewed[0] == evidence_key:
+                return reviewed[1]
+            cache_key = (evidence_key, round(float(fallback), 12) if math.isfinite(fallback) else None)
             if cache_key == self._scale_pending_cache_key:
                 return self._scale_pending_cache_value
             calibration = derive_calibration(
@@ -142,6 +171,33 @@ class OperationsScaleMixin:
             if math.isfinite(value) and value > 0:
                 return float(value)
         return normalize_calibration(self.scale_edit_baseline, fallback)
+
+    def scale_evidence_signature(self):
+        return compact_scale_json(dict(lines=self.scale_pending_bars, constraints=self.scale_pending_constraints,
+                                       space=self.scale_pending_space))
+
+    def review_planar_scale(self):
+        if not self.scale_edit_active or self.scale_pending_space != 'source':
+            return
+        width, height = self.session.annotation_view_size()
+        result = fit_planar_calibration(self.scale_pending_bars, self.scale_pending_constraints,
+            pixel_corners=[[0., 0.], [width, 0.], [width, height], [0., height]])
+        if result['calibration'] is None:
+            message = (tr('Compatible models disagree in the image. Add a control in the area of disagreement.')
+                       if result['status'] == 'model_ambiguous' else
+                       tr('The constraints do not support a 2D calibration at the current tolerances.'))
+            details = [message]
+            for name, report in result['candidates'].items():
+                angle = report.get('max_abs_angle_error_deg')
+                if angle is not None:
+                    details.append(f'{name.capitalize()} · {angle:.3f}°')
+            QMessageBox.information(self, tr('Review 2D fit'), '\n'.join(details))
+            return
+        self._scale_reviewed_plane = (self.scale_evidence_signature(), result['calibration'])
+        self.set_scale_field_text(result['calibration'])
+        self.update_scale_status_labels()
+        self.refresh_scale_bar_overlay()
+        self.statusBar().showMessage(tr('2D fit ready. Apply Changes to save this Scale revision.'), 5000)
 
     def scale_interactive_preview_calibration(self) -> Any:
         """Cheap uniform approximation used only while a ruler point is moving."""
@@ -193,8 +249,7 @@ class OperationsScaleMixin:
         one_d = "2/2 ✓" if typ == "projective_1d" else ("1/2" if absolute and ar < 2 else "—")
         metric = tr(
             "Scale metric: Abs {v0} | 1D proj. {v1} | Affine {v2}/3{v3} | Homography {v4}/5{v5} | Selected: {v6}",
-            v0='✓' if absolute else '✗', v1=one_d, v2=ar, v3=' ✓' if ar >= 3 else '',
-            v4=hr, v5=' ✓' if hr >= 5 else '', v6=tr(typ),
+            v0='✓' if absolute else '✗', v1=one_d, v2=ar, v3='', v4=hr, v5='', v6=tr(typ),
         )
         self.scale_metric_status_label.setText(metric)
         n_lines = safe_int(diag.get("line_count"), 0) or 0
@@ -205,8 +260,10 @@ class OperationsScaleMixin:
         if not absolute:
             need = "add an absolute segment length"
         elif typ == "projective_1d":
-            need = "none for current 1D approximation; full 2D is optional"
-        elif typ in {"uniform", "local_field"} and ar < 3:
+            need = "cross-axis evidence for 2D measurement"
+        elif typ == "local_field":
+            need = "legacy local field; review incompatible or missing planar constraints"
+        elif typ == "uniform" and ar < 3:
             extra = f"full affine: +{3-ar} independent constraint"
             if ar >= 1:
                 extra += " (another direction length or a real angle)"
@@ -229,6 +286,20 @@ class OperationsScaleMixin:
             help_message('operations.scale.diagnostic_6', v0=hr),
             help_message('operations.scale.diagnostic_7', v0=condition),
         ]
+        candidate_labels = {
+            'insufficient_rank': 'insufficient independent constraints',
+            'invalid_evidence_prediction': 'invalid constraint projection',
+            'mean_length_residual': 'mean length residual exceeds tolerance',
+            'maximum_angle_residual': 'maximum angle residual exceeds tolerance',
+        }
+        for model, candidate in diag.get('candidates', {}).items():
+            reasons = candidate.get('rejection_reasons', [])
+            if reasons:
+                details.append(f'{model.capitalize()} {candidate["rank"]}/{candidate["required_rank"]} — '
+                               + ', '.join(tr(candidate_labels.get(reason, reason)) for reason in reasons))
+            for item in candidate.get('angle_residuals', []):
+                if 'error_deg' in item:
+                    details.append(f'{model.capitalize()} · {item["line_a"]} / {item["line_b"]} · {item["error_deg"]:+.3f}°')
         lines = calibration.get("lines", []) if isinstance(calibration, dict) else []
         for index, line in enumerate(lines, 1):
             frame = line.get("placement_frame", line.get("reference_frame"))
@@ -269,6 +340,10 @@ class OperationsScaleMixin:
             self.scale_pending_space = self.current_scale_storage_space()
         if self.scale_pending_space == "source":
             self.scale_pending_bars = self.scale_lines_at_reference(self.scale_pending_bars)
+        self._scale_reviewed_plane = ((self.scale_evidence_signature(), baseline)
+                                     if isinstance(baseline, dict) and baseline.get('geometry_engine_version') else None)
+        if hasattr(self, 'review_planar_scale_btn'):
+            self.review_planar_scale_btn.setEnabled(self.scale_pending_space == 'source')
         self.scale_selected_point = None
         self.scale_selected_lines = []
         self.scale_text_user_dirty = False
@@ -292,6 +367,9 @@ class OperationsScaleMixin:
 
     def finish_scale_edit_ui(self) -> None:
         self.close_scale_segment_editor()
+        self._scale_reviewed_plane = None
+        if hasattr(self, 'review_planar_scale_btn'):
+            self.review_planar_scale_btn.setEnabled(False)
         self.scale_edit_active = False
         self.scale_edit_baseline = None
         self.scale_pending_bars = []
@@ -351,6 +429,10 @@ class OperationsScaleMixin:
             calibration: Any = float(value)
         else:
             calibration = self.scale_pending_calibration()
+            if (isinstance(self.scale_edit_baseline, dict) and self.scale_edit_baseline.get('geometry_engine_version')
+                    and (not isinstance(calibration, dict) or not calibration.get('geometry_engine_version'))):
+                QMessageBox.warning(self, tr('Review 2D fit'), tr('Review the edited control points before applying this revision.'))
+                return False
         calibration = normalize_calibration(
             calibration,
             getattr(self.session, "scale_px_per_cm", math.nan),
@@ -556,7 +638,7 @@ class OperationsScaleMixin:
         q=a+t*d
         return float(q[0]),float(q[1])
 
-    def move_scale_point_to(self, bar_index: int, point_index: int, x: float, y: float, *, interactive: bool = False) -> bool:
+    def move_scale_point_to(self, bar_index: int, point_index: int, x: float, y: float, *, interactive: bool = False, source_point=None) -> bool:
         """Move an endpoint freely or a middle point along the straight ruler."""
         if not self.scale_edit_active or not (0 <= int(bar_index) < len(self.scale_pending_bars)):
             return False
@@ -579,6 +661,10 @@ class OperationsScaleMixin:
             self.scale_reline_middle_points(int(bar_index), fractions)
         if line["points"] != original_points:
             line["placement_frame"] = int(self.current_frame)
+            if self.scale_pending_space == 'source':
+                evidence = line.setdefault('raw_observations', [None] * len(points))
+                evidence[int(point_index)] = (dict(source_px=list(source_point), frame=int(self.current_frame))
+                                              if source_point is not None else None)
             if not (self.camera_motion_keyframes or self.camera_motion_by_frame):
                 line["reference_frame"] = int(self.current_frame)
         line.pop("fit",None)
@@ -616,7 +702,8 @@ class OperationsScaleMixin:
         if canonical is None:
             return
         self.move_scale_point_to(
-            int(bar_index), int(point_index), float(canonical[0]), float(canonical[1]), interactive=True
+            int(bar_index), int(point_index), float(canonical[0]), float(canonical[1]), interactive=True,
+            source_point=(float(source_x), float(source_y)),
         )
 
     def finish_scale_point_drag(self, bar_index: int, point_index: int, source_x: float, source_y: float) -> None:
@@ -629,7 +716,8 @@ class OperationsScaleMixin:
             canonical=self.scale_space_point_from_source(float(source_x),float(source_y),space=self.scale_pending_space,frame_id=int(self.current_frame))
             if canonical is not None:
                 self.move_scale_point_to(
-                    key[0], key[1], float(canonical[0]), float(canonical[1]), interactive=True
+                    key[0], key[1], float(canonical[0]), float(canonical[1]), interactive=True,
+                    source_point=(float(source_x), float(source_y)),
                 )
         self._scale_drag_active = False
         self._scale_drag_preview_timer.stop()
@@ -784,6 +872,8 @@ class OperationsScaleMixin:
                 if left_cm is not None and right_cm is not None:
                     new_lengths[left_idx] = float(left_cm + right_cm)
             line["points"] = points
+            if 'raw_observations' in line:
+                line['raw_observations'].pop(point_index)
             self.write_scale_length_map(line, new_lengths)
         self.scale_selected_point = None
         self.scale_text_user_dirty = False
@@ -792,7 +882,7 @@ class OperationsScaleMixin:
         self.refresh_scale_bar_overlay()
         return True
 
-    def scale_insert_middle_point(self, bar_index: int, segment_index: int, t: float, point: tuple[float, float]) -> bool:
+    def scale_insert_middle_point(self, bar_index: int, segment_index: int, t: float, point: tuple[float, float], *, source_point=None) -> bool:
         if not self.scale_edit_active or not (0 <= bar_index < len(self.scale_pending_bars)):
             return False
         line = self.scale_pending_bars[bar_index]
@@ -813,6 +903,10 @@ class OperationsScaleMixin:
             new_lengths[segment_index] = old_cm * fraction
             new_lengths[segment_index + 1] = old_cm * (1.0 - fraction)
         line["points"] = points
+        if self.scale_pending_space == 'source':
+            evidence = line.setdefault('raw_observations', [None] * (len(points) - 1))
+            evidence.insert(segment_index + 1, dict(source_px=list(source_point), frame=int(self.current_frame))
+                            if source_point is not None else None)
         self.write_scale_length_map(line, new_lengths)
         self.scale_selected_point = (bar_index, segment_index + 1)
         self.scale_text_user_dirty = False
@@ -1195,7 +1289,7 @@ class OperationsScaleMixin:
             return True
         if self.scale_selected_point is not None:
             bi, pi = self.scale_selected_point
-            if self.move_scale_point_to(int(bi), int(pi), float(canonical[0]), float(canonical[1])):
+            if self.move_scale_point_to(int(bi), int(pi), float(canonical[0]), float(canonical[1]), source_point=(x, y)):
                 return True
         if hit is not None and hit[0] == "segment":
             _kind, bi, si, _t, proj = hit
@@ -1232,7 +1326,7 @@ class OperationsScaleMixin:
                     return
                 if hit is not None and hit[0] == "segment":
                     _kind, bi, si, t, proj = hit
-                    self.scale_insert_middle_point(int(bi), int(si), float(t), proj)
+                    self.scale_insert_middle_point(int(bi), int(si), float(t), proj, source_point=(x, y))
                     return
         self.handle_canvas_confirm_requested()
 

@@ -2,10 +2,12 @@
 from __future__ import annotations
 from core.type_catalog import event_label
 from core.reviewer_core import safe_float
+from core.scale_calibration import normalize_calibration, pixels_to_metric
 from media.video_timeline import format_video_time
 from rendering.class_counts import format_class_counts
 
 import math
+import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainterPath, QPen
 
@@ -71,6 +73,31 @@ def draw_text_instance(painter, instance, point):
         draw_text(painter, position.x(), position.y(), text, size=instance.size,
                   color=instance.rgba, outline=instance.outline_rgba,
                   outline_width=instance.outline_width, weight=weight, italic=italic)
+
+
+def local_hud_scale_bar(calibration, width_px, height_px, display_scale):
+    """Measure a horizontal scale bar at the centre of the visible picture."""
+    ox, oy = width_px / 2., height_px / 2.
+    if not (math.isfinite(ox) and math.isfinite(oy) and ox > 0 and oy > 0):
+        return None
+    # Invert the measured distance along this horizontal ray. Sampling also
+    # rejects an invalid projective branch or a locally non-monotone map.
+    dx = np.linspace(0., ox, 65)
+    points = np.column_stack((ox + dx, np.full(len(dx), oy)))
+    xy_cm = pixels_to_metric(calibration, points, origin_px=(ox, oy))
+    distance = np.linalg.norm(xy_cm, axis=1)
+    valid = np.flatnonzero(~np.isfinite(distance))
+    end = int(valid[0]) if len(valid) else len(distance)
+    distance, dx = distance[:end], dx[:end]
+    if len(dx) < 2 or not np.all(np.diff(distance) > 0):
+        return None
+    cm_values = np.asarray([.5, 1, 2, 5, 10, 20, 50, 100])
+    cm_values = cm_values[cm_values <= distance[-1]]
+    if not len(cm_values):
+        return None
+    lengths = np.interp(cm_values, distance, dx) * display_scale
+    selected = int(np.argmin(np.abs(lengths - 100.)))
+    return float(cm_values[selected]), float(lengths[selected])
 
 
 def hud_layout(width, height, frame, total, video_info, counts, camera=None,
@@ -142,6 +169,13 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
         elif name == 'scale' and math.isfinite(scale) and scale > 0:
             cm = min((.5, 1, 2, 5, 10, 20, 50, 100), key=lambda v: abs(v*scale-100))
             length = max(8, round(cm*scale))
+            cal = normalize_calibration(video_info.get('scale_calibration'))
+            if isinstance(cal, dict):
+                picture_width, picture_height = video_info.get('scale_picture_size', (video_info.get('width'), video_info.get('height')))
+                local = local_hud_scale_bar(cal, safe_float(picture_width), safe_float(picture_height), display_scale)
+                if local is None:
+                    continue
+                cm, length = local
             baseline = add_text(block, block['style'].get('text','{cm:g} cm').format(cm=cm), x=length+8)
             block['bar'] = (QPointF(2, baseline-5), QPointF(length+2, baseline-5))
         elif name == 'camera':

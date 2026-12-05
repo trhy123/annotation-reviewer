@@ -649,7 +649,7 @@ class OperationsMetadataMixin:
     def compact_scale_calibration(self) -> Any:
         """Return the authoritative compact Scale payload; scalar legacy scale remains in info_points."""
         return calibration_to_json_value(
-            getattr(self.session, 'scale_calibration', None),
+            self.current_committed_scale_calibration(),
             getattr(self.session, "scale_px_per_cm", math.nan),
         )
 

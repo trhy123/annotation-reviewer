@@ -36,6 +36,7 @@ FIT_ANGLE_DEG_TOL = 0.5
 HOMOGRAPHY_IMPROVEMENT_RATIO = 0.80
 LM_MAX_ITER = 80
 _INPUT_TO_SCALE = "input_to_scale_px"
+FIXED_LOCAL_FIELD = 'fixed-local-field-v2'
 
 
 class _DerivedCalibration(dict):
@@ -161,7 +162,8 @@ def _length_map(line: dict[str, Any]) -> dict[int, float]:
 def normalize_line(line: Any, *, fallback_id: str | None = None) -> dict[str, Any] | None:
     if not isinstance(line, dict):
         return None
-    points = [p for p in (_point(raw) for raw in list(line.get("points", []) or [])) if p is not None]
+    raw_points = [_point(raw) for raw in line.get('points', ()) or ()]
+    points = [point for point in raw_points if point is not None]
     if len(points) < 2:
         return None
     points = _straighten_line_points(points)
@@ -187,13 +189,28 @@ def normalize_line(line: Any, *, fallback_id: str | None = None) -> dict[str, An
                     {"segment": i, "cm": float(total * length / denom)}
                     for i, length in enumerate(pix)
                 ]
-    out: dict[str, Any] = {"id": line_id, "points": points}
+    out = {k: copy.deepcopy(v) for k, v in line.items() if k not in {
+        'id', 'points', 'lengths_cm', 'segments_cm', 'segment_cm', 'length_cm', 'fit',
+        'raw_observations', 'reference_frame', 'placement_frame',
+    }}
+    out.update(id=line_id, points=points)
     if lengths:
         out["lengths_cm"] = lengths
     for key in ("reference_frame", "placement_frame"):
         frame = line.get(key)
         if type(frame) is int and frame > 0:
             out[key] = frame
+    observed = line.get('raw_observations')
+    if isinstance(observed, list) and len(observed) == len(raw_points):
+        entries = []
+        for canonical, raw in zip(raw_points, observed):
+            if canonical is None:
+                continue
+            src = _point(raw.get('source_px')) if isinstance(raw, dict) else None
+            frame = raw.get('frame') if isinstance(raw, dict) else None
+            entries.append(dict(source_px=src, frame=frame) if src is not None and type(frame) is int and frame > 0 else None)
+        if any(entry is not None for entry in entries):
+            out['raw_observations'] = entries
     return out
 
 
@@ -775,13 +792,14 @@ def _initial_affine_params(lengths: list[dict[str, Any]]) -> np.ndarray:
     return np.asarray([math.log(cm_per_px), 0.0, math.log(cm_per_px)], dtype=float)
 
 
-def _lm_fit(model: str, lengths: list[dict[str, Any]], constraints: list[dict[str, Any]], lines: Sequence[dict[str, Any]], initial: np.ndarray) -> dict[str, Any]:
+def _lm_fit(model: str, lengths: list[dict[str, Any]], constraints: list[dict[str, Any]], lines: Sequence[dict[str, Any]], initial: np.ndarray, *, weights=1.) -> dict[str, Any]:
     p = np.asarray(initial, dtype=float).copy()
     lam = 1e-3
-    r = _residual_vector(p, model, lengths, constraints, lines)
+    r = _residual_vector(p, model, lengths, constraints, lines) * weights
     best_cost = float(np.dot(r, r)) if r.size else math.inf
+    converged = False
     for _ in range(LM_MAX_ITER):
-        J = _finite_difference_jacobian(p, model, lengths, constraints, lines)
+        J = _finite_difference_jacobian(p, model, lengths, constraints, lines) * np.reshape(weights, (-1, 1))
         if J.size == 0:
             break
         A = J.T @ J + lam * np.eye(len(p))
@@ -791,16 +809,17 @@ def _lm_fit(model: str, lengths: list[dict[str, Any]], constraints: list[dict[st
         except np.linalg.LinAlgError:
             break
         if float(np.linalg.norm(step)) < 1e-10:
+            converged = True
             break
         trial = p + step
-        tr = _residual_vector(trial, model, lengths, constraints, lines)
+        tr = _residual_vector(trial, model, lengths, constraints, lines) * weights
         cost = float(np.dot(tr, tr)) if tr.size else math.inf
         if math.isfinite(cost) and cost < best_cost:
             p, r, best_cost = trial, tr, cost
             lam = max(1e-9, lam * 0.35)
         else:
             lam = min(1e9, lam * 5.0)
-    J = _finite_difference_jacobian(p, model, lengths, constraints, lines)
+    J = _finite_difference_jacobian(p, model, lengths, constraints, lines) * np.reshape(weights, (-1, 1))
     rank, condition, singular = _rank_condition(J, len(p))
     H = _matrix_from_params(p, model)
     return {
@@ -808,6 +827,7 @@ def _lm_fit(model: str, lengths: list[dict[str, Any]], constraints: list[dict[st
         "matrix": H,
         "residuals": r,
         "cost": best_cost,
+        "converged": converged,
         "rank": rank,
         "condition": condition,
         "singular_values": singular,
@@ -817,17 +837,23 @@ def _lm_fit(model: str, lengths: list[dict[str, Any]], constraints: list[dict[st
 def _constraint_fit_summary(H: np.ndarray, lengths: list[dict[str, Any]], constraints: list[dict[str, Any]], lines: Sequence[dict[str, Any]]) -> dict[str, Any]:
     length_errors: list[float] = []
     length_rel: list[float] = []
+    length_residuals, angle_residuals = [], []
     for obs in lengths:
+        entry = dict(line=obs["line_id"], segment=obs["segment"], expected_cm=obs["cm"], predicted_cm=None)
+        length_residuals.append(entry)
         mapped = _apply_matrix(H, np.vstack([obs["p0"], obs["p1"]]))
         if not np.isfinite(mapped).all():
             continue
         pred = float(np.linalg.norm(mapped[1] - mapped[0]))
         err = pred - float(obs["cm"])
+        entry.update(predicted_cm=pred, error_cm=err, relative_error=err / float(obs["cm"]))
         length_errors.append(err)
         length_rel.append(err / max(float(obs["cm"]), 1e-9))
     angle_errors: list[float] = []
     lookup = _line_lookup(lines)
     for con in constraints:
+        entry = dict(line_a=con["line_a"], line_b=con["line_b"], expected_deg=con["deg"], predicted_deg=None)
+        angle_residuals.append(entry)
         la, lb = lookup.get(str(con.get("line_a"))), lookup.get(str(con.get("line_b")))
         if la is None or lb is None:
             continue
@@ -843,8 +869,12 @@ def _constraint_fit_summary(H: np.ndarray, lengths: list[dict[str, Any]], constr
         va, vb = md(la, da), md(lb, db)
         if va is None or vb is None: continue
         pred = math.degrees(math.acos(float(np.clip(np.dot(va, vb), -1.0, 1.0))))
+        entry.update(predicted_deg=pred, error_deg=pred - float(con["deg"]))
         angle_errors.append(pred - float(con["deg"]))
     return {
+        "length_residuals": length_residuals,
+        "angle_residuals": angle_residuals,
+        "invalid_count": len(lengths) + len(constraints) - len(length_errors) - len(angle_errors),
         "fit_rms_cm": float(math.sqrt(np.mean(np.square(length_errors)))) if length_errors else math.nan,
         "max_abs_length_error_cm": float(np.max(np.abs(length_errors))) if length_errors else math.nan,
         "mean_abs_length_rel_error": float(np.mean(np.abs(length_rel))) if length_rel else math.nan,
@@ -859,21 +889,22 @@ def _cross_validate_matrix_lengths(
     lengths: list[dict[str, Any]],
     constraints: list[dict[str, Any]],
     lines: Sequence[dict[str, Any]],
-    full_params: np.ndarray,
-) -> dict[str, float]:
+    full_params: np.ndarray, *, weights=None,
+) -> dict[str, Any]:
     """Leave-one-length-out prediction error for a fully defined matrix model.
 
     This is UI/QC only.  It never changes the selected model or downstream
     scientific values.  A small cap keeps live Scale editing responsive.
     """
     required = 3 if model == "affine" else 5
-    if len(lengths) <= required:
+    if len(lengths) + len(constraints) <= required:
         return {}
     indices = list(range(len(lengths)))
     if len(indices) > 12:
         pick = np.linspace(0, len(indices) - 1, 12).round().astype(int)
         indices = sorted(set(int(v) for v in pick))
     errors_pct: list[float] = []
+    predictions = []
     for holdout in indices:
         train = [obs for i, obs in enumerate(lengths) if i != holdout]
         initial = np.asarray(full_params, dtype=float).copy()
@@ -881,7 +912,8 @@ def _cross_validate_matrix_lengths(
         rank0, _condition0, _ = _rank_condition(J0, required)
         if rank0 < required:
             continue
-        fit = _lm_fit(model, train, constraints, lines, initial)
+        train_weights = 1. if weights is None else np.delete(weights, holdout)
+        fit = _lm_fit(model, train, constraints, lines, initial, weights=train_weights)
         if fit is None or int(fit.get("rank", 0)) < required:
             continue
         obs = lengths[holdout]
@@ -892,13 +924,40 @@ def _cross_validate_matrix_lengths(
         actual = float(obs["cm"])
         if actual > 0 and math.isfinite(predicted):
             errors_pct.append(abs(predicted - actual) / actual * 100.0)
+            predictions.append(dict(line=obs["line_id"], segment=obs["segment"], expected_cm=actual,
+                                    predicted_cm=predicted, error_pct=errors_pct[-1]))
     if not errors_pct:
         return {}
     return {
         "cv_length_error_pct": float(np.mean(errors_pct)),
         "cv_max_length_error_pct": float(np.max(errors_pct)),
         "cv_n_holdouts": int(len(errors_pct)),
+        "cv_length_predictions": predictions,
     }
+
+
+def _candidate_report(fit, rank, required, length_tol, angle_tol, *, check_convergence=False):
+    reasons = []
+    if rank < required:
+        reasons.append('insufficient_rank')
+    report = {"rank": rank, "required_rank": required, "rejection_reasons": reasons}
+    if fit is None:
+        return report
+    for key in ("length_residuals", "angle_residuals", "invalid_count", "converged"):
+        report[key] = fit[key]
+    for key in ("condition", "fit_rms_cm", "max_abs_length_error_cm", "mean_abs_length_rel_error",
+                "angle_rms_deg", "max_abs_angle_error_deg"):
+        if math.isfinite(value := _finite_float(fit.get(key))):
+            report[key] = value
+    if fit["invalid_count"]:
+        reasons.append('invalid_evidence_prediction')
+    if report.get('mean_abs_length_rel_error', math.inf) > length_tol:
+        reasons.append('mean_length_residual')
+    if report.get('max_abs_angle_error_deg', 0.) > angle_tol:
+        reasons.append('maximum_angle_residual')
+    if check_convergence and not fit['converged']:
+        reasons.append('solver_not_converged')
+    return report
 
 def _condition_label(condition: float, rank: int, required: int) -> str:
     if rank < required or not math.isfinite(condition):
@@ -1029,7 +1088,7 @@ def derive_calibration(
     any_projective_1d = any(any(fit.get("type") == "projective_1d" for fit in fits) for _, fits in full_fits)
 
     def fit_acceptable(fit: dict[str, Any] | None, required: int) -> bool:
-        if fit is None or int(fit.get("rank", 0)) < required:
+        if fit is None or fit["invalid_count"] or int(fit.get("rank", 0)) < required:
             return False
         # Conditioning is a review/QC diagnostic, not a reason to discard or
         # downgrade user-entered metric evidence.  The analysis treats entered
@@ -1153,6 +1212,15 @@ def derive_calibration(
                 selected_type, lengths, cons, lines, np.asarray(selected_fit["params"], dtype=float)
             )
         )
+    diagnostic = out['diagnostics']
+    diagnostic['fit_status'] = {'local_field': 'legacy_local_field', 'projective_1d': 'along_line_with_legacy_cross_scale'}.get(
+        selected_type, 'constraints_compatible')
+    if aff_fit is not None or hom_fit is not None:
+        diagnostic['candidates'] = {
+            model: _candidate_report(fit, diagnostic[f'{model}_rank'], required,
+                                     FIT_LENGTH_REL_TOL, FIT_ANGLE_DEG_TOL)
+            for model, fit, required in (('affine', aff_fit, 3), ('homography', hom_fit, 5))
+        }
     return out
 
 
@@ -1179,7 +1247,7 @@ def calibration_diagnostics_from_parts(
     chosen = homography_fit if selected_type == "homography" else affine_fit if selected_type == "affine" else None
     condition = float(chosen.get("condition", math.inf)) if chosen else (ac if ar >= 3 else hc if hr >= 5 else math.inf)
     required = 5 if selected_type == "homography" else 3 if selected_type == "affine" else 0
-    label = _condition_label(condition, required, required) if required else ("Good" if lengths else "—")
+    label = _condition_label(condition, required, required) if required else "—"
     out: dict[str, Any] = {
         "absolute_scale": bool(lengths),
         "line_count": int(len(lines)),
@@ -1235,6 +1303,9 @@ def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) 
         space = str(value.get("space", DEFAULT_SPACE) or DEFAULT_SPACE)
         if space not in VALID_SPACES:
             space = DEFAULT_SPACE
+        if value.get('geometry_engine_version') == FIXED_LOCAL_FIELD:
+            return fixed_local_field(value, anchor_px=value.get('field_anchor_px'),
+                                     domain_px=value.get('field_domain_px'), softening_px=value.get('field_softening_px'))
         # Preserve explicit matrix models as authoritative, while retaining all
         # raw lines/constraints used to create them.
         matrix = value.get("matrix_px_to_cm", value.get("matrix"))
@@ -1244,7 +1315,9 @@ def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) 
             except Exception:
                 H = None
             if H is not None and np.isfinite(H).all() and abs(float(np.linalg.det(H))) > 1e-15:
-                out: dict[str, Any] = _DerivedCalibration({
+                out: dict[str, Any] = _DerivedCalibration(copy.deepcopy(value))
+                out.pop('_runtime_derived', None)
+                out.update({
                     "type": cal_type,
                     "space": space,
                     "lines": lines,
@@ -1300,6 +1373,7 @@ def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) 
         derived = derive_calibration(lines, fallback, coordinate_space=space, constraints=constraints)
         if derived is not None:
             if isinstance(derived, dict) and cal_type in {"uniform", "projective_1d", "local_field"}:
+                changed_type = derived['type'] != cal_type
                 derived["type"] = cal_type
                 derived.pop("matrix_px_to_cm", None)
                 mean = _finite_float(value.get("mean"))
@@ -1307,6 +1381,10 @@ def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) 
                     derived["mean"] = mean
                 if "range" in value:
                     derived["range"] = copy.deepcopy(value["range"])
+                if changed_type and cal_type == 'local_field':
+                    derived['diagnostics']['fit_status'] = 'legacy_local_field'
+                for key in value.keys() - derived.keys() - {'_runtime_derived', 'bars', 'matrix', 'matrix_px_to_cm'}:
+                    derived[key] = copy.deepcopy(value[key])
             return derived
     fallback = _finite_float(fallback_scale_px_per_cm)
     return float(fallback) if math.isfinite(fallback) and fallback > 0 else None
@@ -1337,6 +1415,181 @@ def _calibration_view_parts(cal):
     if native["type"] == "uniform" and not native.get("lines"):
         native = native["mean"]
     return native, matrix
+
+
+def planar_calibration_matrix(value):
+    """Return the input-pixel to absolute-centimetre matrix for a planar calibration."""
+    cal = normalize_calibration(value)
+    if isinstance(cal, (int, float)):
+        return np.diag([1. / cal, 1. / cal, 1.])
+    if cal is None:
+        return None
+    if _INPUT_TO_SCALE in cal:
+        native, view = _calibration_view_parts(cal)
+        matrix = planar_calibration_matrix(native)
+        return None if matrix is None else matrix @ view
+    matrix = cal.get('matrix_px_to_cm')
+    return np.asarray(matrix, dtype=float) if matrix is not None else None
+
+
+def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1.,
+                           length_rel_tol=FIT_LENGTH_REL_TOL, angle_deg_tol=FIT_ANGLE_DEG_TOL,
+                           model_disagreement_rel=0.01):
+    """Fit explicitly requested physical plane candidates and retain rejected evidence."""
+    lines = normalize_lines(bars)
+    lengths_native = line_length_observations(lines)
+    if not lengths_native:
+        return dict(status='no_absolute_length', calibration=None, candidates={})
+    lookup = _line_lookup(lines)
+    cons = [c for raw in constraints or () if (c := normalize_constraint(raw))
+            and c['line_a'] in lookup and c['line_b'] in lookup]
+    roi = np.asarray(pixel_corners, dtype=float).reshape(-1, 2)
+    evidence = np.concatenate([np.asarray(line['points'], dtype=float) for line in lines])
+    support = np.vstack((roi, evidence))
+    thresholds = np.asarray([click_sigma_px, length_rel_tol, angle_deg_tol, model_disagreement_rel])
+    if len(roi) < 3 or not np.isfinite(support).all() or not np.all(np.isfinite(thresholds) & (thresholds > 0)):
+        raise ValueError('Planar calibration requires a finite ROI and positive review tolerances')
+    center = evidence.mean(axis=0)
+    span = float(np.ptp(evidence, axis=0).max())
+    input_to_normalized = np.array([[1 / span, 0., -center[0] / span], [0., 1 / span, -center[1] / span], [0., 0., 1.]])
+    normalized = [dict(line, points=((np.asarray(line['points']) - center) / span).tolist()) for line in lines]
+    lengths = line_length_observations(normalized)
+    # The click component models independent endpoint noise within each observation.
+    # Shared endpoints make residuals correlated, so these weights do not imply independent validation.
+    relative_sigma = [math.hypot(length_rel_tol, math.sqrt(2.) * click_sigma_px / row['pixel_length'])
+                      for row in lengths_native]
+    angle_sigma = []
+    for con in cons:
+        a, b = (np.asarray(lookup[con[key]]['points']) for key in ('line_a', 'line_b'))
+        pixel_noise = math.sqrt(2.) * click_sigma_px * math.hypot(1 / np.linalg.norm(a[-1] - a[0]),
+                                                                 1 / np.linalg.norm(b[-1] - b[0]))
+        angle_sigma.append(math.hypot(angle_deg_tol, math.degrees(pixel_noise)) / 45.)
+    weights = 1. / np.asarray(relative_sigma + angle_sigma)
+    initial = _initial_affine_params(lengths)
+    fits, candidates = {}, {}
+    for model, required in (('affine', 3), ('homography', 5)):
+        seed = initial if model == 'affine' else np.r_[fits.get('affine', {}).get('params', initial), 0., 0.]
+        jacobian = _finite_difference_jacobian(seed, model, lengths, cons, normalized) * weights[:, None]
+        rank, _, _ = _rank_condition(jacobian, required)
+        fitted = None
+        if rank < required:
+            candidates[model] = _candidate_report(None, rank, required, length_rel_tol, angle_deg_tol)
+            continue
+        trials = []
+        for objective, weighting in (('observation_uncertainty', weights), ('relative_constraints', None)):
+            fitted = _lm_fit(model, lengths, cons, normalized, seed, weights=1. if weighting is None else weighting)
+            matrix = fitted['matrix_px_to_cm'] = fitted['matrix'] @ input_to_normalized
+            fitted.update(_constraint_fit_summary(matrix, lengths_native, cons, lines))
+            report = _candidate_report(fitted, fitted['rank'], required, length_rel_tol, angle_deg_tol,
+                                       check_convergence=True)
+            report.update(objective=objective, matrix_px_to_cm=matrix.tolist(),
+                          domain_valid=bool(_same_projection_branch(matrix, support, center).all()))
+            if not report['domain_valid']:
+                report['rejection_reasons'].append('projective_domain')
+            trials.append((fitted, report, weighting))
+            if not report['rejection_reasons']:
+                break
+        fitted, report, weighting = min(trials, key=lambda item: len(item[1]['rejection_reasons']))
+        fits[model] = fitted
+        candidates[model] = dict(report, tried_objectives=[trial_report for _, trial_report, _ in trials])
+        candidates[model].update(_cross_validate_matrix_lengths(model, lengths, cons, normalized, fitted['params'], weights=weighting))
+    accepted = [model for model, report in candidates.items() if not report['rejection_reasons']]
+    result = dict(calibration=None, candidates=candidates, status='no_compatible_plane',
+                  assumptions=dict(click_sigma_px=click_sigma_px, length_rel_tol=length_rel_tol,
+                                   angle_deg_tol=angle_deg_tol, model_disagreement_rel=model_disagreement_rel),
+                  measurement_roi_px=roi.tolist())
+    if not accepted:
+        return result
+    if len(accepted) == 2:
+        m0, m1 = [fits[model]['matrix_px_to_cm'] for model in accepted]
+        a, b = [_apply_matrix(m, roi) for m in (m0, m1)]
+        first, second = np.triu_indices(len(roi), 1)
+        da = np.linalg.norm(a[first] - a[second], axis=1)
+        db = np.linalg.norm(b[first] - b[second], axis=1)
+        disagreement = float(np.max(np.abs(da - db) / np.maximum(da, 1e-12)))
+        result['max_roi_relative_distance_disagreement'] = disagreement
+        samples = np.vstack((roi, roi.mean(axis=0), (roi + np.roll(roi, -1, axis=0)) / 2))
+        local_disagreements = []
+        for x, y in samples:
+            j0, j1 = (_matrix_jacobian_px_to_cm(m, x, y) for m in (m0, m1))
+            if j0 is None or j1 is None:
+                local_disagreements.append(math.inf)
+            else:
+                try:
+                    relative = np.linalg.solve(j0.T, j1.T).T
+                    local_disagreements.append(float(np.max(np.abs(np.linalg.svd(relative, compute_uv=False) - 1.))))
+                except np.linalg.LinAlgError:
+                    local_disagreements.append(math.inf)
+        local_max = max(local_disagreements)
+        result['max_roi_relative_local_scale_disagreement'] = local_max if math.isfinite(local_max) else None
+        if max(disagreement, local_max) > model_disagreement_rel:
+            result['status'] = 'model_ambiguous'
+            return result
+    model = accepted[0]
+    result['status'] = 'constraints_compatible'
+    diag = calibration_diagnostics_from_parts(lines, cons, lengths_native, selected_type=model,
+                                              affine_fit=fits.get('affine'), homography_fit=fits.get('homography'))
+    diag.update({k: v for k, v in result.items() if k != 'calibration'}, fit_status=result['status'])
+    result['calibration'] = normalize_calibration(dict(type=model, lines=lines, constraints=cons,
+        matrix_px_to_cm=candidates[model]['matrix_px_to_cm'], geometry_engine_version='plane-v2',
+        measurement_roi_px=roi.tolist(), diagnostics=diag))
+    return result
+
+
+def fit_ruler_line(line, *, positive_direction_px, click_sigma_px=1.):
+    """Determine the signed along-ruler metric from measured consecutive ticks."""
+    normalized = normalize_line(line)
+    if normalized is None or len(_length_map(normalized)) != len(normalized['points']) - 1:
+        raise ValueError('A ruler needs a length for every measured interval')
+    fits = line_metric_fits(normalized)
+    if not fits or fits[0]['end_point'] != len(normalized['points']) - 1:
+        raise ValueError('The ruler has no nondegenerate continuous measured run')
+    fit = fits[0]
+    positive = np.asarray(positive_direction_px, dtype=float).reshape(2)
+    points = np.asarray(normalized['points'])
+    q = (points - points[0]) @ fit['unit_px']
+    s = np.r_[0., np.cumsum([_length_map(normalized)[i] for i in range(len(points) - 1)])]
+    linear_residual = q - q[-1] * s / s[-1]
+    direction = float(positive @ fit['unit_px'])
+    if not math.isfinite(direction) or abs(direction) < 1e-10 or not math.isfinite(click_sigma_px) or click_sigma_px <= 0:
+        raise ValueError('Supply an along-line positive direction and positive click uncertainty')
+    if np.max(np.abs(linear_residual)) <= math.sqrt(2.) * click_sigma_px:
+        fit.update(type='uniform_1d', coeff=[q[-1] / s[-1], 0., 0.])
+    a, b, c = fit['coeff']
+    return dict(fit, positive_direction_px=positive.tolist(), axis_sign=float(np.sign(direction)),
+                click_sigma_px=click_sigma_px, residual_px=(q - (a * s + b) / (1 + c * s)).tolist(),
+                line=normalized)
+
+
+def restricted_ruler_calibration(ruler, *, cross_direction_px, cross_scale_px_per_cm,
+                                 cross_scale_reference_px, pixel_corners):
+    """Construct a plane conditional on a supplied cross-axis direction and scale."""
+    cross = np.asarray(cross_direction_px, dtype=float).reshape(2)
+    reference = np.asarray(cross_scale_reference_px, dtype=float).reshape(2)
+    if not np.isfinite(cross).all() or not np.isfinite(reference).all() or np.linalg.norm(cross) <= 1e-12:
+        raise ValueError('Invalid cross-axis direction or reference position')
+    cross /= np.linalg.norm(cross)
+    basis = np.column_stack((ruler['unit_px'], cross))
+    if abs(np.linalg.det(basis)) <= 1e-6 or not math.isfinite(cross_scale_px_per_cm) or cross_scale_px_per_cm <= 0:
+        raise ValueError('Cross-axis direction must be independent and its scale must be positive')
+    px_to_qv = np.eye(3)
+    px_to_qv[:2, :2] = np.linalg.inv(basis)
+    px_to_qv[:2, 2] = -px_to_qv[:2, :2] @ ruler['origin_px']
+    a, b, c = ruler['coeff']
+    q_at_reference = px_to_qv[0, :2] @ reference + px_to_qv[0, 2]
+    k = (a - c * q_at_reference) / cross_scale_px_per_cm
+    sign = ruler['axis_sign']
+    matrix = np.array([[0., k, 0.], [sign, 0., -b * sign], [-c, 0., a]]) @ px_to_qv
+    roi = np.asarray(pixel_corners, dtype=float).reshape(-1, 2)
+    support = np.vstack((roi, ruler['line']['points'], reference))
+    if len(roi) < 3 or not _same_projection_branch(matrix, support, ruler['origin_px']).all():
+        raise ValueError('Restricted ruler plane crosses a projective horizon in the requested domain')
+    return normalize_calibration(dict(type='homography' if c else 'affine', lines=[ruler['line']],
+        matrix_px_to_cm=matrix.tolist(), geometry_engine_version='restricted-ruler-v2',
+        measurement_roi_px=roi.tolist(), positive_direction_px=ruler['positive_direction_px'],
+        cross_direction_px=cross.tolist(), cross_scale_px_per_cm=cross_scale_px_per_cm,
+        cross_scale_reference_px=reference.tolist(), diagnostics=dict(fit_status='assumed_cross_axis',
+            residual_px=ruler['residual_px'], click_sigma_px=ruler['click_sigma_px'])))
 
 
 def calibration_lines(value: Any) -> list[dict[str, Any]]:
@@ -1461,7 +1714,10 @@ def calibration_to_json_value(value: Any, fallback_scale_px_per_cm: Any = math.n
         return round(float(cal), 12)
     if not isinstance(cal, dict):
         return None
-    out: dict[str, Any] = {"type": calibration_type(cal)}
+    out = {k: copy.deepcopy(v) for k, v in cal.items()
+           if k not in {'_runtime_derived', 'type', 'mean', 'range', 'space', 'lines', 'bars',
+                        'constraints', 'matrix', 'matrix_px_to_cm', 'field_domain_review'}}
+    out['type'] = calibration_type(cal)
     mean = calibration_mean_scale(cal, math.nan)
     if math.isfinite(mean) and mean > 0:
         out["mean"] = round(float(mean), 12)
@@ -1473,11 +1729,12 @@ def calibration_to_json_value(value: Any, fallback_scale_px_per_cm: Any = math.n
         out["space"] = space
     lines_out: list[dict[str, Any]] = []
     for line in calibration_lines(cal):
-        item: dict[str, Any] = {
+        item = dict(line)
+        item.update({
             "id": str(line["id"]),
             "points": [[round(float(x), 6), round(float(y), 6)] for x, y in line["points"]],
-        }
-        for key in ("reference_frame", "placement_frame"):
+        })
+        for key in ("reference_frame", "placement_frame", 'raw_observations'):
             if key in line:
                 item[key] = line[key]
         lengths = _normalize_length_records(line.get("lengths_cm"), len(line["points"]))
@@ -1590,7 +1847,9 @@ def calibration_local_scale_array(value: Any, x: Any, y: Any, fallback: Any = ma
     # Include isolated known segments as local uniform runs.
     for line in cal.get("lines", []) or []:
         known = _length_map(line); pts = line.get("points", [])
-        covered = {int(f["start_point"]) for f in line_metric_fits(line)}
+        covered = ({idx for fit in line_metric_fits(line) for idx in range(fit['start_point'], fit['end_point'])}
+                   if cal.get('geometry_engine_version') == FIXED_LOCAL_FIELD
+                   else {int(f['start_point']) for f in line_metric_fits(line)})
         for idx, cm in known.items():
             if idx in covered:
                 continue
@@ -1605,7 +1864,7 @@ def calibration_local_scale_array(value: Any, x: Any, y: Any, fallback: Any = ma
     if not fits:
         mean = calibration_mean_scale(cal, fallback)
         return np.full(xx.shape, mean, dtype=float)
-    soft_px = 24.0
+    soft_px = float(cal.get('field_softening_px', 24.0))
     weighted = np.zeros(xx.shape, dtype=float); weights = np.zeros(xx.shape, dtype=float)
     for fit in fits:
         scale = _run_scale_array(fit, xx, yy)
@@ -1618,6 +1877,46 @@ def calibration_local_scale_array(value: Any, x: Any, y: Any, fallback: Any = ma
     out = np.divide(weighted, weights, out=np.full(xx.shape, mean, dtype=float), where=weights > 0)
     out[~np.isfinite(out) | (out <= 0)] = mean
     return out
+
+
+def fixed_local_field(value, *, anchor_px, domain_px, softening_px=None):
+    """Freeze an exploratory field's integration anchor and assess its domain numerically."""
+    base = {k: v for k, v in value.items() if k not in {'geometry_engine_version', 'field_domain_review'}}
+    native = normalize_calibration(base)
+    if not isinstance(native, dict) or native['type'] != 'local_field' or not line_length_observations(native['lines']):
+        raise ValueError('An exploratory field needs a saved local field with measured lengths')
+    rect = np.asarray(domain_px, dtype=float).reshape(4)
+    anchor = np.asarray(anchor_px, dtype=float).reshape(2)
+    extent = rect[2:] - rect[:2]
+    softening = float(np.min(extent) * .025 if softening_px is None else softening_px)
+    if (not np.isfinite(rect).all() or not (extent > 0).all() or not np.isfinite(anchor).all()
+            or not ((rect[:2] <= anchor) & (anchor <= rect[2:])).all() or not math.isfinite(softening) or softening <= 0):
+        raise ValueError('Invalid integration anchor, measurement rectangle, or field softening distance')
+    cal = _DerivedCalibration(native, geometry_engine_version=FIXED_LOCAL_FIELD,
+                              field_anchor_px=anchor.tolist(), field_domain_px=rect.tolist(),
+                              field_softening_px=softening)
+    x, y = np.meshgrid(np.linspace(rect[0], rect[2], 9), np.linspace(rect[1], rect[3], 9))
+    determinant = np.linalg.det(_field_jacobian(cal, np.column_stack((x.ravel(), y.ravel()))))
+    valid = bool(np.isfinite(determinant).all() and (determinant > 1e-12).all())
+    cal['field_domain_review'] = 'sampled_no_fold' if valid else 'fold_or_invalid_derivative'
+    cal['diagnostics'] = dict(cal.get('diagnostics', {}), fit_status='exploratory_fixed_field',
+                              domain_status=cal['field_domain_review'])
+    return cal
+
+
+def _field_jacobian(cal, points):
+    rect = np.asarray(cal['field_domain_px'], dtype=float)
+    step = max(1e-6, float(np.min(rect[2:] - rect[:2])) * 1e-5)
+    x, y = np.eye(2) * step
+    anchor = cal['field_anchor_px']
+    batches = _local_field_integral(cal, np.concatenate((points + x, points - x, points + y, points - y)), anchor, 64)
+    xp, xm, yp, ym = np.split(batches, 4)
+    return np.stack(((xp - xm) / (2 * step), (yp - ym) / (2 * step)), axis=-1)
+
+
+def _field_domain_mask(cal, points):
+    rect = np.asarray(cal['field_domain_px'], dtype=float)
+    return ((rect[:2] <= points) & (points <= rect[2:])).all(axis=1)
 
 
 def calibration_local_scale(value: Any, x: Any, y: Any, fallback: Any = math.nan) -> float:
@@ -1648,7 +1947,7 @@ def pixel_to_metric(value: Any, x: Any, y: Any, *, origin_px: tuple[float, float
     if cal is None:
         return None
     ox, oy = float(origin_px[0]), float(origin_px[1])
-    if isinstance(cal, dict) and _INPUT_TO_SCALE in cal:
+    if isinstance(cal, dict) and (_INPUT_TO_SCALE in cal or cal.get('geometry_engine_version') == FIXED_LOCAL_FIELD):
         point = pixels_to_metric(cal, np.array([[xf, yf]]), origin_px=(ox, oy), samples=samples)[0]
         return tuple(point) if np.isfinite(point).all() else None
     if isinstance(cal, (int, float)):
@@ -1661,12 +1960,8 @@ def pixel_to_metric(value: Any, x: Any, y: Any, *, origin_px: tuple[float, float
             xv = float(np.asarray(mx)); yv = float(np.asarray(my))
             return (xv, yv) if math.isfinite(xv) and math.isfinite(yv) else None
     if typ in {"affine", "homography"} and cal.get("matrix_px_to_cm") is not None:
-        H = np.asarray(cal["matrix_px_to_cm"], dtype=float)
-        mapped = _apply_matrix(H, np.asarray([[xf, yf], [ox, oy]], dtype=float))
-        if not np.isfinite(mapped).all():
-            return None
-        d = mapped[0] - mapped[1]
-        return float(d[0]), float(d[1])
+        point = pixels_to_metric(cal, np.array([[xf, yf]]), origin_px=(ox, oy))[0]
+        return tuple(point) if np.isfinite(point).all() else None
     x_cm = _integrate_axis(cal, ox, xf, yf, horizontal=True, samples=samples)
     y_cm = _integrate_axis(cal, oy, yf, xf, horizontal=False, samples=samples)
     return (float(x_cm), float(y_cm)) if math.isfinite(x_cm) and math.isfinite(y_cm) else None
@@ -1701,6 +1996,17 @@ def pixels_to_metric(value: Any, xy: np.ndarray, *, origin_px: tuple[float, floa
         mapped = mapped - origin
         mapped[~_same_projection_branch(H, pts, origin_px)] = np.nan
         return mapped
+    if cal.get('geometry_engine_version') == FIXED_LOCAL_FIELD:
+        if cal['field_domain_review'] != 'sampled_no_fold' or not _field_domain_mask(cal, np.asarray([origin_px]))[0]:
+            return np.full(pts.shape, np.nan)
+        absolute = _local_field_integral(cal, np.vstack((origin_px, pts)), cal['field_anchor_px'], 64, chunk_size)
+        mapped = absolute[1:] - absolute[0]
+        mapped[~_field_domain_mask(cal, pts)] = np.nan
+        return mapped
+    return _local_field_integral(cal, pts, origin_px, samples, chunk_size)
+
+
+def _local_field_integral(cal, pts, origin_px, samples, chunk_size=20000):
     result = np.full(pts.shape, np.nan, dtype=float)
     ox, oy = float(origin_px[0]), float(origin_px[1])
     n = max(8, int(samples)); t = np.linspace(0.0, 1.0, n + 1)[None, :]
@@ -1758,6 +2064,33 @@ def metrics_to_pixel(
         metric_origin = _apply_matrix(H, origin.reshape(1, 2))[0]
         points = _apply_matrix(inverse, target + metric_origin)
         points[~_same_projection_branch(H, points, origin)] = np.nan
+        return points
+
+    if cal.get('geometry_engine_version') == FIXED_LOCAL_FIELD:
+        points = np.full(target.shape, np.nan)
+        if cal['field_domain_review'] != 'sampled_no_fold' or not _field_domain_mask(cal, origin.reshape(1, 2))[0]:
+            return points
+        rect = np.asarray(cal['field_domain_px'], dtype=float)
+        good = np.isfinite(target).all(axis=1)
+        desired = target[good]
+        guess = np.clip(origin + desired * calibration_mean_scale(cal), rect[:2], rect[2:])
+        for _ in range(max(8, int(iterations))):
+            error = desired - pixels_to_metric(cal, guess, origin_px=tuple(origin))
+            pending = np.isfinite(error).all(axis=1) & (np.linalg.norm(error, axis=1) > 1e-7)
+            if not pending.any():
+                break
+            j = _field_jacobian(cal, guess[pending])
+            regular = np.isfinite(j).all(axis=(1, 2)) & (np.linalg.det(j) > 1e-12)
+            if not regular.any():
+                break
+            indices = np.flatnonzero(pending)[regular]
+            step = np.linalg.solve(j[regular], error[indices, :, None])[..., 0]
+            guess[indices] = np.clip(guess[indices] + step, rect[:2], rect[2:])
+        error = pixels_to_metric(cal, guess, origin_px=tuple(origin)) - desired
+        determinant = np.linalg.det(_field_jacobian(cal, guess))
+        valid = np.isfinite(error).all(axis=1) & (np.linalg.norm(error, axis=1) <= 1e-6) & (determinant > 1e-12)
+        guess[~valid] = np.nan
+        points[good] = guess
         return points
 
     mean = calibration_mean_scale(cal, 1.0)
@@ -1916,8 +2249,8 @@ def frame_relative_bounds_cm(value: Any, x: float, y: float, frame_width_px: flo
 
 def local_size_cm(value: Any, x: Any, y: Any, width_px: Any, height_px: Any) -> tuple[float, float]:
     cal = normalize_calibration(value)
-    if isinstance(cal, dict) and calibration_type(cal) in {"affine", "homography"} and cal.get("matrix_px_to_cm") is not None:
-        H = np.asarray(cal["matrix_px_to_cm"], dtype=float)
+    H = planar_calibration_matrix(cal)
+    if H is not None:
         J = _matrix_jacobian_px_to_cm(H, _finite_float(x), _finite_float(y))
         if J is not None:
             vx = J @ np.asarray([_finite_float(width_px), 0.0]); vy = J @ np.asarray([0.0, _finite_float(height_px)])

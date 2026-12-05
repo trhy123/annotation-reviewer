@@ -4,7 +4,7 @@ from PySide6.QtCore import QLineF, QRectF
 from PySide6.QtGui import QColor, QPainter, QPen
 
 from core.camera_geometry import transform_points_homography
-from core.scale_calibration import nice_tick_step_cm
+from core.scale_calibration import nice_tick_step_cm, rebase_calibration
 from rendering.qt_export_renderer import image_for_frame
 from rendering.metric_grid import MetricGridPathCache, draw_metric_grid, metric_axis_geometry, metric_grid_path
 from rendering.gl_overlay_renderer import axis_label_offset
@@ -95,6 +95,16 @@ def finish_export_frame(frame, frame_id, video_info, details, options, bounds, s
         painter = QPainter(image)
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            scale = options.get('metric_scale_bar')
+            if scale is not None:
+                shift = np.array([[1., 0., x], [0., 1., y], [0., 0., 1.]])
+                try:
+                    calibration = rebase_calibration(scale['calibration'], np.linalg.inv(metric_export_transform(scale, details)) @ shift)
+                except np.linalg.LinAlgError:
+                    calibration = None
+                video_info = dict(video_info, scale_calibration=calibration, scale_picture_size=(width, height))
+                if calibration is None:
+                    video_info.update(scale=None, scale_px_per_cm=None)
             draw_hud(painter, width, height, frame_id, int(video_info.get('total_frames') or 1),
                      video_info, details_class_counts(details),
                      details.get('camera_motion') if options.get('show_camera_hud', False) else None,

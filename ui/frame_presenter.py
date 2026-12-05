@@ -280,6 +280,10 @@ class Frame_PresenterMixin:
             if self.camera_motion_enable_check.isChecked():
                 video_info['scale_calibration'] = self.scale_calibration_for_display(
                     self.current_committed_scale_calibration(), frame_id)
+                if self.camera_expanded_canvas_enabled():
+                    geometry = self.camera_canvas_geometry(frame_id=frame_id)
+                    if geometry is not None:
+                        video_info['scale_picture_size'] = (geometry['width'], geometry['height'])
             self.canvas.set_coordinate_transform(camera_canvas_matrix)
             if annotation_only:
                 source_size = annotation_size if self.session.width > 0 and self.session.height > 0 else None

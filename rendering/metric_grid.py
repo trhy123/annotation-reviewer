@@ -5,8 +5,8 @@ import numpy as np
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainterPath, QPen, QTransform
 
-from core.camera_geometry import transform_points_homography
-from core.scale_calibration import axis_ticks, calibration_local_scale, calibration_mean_scale, grid_polylines
+from core.camera_geometry import projection_domain_mask, transform_points_homography
+from core.scale_calibration import axis_ticks, calibration_local_scale, calibration_mean_scale, grid_polylines, planar_calibration_matrix
 
 
 def _visible_reference_rect(canvas_rect, inverse):
@@ -91,6 +91,9 @@ def metric_axis_geometry(calibration, origin, transform, rect, choose_step, tick
             scale = calibration_mean_scale(calibration)
         if math.isfinite(scale) and scale > 0:
             step = choose_step(scale)
+    plane = planar_calibration_matrix(calibration)
+    if plane is not None:
+        return _planar_axis_geometry(plane, origin, transform, inverse, rect, step, tick_half)
     for horizontal, line in ((True, (0., 1., -oy)), (False, (1., 0., -ox))):
         projected_line = inverse.T @ line
         norm = math.hypot(*projected_line[:2])
@@ -114,6 +117,42 @@ def metric_axis_geometry(calibration, origin, transform, rect, choose_step, tick
         for (x, y), (_, value) in zip(projected, values):
             if rect.left() <= x <= rect.right() and rect.top() <= y <= rect.bottom():
                 ticks.append(((x - dx, y - dy, x + dx, y + dy), (x, y), value, horizontal))
+    return axes, ticks
+
+
+def _planar_axis_geometry(matrix, origin, transform, inverse, rect, step, tick_half):
+    origin_cm = transform_points_homography([origin], matrix)[0]
+    if not np.isfinite(origin_cm).all():
+        return [], []
+    image_to_cm = (matrix - np.outer([*origin_cm, 0.], matrix[2])) @ inverse
+    corners = [[rect.left(), rect.top()], [rect.right(), rect.top()],
+               [rect.right(), rect.bottom()], [rect.left(), rect.bottom()]]
+    origin_image = transform_points_homography([origin], transform)[0]
+    if not projection_domain_mask([image_to_cm], [*corners, origin_image])[0]:
+        return [], []
+    cm_to_image = np.linalg.inv(image_to_cm)
+    axes, ticks = [], []
+    for component in (0, 1):
+        line = image_to_cm[1 - component]
+        norm = np.linalg.norm(line[:2])
+        if norm <= 1e-12:
+            continue
+        segment = _clip_axis(line / norm, rect)
+        if segment is None:
+            continue
+        axes.append(segment)
+        if not math.isfinite(step) or step <= 0:
+            continue
+        ends = transform_points_homography(np.array(segment).reshape(2, 2), image_to_cm)[:, component]
+        lower, upper = np.sort(ends)
+        effective_step = step * max(1, math.ceil((upper - lower) / step / 150))
+        values = effective_step * np.arange(math.ceil(lower / effective_step), math.floor(upper / effective_step) + 1)
+        metric_points = np.zeros((len(values), 2))
+        metric_points[:, component] = values
+        dx, dy = line[:2] * (tick_half / norm)
+        for (x, y), value in zip(transform_points_homography(metric_points, cm_to_image), values):
+            if math.isfinite(x) and math.isfinite(y):
+                ticks.append(((x - dx, y - dy, x + dx, y + dy), (x, y), value, component == 0))
     return axes, ticks
 
 
