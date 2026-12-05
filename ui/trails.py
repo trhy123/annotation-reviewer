@@ -23,7 +23,7 @@ class TrailsMixin:
         if (not hasattr(self, 'camera_motion_enable_check') or not self.camera_motion_enable_check.isChecked()
                 or not (self.camera_motion_keyframes or self.camera_motion_by_frame)):
             return None
-        from core.camera_geometry import TrailCameraMotion
+        from core.camera_geometry import CAMERA_ENGINE_V2, TrailCameraMotion
 
         key = self.camera_interpolator_signature()
         if not self.camera_motion_keyframes:
@@ -36,7 +36,7 @@ class TrailsMixin:
                 key, self._camera_anchor_samples_cache if self.camera_motion_keyframes else (),
                 self.camera_motion_by_frame if not self.camera_motion_keyframes else {},
                 self.camera_motion_threshold(), self.camera_motion_model_name(),
-                getattr(self, "_camera_fit_bounds", None))
+                getattr(self, "_camera_fit_bounds", None), floating=self.camera_geometry_version() == CAMERA_ENGINE_V2)
         return cached
 
     def reference_trail_points(self, points):
@@ -1106,6 +1106,7 @@ class TrailsMixin:
         metric_axes = None
         if self.axis_check.isChecked() and origin is not None:
             metric_axes = metric_grid or self.metric_overlay_scene(self.current_committed_scale_calibration())
+        scale_for_export = self.current_committed_scale_calibration()
         backend = self.preview_overlay_backend()
         gpu_overlay = bool(backend != 'cpu' and hasattr(self, 'gpu_overlay_check') and self.gpu_overlay_check.isChecked())
         gpu_primitives = bool(
@@ -1119,6 +1120,8 @@ class TrailsMixin:
             and self.gpu_canvas_warp_check.isChecked()
         )
         return {
+            "metric_scale_bar": ((metric_grid or metric_axes or self.metric_overlay_scene(scale_for_export))
+                                 if scale_for_export is not None else None),
             "show_ids": self.ids_check.isChecked(),
             "show_track_ends": self.track_ends_check.isChecked(),
             "show_confidence": self.confidence_check.isChecked(),

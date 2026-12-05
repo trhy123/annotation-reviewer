@@ -199,7 +199,8 @@ class TrackingController(QObject):
                 raise ValueError("Track ID must be non-negative")
             if self.camera_anchor is not None:
                 from tracking.camera_tracking import CameraAnchorBuffer
-                self.buffer = CameraAnchorBuffer(self.camera_snapshot["camera_motion_keyframes"], self.camera_anchor)
+                self.buffer = CameraAnchorBuffer(self.camera_snapshot["camera_motion_keyframes"], self.camera_anchor,
+                                                 floating=self.camera_snapshot.get('camera_geometry_version') == 'reviewer-float-v2')
                 self.buffer.video_path = window.session.video_path
             else:
                 self.buffer = TrackingBuffer(window.session, track_id, self.panel.class_name.currentText(), mode)

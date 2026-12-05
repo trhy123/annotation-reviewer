@@ -2,7 +2,7 @@ from __future__ import annotations
 from PySide6.QtCore import QObject
 from PySide6.QtCore import Signal
 from PySide6.QtCore import Slot
-from core.camera_geometry import camera_anchor_references, interpolate_available_camera_points
+from core.camera_geometry import CAMERA_ENGINE_V1, CAMERA_ENGINE_V2, camera_anchor_references, interpolate_available_camera_points, saved_camera_motion
 from pathlib import Path
 from core.reviewer_core import V5AnnotationSession
 from typing import Any
@@ -17,10 +17,15 @@ def expand_camera_motion_for_save(
     frames: Iterable[int],
     keyframes: dict[int, list[tuple[int, int] | None]],
     anchor_count: int,
-    *, mode: str = "auto", threshold: float = 1.0,
-) -> dict[int, tuple[int, int]]:
+    *, mode: str = "auto", threshold: float = 1.0, geometry_engine_version=CAMERA_ENGINE_V1,
+) -> dict[int, tuple[float, float]]:
     """Expand compact Camera anchors off the GUI thread for CSV export."""
     count = max(1, int(anchor_count))
+    ordered_frames = sorted({int(frame) for frame in frames})
+    if geometry_engine_version == CAMERA_ENGINE_V2 and keyframes:
+        motion = saved_camera_motion(dict(keyframes=keyframes, anchor_count=count, model=mode,
+                                          threshold=threshold, geometry_engine_version=geometry_engine_version))
+        return dict(zip(ordered_frames, map(tuple, motion.matrices(ordered_frames)[:, :2, 2])))
     samples: list[tuple[list[int], list[tuple[int, int]]]] = []
     for slot in range(count):
         slot_frames: list[int] = []
@@ -36,7 +41,6 @@ def expand_camera_motion_for_save(
     present = [(keys, points) for keys, points in samples if keys]
     if not present:
         return {}
-    ordered_frames = sorted({int(frame) for frame in frames})
     bounded = np.clip(ordered_frames, min(keys[0] for keys, _ in present), max(keys[-1] for keys, _ in present))
     refs = camera_anchor_references(present, mode, threshold)
     deltas = np.stack([interpolate_available_camera_points(bounded, keys, points) - ref
@@ -128,9 +132,12 @@ class CsvSaveWorker(QObject):
         camera_enabled = bool(self.camera_payload.get("enabled", False))
         keyframes_text = str(self.camera_payload.get("keyframes_text", ""))
         if camera_enabled:
+            geometry_version = self.camera_payload.get('geometry_engine_version', CAMERA_ENGINE_V1)
+            floating = geometry_version == CAMERA_ENGINE_V2
+            precision = float if floating else int
             frames = pd.to_numeric(out.get("frame"), errors="coerce").round().astype("Int64")
             motion_by_frame = {
-                int(frame): (int(values[0]), int(values[1]))
+                int(frame): (precision(values[0]), precision(values[1]))
                 for frame, values in dict(
                     self.camera_payload.get("motion_by_frame", {})
                 ).items()
@@ -141,7 +148,7 @@ class CsvSaveWorker(QObject):
                     int(frame): [
                         None
                         if point is None
-                        else (int(point[0]), int(point[1]))
+                        else (precision(point[0]), precision(point[1]))
                         for point in list(points)
                     ]
                     for frame, points in raw_keyframes.items()
@@ -151,14 +158,16 @@ class CsvSaveWorker(QObject):
                     keyframes,
                     int(self.camera_payload.get("anchor_count", 1)),
                     mode=self.camera_payload.get("model", "auto"), threshold=self.camera_payload.get("threshold", 1),
+                    geometry_engine_version=geometry_version,
                 )
             # Keep this vectorized.  Python lambdas here held the GIL once per
             # CSV row and could freeze the GUI even though save runs on a
             # QThread.
             dx_by_frame = {frame: values[0] for frame, values in motion_by_frame.items()}
             dy_by_frame = {frame: values[1] for frame, values in motion_by_frame.items()}
-            out["camera_motion_dx"] = frames.map(dx_by_frame).fillna(0).astype(int)
-            out["camera_motion_dy"] = frames.map(dy_by_frame).fillna(0).astype(int)
+            for name, by_frame in (('camera_motion_dx', dx_by_frame), ('camera_motion_dy', dy_by_frame)):
+                values = frames.map(by_frame)
+                out[name] = values.astype(float) if floating else values.fillna(0).astype(int)
         # The compact JSON also owns the Enable state.  Persist it even when
         # there are no anchors, without manufacturing per-frame motion data.
         if keyframes_text:

@@ -5,7 +5,7 @@ import pandas as pd
 from .tracking_models import TrackingBuffer
 
 
-def redundant_anchor_frames(frames, points, threshold):
+def redundant_anchor_frames(frames, points, threshold, *, floating=False):
     """Keep motion boundaries and bound the positional error at removed samples."""
     if threshold <= 0 or len(frames) <= 2:
         return set()
@@ -24,7 +24,9 @@ def redundant_anchor_frames(frames, points, threshold):
             continue
         ratio = (times[left+1:right] - times[left]) / (times[right] - times[left])
         predicted = xy[left] + ratio[:, None] * (xy[right] - xy[left])
-        error = np.square(xy[left+1:right] - np.rint(predicted)).sum(axis=1)
+        if not floating:
+            predicted = np.rint(predicted)
+        error = np.square(xy[left+1:right] - predicted).sum(axis=1)
         worst = int(error.argmax())
         if error[worst] >= distance_sq:
             middle = left + 1 + worst
@@ -34,8 +36,9 @@ def redundant_anchor_frames(frames, points, threshold):
 
 
 class CameraAnchorBuffer(TrackingBuffer):
-    def __init__(self, keyframes, slot, width=9, height=9):
+    def __init__(self, keyframes, slot, width=9, height=9, *, floating=False):
         self.slot = int(slot)
+        self.floating = floating
         rows = [dict(frame=int(f), x=float(points[slot][0]), y=float(points[slot][1]),
                      w=width, h=height, track_id=-slot-1, **{"class":"camera anchor"})
                 for f,points in keyframes.items() if len(points)>slot and points[slot] is not None]
@@ -44,7 +47,8 @@ class CameraAnchorBuffer(TrackingBuffer):
 
     def position_row(self, frame, box, source, **scores):
         row = super().position_row(frame, box, source, **scores)
-        row["x"], row["y"] = round(row["x"]), round(row["y"])
+        if not self.floating:
+            row["x"], row["y"] = round(row["x"]), round(row["y"])
         return row
 
     def command(self):
@@ -54,7 +58,8 @@ class CameraAnchorBuffer(TrackingBuffer):
         row = self.rows.get(frame)
         points = list(keyframes.get(frame, ()))
         if row is not None:
-            point = (int(round(row['x'])), int(round(row['y'])))
+            point = ((float(row['x']), float(row['y'])) if self.floating
+                     else (int(round(row['x'])), int(round(row['y']))))
             if len(points) > self.slot and points[self.slot] == point:
                 return False
             points.extend([None] * max(0, self.slot + 1 - len(points)))

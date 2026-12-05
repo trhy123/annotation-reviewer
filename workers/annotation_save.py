@@ -7,6 +7,7 @@ import pandas as pd
 from PySide6.QtCore import Signal, Slot
 
 from core.annotation_store import COMPACT_COLUMNS
+from core.camera_geometry import CAMERA_ENGINE_V1, CAMERA_ENGINE_V2
 from workers.csv_save import CsvSaveWorker, expand_camera_motion_for_save
 
 
@@ -78,6 +79,8 @@ class AnnotationSaveWorker(CsvSaveWorker):
             if getattr(snapshot, 'save_mode', 'full') == 'delta':
                 out = snapshot.working_df.drop(columns=list(COMPACT_COLUMNS & set(snapshot.working_df.columns)))
                 if self.camera_payload.get('enabled') and not out.empty:
+                    geometry_version = self.camera_payload.get('geometry_engine_version', CAMERA_ENGINE_V1)
+                    floating = geometry_version == CAMERA_ENGINE_V2
                     frames = pd.to_numeric(out['frame'], errors='coerce').round().astype('Int64')
                     motion = dict(self.camera_payload.get('motion_by_frame', {}))
                     if not motion:
@@ -85,9 +88,11 @@ class AnnotationSaveWorker(CsvSaveWorker):
                             frames.dropna().astype(int), self.camera_payload.get('keyframes', {}),
                             int(self.camera_payload.get('anchor_count', 1)),
                             mode=self.camera_payload.get("model", "auto"), threshold=self.camera_payload.get("threshold", 1),
+                            geometry_engine_version=geometry_version,
                         )
                     for column, axis in (('camera_motion_dx', 0), ('camera_motion_dy', 1)):
-                        out[column] = frames.map({int(f): int(v[axis]) for f, v in motion.items()}).fillna(0).astype(int)
+                        offsets = frames.map({int(f): v[axis] for f, v in motion.items()})
+                        out[column] = offsets.astype(float) if floating else offsets.fillna(0).astype(int)
                 snapshot.working_df = out
                 stored.update(
                     info_points=json.loads(self.compact_metadata_text or '{}'),

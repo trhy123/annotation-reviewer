@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QWidget
 from bisect import bisect_left, bisect_right
 from core.camera_geometry import (
-    CAMERA_MODE_MIN_POINTS, camera_anchor_references, camera_motion_from_anchors,
+    CAMERA_ENGINE_V1, CAMERA_ENGINE_V2, CAMERA_MODE_MIN_POINTS, camera_anchor_references, camera_motion_from_anchors,
     expanded_motion_bounds, interpolate_available_camera_points, interpolate_camera_points, inverse_camera_matrices,
     transform_points_homography, transform_trail_polylines, translation_matrices,
 )
@@ -168,7 +168,10 @@ class OperationsCameraMixin:
         )
         self.camera_motion_table.addAction(self.camera_clear_selected_deltas_action)
         layout.addWidget(self.camera_motion_table, 3, 0, 1, 7)
-        layout.addWidget(self.camera_motion_status_label, 4, 0, 1, 7)
+        self.camera_subpixel_check = QCheckBox(tr('Subpixel geometry (v2)'))
+        self.camera_subpixel_check.toggled.connect(self.set_camera_subpixel_geometry)
+        layout.addWidget(self.camera_subpixel_check, 4, 0, 1, 7)
+        layout.addWidget(self.camera_motion_status_label, 5, 0, 1, 7)
         layout.setColumnStretch(6, 1)
         for widget in [
             self.camera_motion_hud_check,
@@ -224,6 +227,7 @@ class OperationsCameraMixin:
         self.camera_motion_by_frame = {}
         self.camera_anchor_names = []
         self.camera_motion_model = "auto"
+        self._camera_geometry_version = CAMERA_ENGINE_V1
         self._camera_picture_refs = {}
         self._camera_timeline_base = {}
         self._camera_timeline_last = {}
@@ -390,6 +394,24 @@ class OperationsCameraMixin:
         self.recompute_camera_motion_from_keyframes(refresh=True)
         self.mark_camera_motion_modified("Camera compensation changed")
 
+    def camera_geometry_version(self):
+        return getattr(self, '_camera_geometry_version', CAMERA_ENGINE_V1)
+
+    def set_camera_subpixel_geometry(self, enabled):
+        version = CAMERA_ENGINE_V2 if enabled else CAMERA_ENGINE_V1
+        if version == self.camera_geometry_version():
+            return
+        self.push_camera_undo()
+        self._camera_geometry_version = version
+        self.add_history_event('camera_geometry', tr('Camera geometry version changed'), kind='camera')
+        self.recompute_camera_motion_from_keyframes(refresh=True)
+        self.mark_camera_motion_modified('Camera geometry version changed')
+
+    def camera_geometry_point(self, x, y):
+        if self.camera_geometry_version() == CAMERA_ENGINE_V2:
+            return float(x), float(y)
+        return int(round(float(x))), int(round(float(y)))
+
     def camera_anchor_labels(self, minimum: int = 0) -> list[str]:
         names = list(getattr(self, "camera_anchor_names", ()))
         count = max(int(self.camera_anchor_count), minimum)
@@ -492,6 +514,10 @@ class OperationsCameraMixin:
                         CAMERA_MODE_MIN_POINTS[combo.itemData(index)] <= self.camera_anchor_count)
             combo.setEnabled(enabled)
             self.update_camera_auto_model()
+        if hasattr(self, 'camera_subpixel_check'):
+            with QSignalBlocker(self.camera_subpixel_check):
+                self.camera_subpixel_check.setChecked(self.camera_geometry_version() == CAMERA_ENGINE_V2)
+            self.camera_subpixel_check.setEnabled(enabled)
         self.camera_active_anchor_combo.setEnabled(enabled)
         if hasattr(self, "camera_motion_table"):
             self.camera_motion_table.setEnabled(True)
@@ -537,7 +563,7 @@ class OperationsCameraMixin:
                 except Exception:
                     x, y = math.nan, math.nan
             if math.isfinite(x) and math.isfinite(y):
-                out.append((int(round(float(x))), int(round(float(y)))))
+                out.append(self.camera_geometry_point(x, y))
             else:
                 out.append(None)
         return out
@@ -554,6 +580,7 @@ class OperationsCameraMixin:
             int(self.camera_anchor_count),
             int(self.camera_motion_threshold()),
             self.camera_motion_model_name(),
+            self.camera_geometry_version(),
         )
 
     def invalidate_camera_motion_interpolator(
@@ -590,7 +617,9 @@ class OperationsCameraMixin:
         self._camera_key_frames = key_frames
         self._camera_anchor_samples_cache = samples
         self._camera_reference_points = camera_anchor_references(
-            samples, self.camera_motion_model_name(), self.camera_motion_threshold())
+            samples, self.camera_motion_model_name(), self.camera_motion_threshold(),
+            floating=self.camera_geometry_version() == CAMERA_ENGINE_V2,
+            connected_only=self.camera_geometry_version() == CAMERA_ENGINE_V2)
         ranges = [(frames[0], frames[-1]) for frames, _ in samples if frames]
         self._camera_fit_bounds = ((min(a for a, _ in ranges), max(b for _, b in ranges))
                                    if ranges else None)
@@ -672,12 +701,8 @@ class OperationsCameraMixin:
             left_point, right_point = points[pos - 1], points[pos]
             span = max(1, int(right_frame - left_frame))
             t = float(frame_i - left_frame) / float(span)
-            slots.append(
-                (
-                    int(round(left_point[0] + (right_point[0] - left_point[0]) * t)),
-                    int(round(left_point[1] + (right_point[1] - left_point[1]) * t)),
-                )
-            )
+            slots.append(self.camera_geometry_point(left_point[0] + (right_point[0] - left_point[0]) * t,
+                                                    left_point[1] + (right_point[1] - left_point[1]) * t))
         return slots
 
     def camera_fit_points(self, frame_id: int):
@@ -723,7 +748,7 @@ class OperationsCameraMixin:
         y = safe_float(parts[1], math.nan)
         if not math.isfinite(x) or not math.isfinite(y):
             return None
-        return int(round(float(x))), int(round(float(y)))
+        return self.camera_geometry_point(x, y)
 
     def camera_motion_for_points(
         self,
@@ -732,7 +757,8 @@ class OperationsCameraMixin:
         activity_points: list[tuple[int, int]] | None = None,
     ) -> dict[str, Any]:
         return camera_motion_from_anchors(current_points, reference_points, activity_points,
-                                         threshold=self.camera_motion_threshold(), mode=self.camera_motion_model_name())
+                                         threshold=self.camera_motion_threshold(), mode=self.camera_motion_model_name(),
+                                         floating=self.camera_geometry_version() == CAMERA_ENGINE_V2)
 
     def camera_segment_hud_vectors(self, max_frame: int) -> dict[int, dict[str, Any]]:
         if not self.camera_motion_keyframes:
@@ -827,6 +853,7 @@ class OperationsCameraMixin:
         stored_anchor_count: int | None = None
         self.camera_anchor_names = []
         self.camera_motion_model = "auto"
+        self._camera_geometry_version = CAMERA_ENGINE_V1
         compact_values = ([json.dumps(compact_override)] if compact_override is not None else
                           df[compact_keyframes_col].dropna().tolist() if compact_keyframes_col in df.columns else [])
         if compact_values:
@@ -841,6 +868,10 @@ class OperationsCameraMixin:
                 if not isinstance(payload, dict):
                     continue
                 if "keyframes" in payload:
+                    version = payload.get('geometry_engine_version', CAMERA_ENGINE_V1)
+                    if version not in (CAMERA_ENGINE_V1, CAMERA_ENGINE_V2):
+                        raise ValueError(f'Unsupported saved Camera geometry {version!r}')
+                    self._camera_geometry_version = version
                     for key, widget, convert in (
                         ('threshold', self.camera_motion_threshold_spin, safe_int),
                         ('hud_scale', self.camera_motion_hud_scale_spin, safe_float),
@@ -881,7 +912,7 @@ class OperationsCameraMixin:
                         x = safe_float(raw_point[0], math.nan)
                         y = safe_float(raw_point[1], math.nan)
                         if math.isfinite(x) and math.isfinite(y):
-                            points.append((int(round(x)), int(round(y))))
+                            points.append(self.camera_geometry_point(x, y))
                         else:
                             points.append(None)
                     self.camera_motion_keyframes[int(frame_id)] = points
@@ -1069,7 +1100,7 @@ class OperationsCameraMixin:
             points.append(None)
         self.active_camera_anchor_index = idx
         old_point = points[idx] if idx < len(points) else None
-        new_point = (int(round(float(x))), int(round(float(y))))
+        new_point = self.camera_geometry_point(x, y)
         if old_point == new_point and frame in self.camera_motion_keyframes:
             return
         self.push_camera_undo()
@@ -1195,7 +1226,7 @@ class OperationsCameraMixin:
             self._camera_track_drag = (x, y)
             points = self.camera_point_slots(self.camera_motion_keyframes.get(self.current_frame))
             while len(points) <= index: points.append(None)
-            points[index] = (int(round(x)), int(round(y)))
+            points[index] = self.camera_geometry_point(x, y)
             self.camera_motion_keyframes[self.current_frame] = points
             self.invalidate_camera_motion_interpolator(invalidate_canvas=False)
             self.camera_anchor_preview_timer.start(16)
@@ -1217,7 +1248,7 @@ class OperationsCameraMixin:
         )
         while len(points) <= idx:
             points.append(None)
-        new_point = (int(round(float(x))), int(round(float(y))))
+        new_point = self.camera_geometry_point(x, y)
         if points[idx] == new_point:
             return
         if not bool(state.get("undo_pushed")):
@@ -1247,7 +1278,8 @@ class OperationsCameraMixin:
         removals = {
             (frame, slot)
             for slot, (frames, points) in enumerate(self._camera_anchor_samples_cache)
-            for frame in redundant_anchor_frames(frames, points, threshold)
+            for frame in redundant_anchor_frames(frames, points, threshold,
+                                                  floating=self.camera_geometry_version() == CAMERA_ENGINE_V2)
         }
         if not removals:
             self.statusBar().showMessage(tr("No camera anchor samples below the threshold can be removed."), 5000)
@@ -1580,6 +1612,9 @@ class OperationsCameraMixin:
                 motion = self.camera_motion_for_points(points, reference, points)
                 motion.update(self.camera_hud_for_frame(int(frame_id)))
                 self.camera_motion_by_frame[int(frame_id)] = dict(motion)
+            elif self.camera_geometry_version() == CAMERA_ENGINE_V2:
+                return dict(active=False, dx=0, dy=0, camera_status='missing_connected_reference',
+                            homography=np.full((3, 3), np.nan).tolist(), scale=self.camera_motion_hud_scale())
         if not motion:
             return {"active": False, "dx": 0, "dy": 0, "scale": self.camera_motion_hud_scale()}
         dx = safe_float(motion.get("dx"), 0.0)
@@ -1617,6 +1652,8 @@ class OperationsCameraMixin:
 
     def camera_motion_matrix_for_frame(self, frame_id: int) -> np.ndarray:
         motion = self.camera_motion_for_frame(int(frame_id))
+        if motion.get('camera_status') == 'missing_connected_reference':
+            return np.full((3, 3), np.nan)
         raw_h = motion.get("homography")
         if raw_h is not None:
             try:
@@ -1661,12 +1698,17 @@ class OperationsCameraMixin:
             samples = [(keys, points) for keys, points in self._camera_anchor_samples_cache if keys]
         if len(samples) == 1:
             keys, points = samples[0]
-            positions = interpolate_camera_points(frames, keys, points)
+            positions = interpolate_camera_points(frames, keys, points, floating=self.camera_geometry_version() == CAMERA_ENGINE_V2)
             inverses = translation_matrices(np.asarray(points[0]) - positions)
         else:
             transforms = [self.camera_motion_matrix_for_frame(frame) for frame in frames]
-            inverses = inverse_camera_matrices(transforms)
-        min_x, min_y, max_x, max_y = expanded_motion_bounds(inverses, width, height)
+            inverses = inverse_camera_matrices(transforms, strict=True)
+        try:
+            min_x, min_y, max_x, max_y = expanded_motion_bounds(inverses, width, height,
+                                                               max_pixels=max(64 * 1024 * 1024, width * height))
+        except ValueError as exc:
+            self.statusBar().showMessage(str(exc), 5000)
+            return None
         offset = np.array([[1.0, 0.0, -min_x], [0.0, 1.0, -min_y], [0.0, 0.0, 1.0]], dtype=float)
         result = {
             "signature": signature,
@@ -1684,8 +1726,13 @@ class OperationsCameraMixin:
         if preview and preview["signature"] == signature and frame_id in preview["matrices"]:
             return preview
         _, width, height = signature[:3]
-        inverse = inverse_camera_matrices([self.camera_motion_matrix_for_frame(frame_id)])
-        min_x, min_y, max_x, max_y = expanded_motion_bounds(inverse, width, height)
+        inverse = inverse_camera_matrices([self.camera_motion_matrix_for_frame(frame_id)], strict=True)
+        try:
+            min_x, min_y, max_x, max_y = expanded_motion_bounds(inverse, width, height,
+                                                               max_pixels=max(64 * 1024 * 1024, width * height))
+        except ValueError as exc:
+            self.statusBar().showMessage(str(exc), 5000)
+            return None
         previous = preview or committed
         if previous and previous["signature"][:3] == signature[:3]:
             x, y = map(int, previous["offset"])
@@ -1716,6 +1763,9 @@ class OperationsCameraMixin:
         y = safe_float(out.get("y"), math.nan)
         w = safe_float(out.get("w"), math.nan)
         h = safe_float(out.get("h"), math.nan)
+        point = self.camera_canvas_transform_point(matrix, x, y)
+        if point is not None:
+            out['projected_center_px'] = point
         if math.isfinite(x) and math.isfinite(y) and math.isfinite(w) and math.isfinite(h) and w > 0 and h > 0:
             points = [
                 self.camera_canvas_transform_point(matrix, x - w / 2.0, y - h / 2.0),
@@ -1732,7 +1782,6 @@ class OperationsCameraMixin:
                 out["w"] = max(xs) - min(xs)
                 out["h"] = max(ys) - min(ys)
                 return out
-        point = self.camera_canvas_transform_point(matrix, x, y)
         if point is not None:
             out["x"], out["y"] = point
         return out
@@ -2223,10 +2272,10 @@ class OperationsCameraMixin:
             compact_keyframes[str(int(frame))] = [
                 None
                 if point is None
-                else [int(round(point[0])), int(round(point[1]))]
+                else list(self.camera_geometry_point(*point))
                 for point in slots
             ]
-        return {
+        payload = {
             "enabled": camera_enabled,
             "anchor_count": int(self.camera_anchor_count),
             "anchor_names": list(self.camera_anchor_labels()),
@@ -2235,6 +2284,9 @@ class OperationsCameraMixin:
             "hud_scale": self.camera_motion_hud_scale(),
             "keyframes": compact_keyframes,
         }
+        if self.camera_geometry_version() != CAMERA_ENGINE_V1:
+            payload['geometry_engine_version'] = self.camera_geometry_version()
+        return payload
 
     def camera_save_payload(self) -> dict[str, Any]:
         """Capture compact Camera state; the save worker expands frame motion."""
@@ -2252,13 +2304,14 @@ class OperationsCameraMixin:
             "camera_enabled": compact_payload["enabled"],
             "model": compact_payload["model"],
             "threshold": compact_payload["threshold"],
+            "geometry_engine_version": self.camera_geometry_version(),
             "motion_by_frame": {},
             "anchor_count": int(self.camera_anchor_count),
             "keyframes": {
                 int(frame): [
                     None
                     if point is None
-                    else (int(round(point[0])), int(round(point[1])))
+                    else self.camera_geometry_point(*point)
                     for point in self.camera_point_slots(points)[:8]
                 ]
                 for frame, points in self.camera_motion_keyframes.items()

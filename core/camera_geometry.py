@@ -86,7 +86,9 @@ def fit_camera_motion(ref, cur, mode, threshold, *, floating=False):
     modes = list(CAMERA_MODE_MIN_POINTS)
     maximum = modes.index(mode) if mode in modes else len(modes) - 1
     count = len(ref)
-    if np.all(cur - ref == cur[0] - ref[0]):
+    deltas = cur - ref
+    translation_only = (np.allclose(deltas, deltas[0], atol=1e-9, rtol=0.) if floating else np.all(deltas == deltas[0]))
+    if translation_only:
         maximum = 0
     for model in reversed(modes[:maximum + 1]):
         if count < CAMERA_MODE_MIN_POINTS[model]:
@@ -128,6 +130,37 @@ def fit_camera_motion(ref, cur, mode, threshold, *, floating=False):
             return matrix, model, inliers
         if np.isfinite(matrix).all() and abs(np.linalg.det(matrix)) > 1e-9:
             return matrix, model, inliers
+
+
+def review_camera_models(reference, current, *, roi, mode='auto', observation_sigma_px, max_disagreement_px):
+    """Review training evidence and extrapolation separately under the saved model cap."""
+    ref, cur, region = (np.asarray(points, dtype=float).reshape(-1, 2) for points in (reference, current, roi))
+    if not len(ref) or len(ref) != len(cur) or len(region) < 3 or mode not in (*CAMERA_MODE_MIN_POINTS, 'auto'):
+        raise ValueError('Camera model review needs paired anchors, an ROI and a recognized model cap')
+    if not (np.isfinite(np.vstack((ref, cur, region))).all() and math.isfinite(observation_sigma_px)
+            and math.isfinite(max_disagreement_px) and observation_sigma_px > 0 and max_disagreement_px > 0):
+        raise ValueError('Invalid Camera review points or tolerances')
+    models = list(CAMERA_MODE_MIN_POINTS)
+    models = models if mode == 'auto' else models[:models.index(mode) + 1]
+    candidates, projections = {}, []
+    for requested in models:
+        matrix, fitted, inliers = fit_camera_motion(ref, cur, requested, observation_sigma_px, floating=True)
+        if fitted != requested:
+            candidates[requested] = dict(status='unsupported_or_degenerate')
+            continue
+        error = np.linalg.norm(transform_points_homography(ref, matrix) - cur, axis=1)
+        domain = bool(projection_domain_mask([matrix], np.vstack((region, ref)))[0])
+        compatible = bool(domain and np.isfinite(error).all() and np.max(error) <= 3 * observation_sigma_px)
+        candidates[requested] = dict(status='compatible' if compatible else 'invalid_domain' if not domain else 'residual_exceeds_noise',
+                                     residuals_px=error.tolist(), inlier_count=inliers,
+                                     has_redundant_anchors=len(ref) > CAMERA_MODE_MIN_POINTS[requested])
+        if compatible:
+            projections.append(transform_points_homography(np.vstack((region, region.mean(axis=0))), matrix))
+    disagreement = max((float(np.max(np.linalg.norm(a - b, axis=1)))
+                        for i, a in enumerate(projections) for b in projections[:i]), default=0.)
+    return dict(candidates=candidates, max_roi_disagreement_px=disagreement,
+                status='model_ambiguous' if disagreement > max_disagreement_px
+                else 'compatible_with_declared_noise' if projections else 'no_compatible_model')
 
 
 def camera_motion_from_anchors(
@@ -210,10 +243,14 @@ def projection_domain_mask(matrices, polygon):
                 & (denominator * sign > 1e-6 * scale).all(axis=1))
 
 
-def expanded_motion_bounds(inverses, width, height, *, include_reference=True, whole_polygons=False, pad=4):
+def expanded_motion_bounds(inverses, width, height, *, include_reference=True, whole_polygons=False, pad=4,
+                           max_pixels=None):
     """Return padded integer bounds around the inverse-warped video corners."""
     corners = np.array([[0, 0, 1], [width, 0, 1], [width, height, 1], [0, height, 1]], dtype=float)
-    projected = (np.asarray(inverses, dtype=float).reshape(-1, 3, 3) @ corners.T).transpose(0, 2, 1)
+    inverses = np.asarray(inverses, dtype=float).reshape(-1, 3, 3)
+    if max_pixels is not None and not projection_domain_mask(inverses, corners[:, :2]).all():
+        raise ValueError('Camera warp crosses a projective horizon or has an invalid frame')
+    projected = (inverses @ corners.T).transpose(0, 2, 1)
     denominator = projected[:, :, 2]
     valid = np.isfinite(projected).all(axis=2) & (np.abs(denominator) > 1e-9)
     if whole_polygons:
@@ -223,7 +260,12 @@ def expanded_motion_bounds(inverses, width, height, *, include_reference=True, w
         points = np.concatenate((points, corners[:, :2]))
     min_x, min_y = points.min(axis=0)
     max_x, max_y = points.max(axis=0)
-    return math.floor(min_x) - pad, math.floor(min_y) - pad, math.ceil(max_x) + pad, math.ceil(max_y) + pad
+    left, top = math.floor(min_x) - pad, math.floor(min_y) - pad
+    right, bottom = math.ceil(max_x) + pad, math.ceil(max_y) + pad
+    if max_pixels is not None and ((right - left) * (bottom - top) > max_pixels
+                                   or max(right - left, bottom - top) > max(32768, width, height)):
+        raise ValueError('Expanded Camera canvas exceeds the pixel budget')
+    return left, top, right, bottom
 
 
 class TrailCameraMotion:
