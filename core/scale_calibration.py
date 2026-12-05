@@ -889,9 +889,9 @@ def _cross_validate_matrix_lengths(
     lengths: list[dict[str, Any]],
     constraints: list[dict[str, Any]],
     lines: Sequence[dict[str, Any]],
-    full_params: np.ndarray, *, weights=None,
+    full_params: np.ndarray, *, weights=None, include_angles=False, support=None,
 ) -> dict[str, Any]:
-    """Leave-one-length-out prediction error for a fully defined matrix model.
+    """Predict held-out evidence when the training constraints still define the model.
 
     This is UI/QC only.  It never changes the selected model or downstream
     scientific values.  A small cap keeps live Scale editing responsive.
@@ -899,26 +899,41 @@ def _cross_validate_matrix_lengths(
     required = 3 if model == "affine" else 5
     if len(lengths) + len(constraints) <= required:
         return {}
-    indices = list(range(len(lengths)))
-    if len(indices) > 12:
-        pick = np.linspace(0, len(indices) - 1, 12).round().astype(int)
-        indices = sorted(set(int(v) for v in pick))
+    count = len(lengths) + (len(constraints) if include_angles else 0)
+    indices = sorted(set(np.linspace(0, count - 1, min(count, 12)).round().astype(int)))
     errors_pct: list[float] = []
     predictions = []
+    angle_predictions = []
+    invalid_holdouts = 0
     for holdout in indices:
-        train = [obs for i, obs in enumerate(lengths) if i != holdout]
+        angle_index = holdout - len(lengths)
+        is_angle = angle_index >= 0
+        train = lengths if is_angle else [obs for i, obs in enumerate(lengths) if i != holdout]
+        train_angles = [obs for i, obs in enumerate(constraints) if i != angle_index] if is_angle else constraints
         initial = np.asarray(full_params, dtype=float).copy()
-        J0 = _finite_difference_jacobian(initial, model, train, constraints, lines)
+        J0 = _finite_difference_jacobian(initial, model, train, train_angles, lines)
         rank0, _condition0, _ = _rank_condition(J0, required)
         if rank0 < required:
             continue
         train_weights = 1. if weights is None else np.delete(weights, holdout)
-        fit = _lm_fit(model, train, constraints, lines, initial, weights=train_weights)
+        fit = _lm_fit(model, train, train_angles, lines, initial, weights=train_weights)
         if fit is None or int(fit.get("rank", 0)) < required:
             continue
+        matrix = np.asarray(fit['matrix'], dtype=float)
+        if support is not None and not _same_projection_branch(matrix, support, (0., 0.)).all():
+            invalid_holdouts += 1
+            continue
+        if is_angle:
+            angle = _constraint_fit_summary(matrix, [], [constraints[angle_index]], lines)['angle_residuals'][0]
+            if angle['predicted_deg'] is None:
+                invalid_holdouts += 1
+            else:
+                angle_predictions.append(angle)
+            continue
         obs = lengths[holdout]
-        mapped = _apply_matrix(np.asarray(fit["matrix"], dtype=float), np.vstack([obs["p0"], obs["p1"]]))
+        mapped = _apply_matrix(matrix, np.vstack([obs["p0"], obs["p1"]]))
         if not np.isfinite(mapped).all():
+            invalid_holdouts += 1
             continue
         predicted = float(np.linalg.norm(mapped[1] - mapped[0]))
         actual = float(obs["cm"])
@@ -926,14 +941,13 @@ def _cross_validate_matrix_lengths(
             errors_pct.append(abs(predicted - actual) / actual * 100.0)
             predictions.append(dict(line=obs["line_id"], segment=obs["segment"], expected_cm=actual,
                                     predicted_cm=predicted, error_pct=errors_pct[-1]))
-    if not errors_pct:
-        return {}
-    return {
-        "cv_length_error_pct": float(np.mean(errors_pct)),
-        "cv_max_length_error_pct": float(np.max(errors_pct)),
-        "cv_n_holdouts": int(len(errors_pct)),
-        "cv_length_predictions": predictions,
-    }
+    report = {}
+    if errors_pct:
+        report.update(cv_length_error_pct=float(np.mean(errors_pct)), cv_max_length_error_pct=float(np.max(errors_pct)),
+                      cv_n_holdouts=len(errors_pct), cv_length_predictions=predictions)
+    if include_angles:
+        report.update(cv_angle_predictions=angle_predictions, cv_invalid_holdouts=invalid_holdouts)
+    return report
 
 
 def _candidate_report(fit, rank, required, length_tol, angle_tol, *, check_convergence=False):
@@ -1492,7 +1506,8 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
         fitted, report, weighting = min(trials, key=lambda item: len(item[1]['rejection_reasons']))
         fits[model] = fitted
         candidates[model] = dict(report, tried_objectives=[trial_report for _, trial_report, _ in trials])
-        candidates[model].update(_cross_validate_matrix_lengths(model, lengths, cons, normalized, fitted['params'], weights=weighting))
+        candidates[model].update(_cross_validate_matrix_lengths(model, lengths, cons, normalized, fitted['params'],
+            weights=weighting, include_angles=True, support=(support - center) / span))
     accepted = [model for model, report in candidates.items() if not report['rejection_reasons']]
     result = dict(calibration=None, candidates=candidates, status='no_compatible_plane',
                   assumptions=dict(click_sigma_px=click_sigma_px, length_rel_tol=length_rel_tol,

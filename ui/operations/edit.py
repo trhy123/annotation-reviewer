@@ -435,6 +435,9 @@ class OperationsEditMixin:
         self.review_planar_scale_btn = QPushButton(tr('Review 2D fit'))
         self.review_planar_scale_btn.setEnabled(False)
         self.review_planar_scale_btn.clicked.connect(self.review_planar_scale)
+        self.review_fixed_field_btn = QPushButton(tr('Fix local field origin'))
+        self.review_fixed_field_btn.setEnabled(False)
+        self.review_fixed_field_btn.clicked.connect(self.review_fixed_scale_field)
         scl.addWidget(QLabel(tr("Scale (px/cm):")), 0, 0, alignment=Qt.AlignRight)
         scl.addWidget(self.point_scale_edit, 0, 1)
         scl.addWidget(self.add_scale_bar_btn, 0, 2)
@@ -444,6 +447,7 @@ class OperationsEditMixin:
         scl.addWidget(self.scale_metric_status_label, 1, 0, 1, 6)
         scl.addWidget(self.scale_need_label, 2, 0, 1, 6)
         scl.addWidget(self.review_planar_scale_btn, 3, 0, 1, 2)
+        scl.addWidget(self.review_fixed_field_btn, 3, 2, 1, 3)
         scl.setColumnStretch(5, 1)
         self.scale_tab_widget = scale_page
         self.edit_tabs.addTab(scale_page, tr("Scale"))

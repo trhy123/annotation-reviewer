@@ -193,3 +193,18 @@ class GeometryGuiTests(unittest.TestCase):
         revised = window.compact_scale_calibration()
         self.assertEqual(revised['lines'][0]['raw_observations'], evidence)
         self.assertEqual(revised['lines'][0]['points'][1], [110., 20.])
+
+    def test_gui_fixed_field_is_an_explicit_scale_revision(self):
+        window = self.window
+        window.session.width, window.session.height = 250, 250
+        a = dict(id='a', points=[[0., 20.], [200., 20.]], lengths_cm=[dict(segment=0, cm=10.)])
+        b = dict(id='b', points=[[50., 0.], [50., 200.]], lengths_cm=[dict(segment=0, cm=11.)])
+        window.session.scale_calibration = derive_calibration([a, b])
+        window.begin_scale_edit()
+        self.assertNotIn('geometry_engine_version', window.scale_pending_calibration())
+        window.review_fixed_scale_field()
+        revised = calibration_to_json_value(window.scale_pending_calibration())
+        self.assertEqual(revised['geometry_engine_version'], 'fixed-local-field-v2')
+        self.assertEqual(normalize_calibration(revised)['field_domain_review'], 'sampled_no_fold')
+        window.cancel_scale_edit()
+        self.assertNotIn('geometry_engine_version', window.session.scale_calibration)

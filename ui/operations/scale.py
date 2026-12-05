@@ -26,6 +26,7 @@ from core.scale_calibration import compact_json as compact_scale_json
 from core.scale_calibration import derive_calibration
 from core.scale_calibration import fit_bar
 from core.scale_calibration import fit_planar_calibration
+from core.scale_calibration import fixed_local_field
 from core.scale_calibration import nice_tick_step_cm
 from core.scale_calibration import normalize_calibration
 from core.scale_calibration import rebase_calibration
@@ -151,7 +152,7 @@ class OperationsScaleMixin:
         )
         if self.scale_pending_bars or self.scale_pending_constraints:
             evidence_key = self.scale_evidence_signature()
-            reviewed = getattr(self, '_scale_reviewed_plane', None)
+            reviewed = getattr(self, '_scale_reviewed_calibration', None)
             if reviewed is not None and reviewed[0] == evidence_key:
                 return reviewed[1]
             cache_key = (evidence_key, round(float(fallback), 12) if math.isfinite(fallback) else None)
@@ -193,11 +194,33 @@ class OperationsScaleMixin:
                     details.append(f'{name.capitalize()} · {angle:.3f}°')
             QMessageBox.information(self, tr('Review 2D fit'), '\n'.join(details))
             return
-        self._scale_reviewed_plane = (self.scale_evidence_signature(), result['calibration'])
-        self.set_scale_field_text(result['calibration'])
+        self.preview_reviewed_scale(result['calibration'])
+        self.statusBar().showMessage(tr('2D fit ready. Apply to save this Scale revision.'), 5000)
+
+    def review_fixed_scale_field(self):
+        if not self.scale_edit_active or self.scale_pending_space != 'source':
+            return
+        current = self.scale_pending_calibration()
+        if not isinstance(current, dict) or calibration_type(current) != 'local_field':
+            QMessageBox.information(self, tr('Fix local field origin'), tr('A local field with measured lengths is required.'))
+            return
+        width, height = self.session.annotation_view_size()
+        try:
+            revised = fixed_local_field(current, anchor_px=(0., 0.), domain_px=(0., 0., width, height))
+        except ValueError as exc:
+            QMessageBox.information(self, tr('Fix local field origin'), str(exc))
+            return
+        if revised['field_domain_review'] != 'sampled_no_fold':
+            QMessageBox.information(self, tr('Fix local field origin'), tr('The local field folds or is invalid in the source image.'))
+            return
+        self.preview_reviewed_scale(revised)
+        self.statusBar().showMessage(tr('Exploratory fixed field ready. Apply to save this Scale revision.'), 5000)
+
+    def preview_reviewed_scale(self, calibration):
+        self._scale_reviewed_calibration = (self.scale_evidence_signature(), calibration)
+        self.set_scale_field_text(calibration)
         self.update_scale_status_labels()
         self.refresh_scale_bar_overlay()
-        self.statusBar().showMessage(tr('2D fit ready. Apply Changes to save this Scale revision.'), 5000)
 
     def scale_interactive_preview_calibration(self) -> Any:
         """Cheap uniform approximation used only while a ruler point is moving."""
@@ -262,7 +285,9 @@ class OperationsScaleMixin:
         elif typ == "projective_1d":
             need = "cross-axis evidence for 2D measurement"
         elif typ == "local_field":
-            need = "legacy local field; review incompatible or missing planar constraints"
+            need = ('exploratory fixed field; independent planar evidence required'
+                    if diag.get('fit_status') == 'exploratory_fixed_field'
+                    else 'legacy local field; review incompatible or missing planar constraints')
         elif typ == "uniform" and ar < 3:
             extra = f"full affine: +{3-ar} independent constraint"
             if ar >= 1:
@@ -340,10 +365,11 @@ class OperationsScaleMixin:
             self.scale_pending_space = self.current_scale_storage_space()
         if self.scale_pending_space == "source":
             self.scale_pending_bars = self.scale_lines_at_reference(self.scale_pending_bars)
-        self._scale_reviewed_plane = ((self.scale_evidence_signature(), baseline)
-                                     if isinstance(baseline, dict) and baseline.get('geometry_engine_version') else None)
+        self._scale_reviewed_calibration = ((self.scale_evidence_signature(), baseline)
+                                           if isinstance(baseline, dict) and baseline.get('geometry_engine_version') else None)
         if hasattr(self, 'review_planar_scale_btn'):
             self.review_planar_scale_btn.setEnabled(self.scale_pending_space == 'source')
+            self.review_fixed_field_btn.setEnabled(self.scale_pending_space == 'source')
         self.scale_selected_point = None
         self.scale_selected_lines = []
         self.scale_text_user_dirty = False
@@ -367,9 +393,10 @@ class OperationsScaleMixin:
 
     def finish_scale_edit_ui(self) -> None:
         self.close_scale_segment_editor()
-        self._scale_reviewed_plane = None
+        self._scale_reviewed_calibration = None
         if hasattr(self, 'review_planar_scale_btn'):
             self.review_planar_scale_btn.setEnabled(False)
+            self.review_fixed_field_btn.setEnabled(False)
         self.scale_edit_active = False
         self.scale_edit_baseline = None
         self.scale_pending_bars = []
