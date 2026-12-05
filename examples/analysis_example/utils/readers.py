@@ -111,13 +111,15 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
     out["track_id"] = out["track_id"].map(track_key, na_action="ignore").astype("string")
     out["x_raw"] = pd.to_numeric(out["x"], errors="coerce")
     out["y_raw"] = pd.to_numeric(out["y"], errors="coerce")
-    # Explicit physical coordinates, if present, are preserved as authoritative source values.
+    video = metadata.get("info_video") or metadata.get("video_info") or {}
+    basis = metadata.get('metric_coordinate_contract') or (video.get('metric_coordinate_contract') if isinstance(video, dict) else None)
     physical = {"x_cm", "y_cm"} & set(out.columns)
     if len(physical) == 1:
         raise ValueError("Physical coordinates must provide both x_cm and y_cm.")
+    physical = bool(physical and isinstance(basis, dict) and basis.get('version') == 1 and basis.get('unit') == 'cm'
+                    and basis.get('space') in {'registered_hive', 'stable_image_origin'})
     out["x"] = pd.to_numeric(out["x_cm"], errors="coerce") if physical else out["x_raw"]
     out["y"] = pd.to_numeric(out["y_cm"], errors="coerce") if physical else out["y_raw"]
-    video = metadata.get("info_video") or metadata.get("video_info") or {}
     if fps is None:
         fps = metadata.get("fps") or (video.get("fps") if isinstance(video, dict) else None)
     if frame_origin is None:
@@ -149,7 +151,7 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
     out.attrs["metadata"] = metadata
     out.attrs["time_basis"] = time_basis
     out.attrs["calibration"] = metadata.get("scale_calibration", video.get("scale_calibration") if isinstance(video, dict) else None)
-    out.attrs["camera_motion_applied"] = metadata.get("camera_motion_applied") is True
+    out.attrs["camera_motion_applied"] = bool(metadata.get("camera_motion_applied") is True or physical)
     return out.sort_values(["track_id", "frame"], kind="stable").reset_index(drop=True)
 
 

@@ -2232,6 +2232,15 @@ class AnnotationSession:
         }}
         self.update_saved_marker_metadata(values)
         values.pop('track_labels', None)
+        if {'x_cm', 'y_cm'}.issubset(export):
+            from core.annotation_geometry import registered_export_coordinates
+            try:
+                coordinates, contract = registered_export_coordinates(export, values)
+            except (TypeError, ValueError, np.linalg.LinAlgError) as exc:
+                contract = dict(version=1, space='legacy_source_derived', reason=str(exc))
+            else:
+                export[['x_cm', 'y_cm']] = coordinates
+            values['metric_coordinate_contract'] = contract
         if self.working_track_labels and 'track_id' in export:
             export['track_label'] = export['track_id'].map(self.working_track_labels).fillna('')
         values = annotation_metadata_without_verification(values, self._annotation_verification_fields(values))
@@ -2244,6 +2253,8 @@ class AnnotationSession:
         video.update(video_path=source_video, frames=video['total_frames'],
                      size=[video['width'], video['height']],
                      duration_s=round(video['total_frames'] / video['fps'], 6) if video['fps'] else None)
+        if 'metric_coordinate_contract' in values:
+            video['metric_coordinate_contract'] = values['metric_coordinate_contract']
         values.update(info_video=video, video=source_video, origin_video_file=source_video,
                       format='annotation-reviewer-csv', frame_numbering='decoded_order_1_based',
                       confidence_scale='0..100', coordinate_format='xywh_center_pixels')
@@ -2303,6 +2314,9 @@ class AnnotationSession:
         values.update(info_points=self.annotation_markers(), info_events=list(self.working_info_events),
                       scale_calibration=calibration_to_json_value(self.scale_calibration))
         values.update(getattr(self, 'store_metadata', {}))
+        if {'x_cm', 'y_cm'} & set(self.working_df.columns):
+            # Incremental database edits can contain old and new source-derived rows.
+            values['metric_coordinate_contract'] = dict(version=1, space='legacy_source_derived')
         if self.working_track_labels:
             values['track_labels'] = self.working_track_labels
         else:
