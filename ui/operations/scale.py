@@ -27,6 +27,7 @@ from core.scale_calibration import derive_calibration
 from core.scale_calibration import fit_bar
 from core.scale_calibration import nice_tick_step_cm
 from core.scale_calibration import normalize_calibration
+from core.scale_calibration import rebase_calibration
 from typing import Any
 import copy
 import math
@@ -109,24 +110,7 @@ class OperationsScaleMixin:
         cached = getattr(self, '_scale_display_calibration_cache', None)
         if cached is not None and cached[0] == key and cached[1] is calibration:
             return cached[2]
-        common_reference = space == 'camera_canvas' or all(
-            line.get('reference_frame', reference) == reference for line in lines)
-        if not common_reference:
-            lines = self.scale_lines_at_reference(lines)
-        lines = [dict(line, points=[list(self.camera_canvas_transform_point(matrix, x, y)) for x, y in line['points']])
-                 for line in lines]
-        if 'matrix_px_to_cm' in calibration:
-            result = dict(calibration, lines=lines, space='source',
-                          matrix_px_to_cm=(np.asarray(calibration['matrix_px_to_cm']) @ np.linalg.inv(matrix)).tolist())
-        elif (common_reference
-              and np.allclose(matrix[2], [0., 0., 1.], rtol=0., atol=1e-12)
-              and np.allclose(matrix[:2, :2].T @ matrix[:2, :2], np.eye(2), rtol=0., atol=1e-10)):
-            # Rigid motion preserves ruler lengths and angles. Local evaluation
-            # uses the transformed endpoints, including the new ruler direction.
-            result = dict(calibration, lines=lines, space='source')
-        else:
-            result = derive_calibration(lines, calibration_mean_scale(calibration),
-                                        constraints=calibration_constraints(calibration))
+        result = calibration if np.array_equal(matrix, np.eye(3)) else rebase_calibration(calibration, np.linalg.inv(matrix))
         self._scale_display_calibration_cache = (key, calibration, result)
         return result
 

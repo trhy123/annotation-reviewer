@@ -35,7 +35,11 @@ FIT_LENGTH_REL_TOL = 0.01
 FIT_ANGLE_DEG_TOL = 0.5
 HOMOGRAPHY_IMPROVEMENT_RATIO = 0.80
 LM_MAX_ITER = 80
-_RUNTIME_DERIVED_KEY = "_runtime_derived"
+_INPUT_TO_SCALE = "input_to_scale_px"
+
+
+class _DerivedCalibration(dict):
+    """A normalized in-memory calibration. Serialized mappings are always validated."""
 
 
 def _finite_float(value: Any, default: float = math.nan) -> float:
@@ -487,12 +491,11 @@ def _projective_1d_explains_lengths(
     coordinate_space: str,
 ) -> bool:
     """Whether the neutral extension of existing 1-D evidence explains all lengths."""
-    candidate = {
+    candidate = _DerivedCalibration({
         "type": "projective_1d",
         "space": str(coordinate_space or DEFAULT_SPACE),
         "lines": list(lines),
-        _RUNTIME_DERIVED_KEY: True,
-    }
+    })
     if _projective_1d_basis(candidate) is None:
         return False
     for obs in lengths:
@@ -1004,12 +1007,11 @@ def derive_calibration(
     if not lengths:
         if not lines and not cons:
             return float(fallback) if math.isfinite(fallback) and fallback > 0 else None
-        out: dict[str, Any] = {
+        out: dict[str, Any] = _DerivedCalibration({
             "type": "local_field",
             "space": str(coordinate_space or DEFAULT_SPACE),
             "lines": lines,
-            _RUNTIME_DERIVED_KEY: True,
-        }
+        })
         if cons:
             out["constraints"] = cons
         if math.isfinite(fallback) and fallback > 0:
@@ -1119,12 +1121,11 @@ def derive_calibration(
             item["fit"] = _serialize_fit(full)
         lines_out.append(item)
 
-    out: dict[str, Any] = {
+    out: dict[str, Any] = _DerivedCalibration({
         "type": selected_type,
         "space": str(coordinate_space or DEFAULT_SPACE),
         "lines": lines_out,
-        _RUNTIME_DERIVED_KEY: True,
-    }
+    })
     if cons:
         out["constraints"] = cons
     if matrix is not None:
@@ -1201,6 +1202,8 @@ def calibration_diagnostics_from_parts(
 
 
 def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) -> float | dict[str, Any] | None:
+    if isinstance(value, _DerivedCalibration):
+        return value
     if isinstance(value, str):
         text = value.strip()
         if not text:
@@ -1215,8 +1218,10 @@ def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) 
     if math.isfinite(numeric) and numeric > 0:
         return float(numeric)
     if isinstance(value, dict):
-        if value.get(_RUNTIME_DERIVED_KEY) is True:
-            return value
+        if _INPUT_TO_SCALE in value:
+            source = dict(value)
+            transform = source.pop(_INPUT_TO_SCALE)
+            return rebase_calibration(normalize_calibration(source, fallback_scale_px_per_cm), transform)
         cal_type = str(value.get("type", "") or "").strip().lower()
         if cal_type == "scalar":
             cal_type = "uniform"
@@ -1239,13 +1244,12 @@ def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) 
             except Exception:
                 H = None
             if H is not None and np.isfinite(H).all() and abs(float(np.linalg.det(H))) > 1e-15:
-                out: dict[str, Any] = {
+                out: dict[str, Any] = _DerivedCalibration({
                     "type": cal_type,
                     "space": space,
                     "lines": lines,
                     "matrix_px_to_cm": H.tolist(),
-                    _RUNTIME_DERIVED_KEY: True,
-                }
+                })
                 if constraints:
                     out["constraints"] = constraints
                 mean = _finite_float(value.get("mean"), _finite_float(fallback_scale_px_per_cm))
@@ -1288,14 +1292,51 @@ def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) 
                             _cross_validate_matrix_lengths(cal_type, length_obs, constraints, lines, params)
                         )
                 return out
+            # Never reinterpret an explicitly stored, invalid matrix as another model.
+            return None
         # Re-derive non-matrix types from raw evidence.  This makes old
         # line_scale/multi_line payloads transparently migrate to the new model.
         fallback = value.get("mean", fallback_scale_px_per_cm)
         derived = derive_calibration(lines, fallback, coordinate_space=space, constraints=constraints)
         if derived is not None:
+            if isinstance(derived, dict) and cal_type in {"uniform", "projective_1d", "local_field"}:
+                derived["type"] = cal_type
+                derived.pop("matrix_px_to_cm", None)
+                mean = _finite_float(value.get("mean"))
+                if mean > 0:
+                    derived["mean"] = mean
+                if "range" in value:
+                    derived["range"] = copy.deepcopy(value["range"])
             return derived
     fallback = _finite_float(fallback_scale_px_per_cm)
     return float(fallback) if math.isfinite(fallback) and fallback > 0 else None
+
+
+def rebase_calibration(value: Any, input_to_scale_px: Any) -> dict[str, Any] | None:
+    """Express a fixed calibration in another pixel space without refitting it."""
+    cal = normalize_calibration(value)
+    if cal is None:
+        return None
+    try:
+        matrix = np.asarray(input_to_scale_px, dtype=float).reshape(3, 3)
+        if not np.isfinite(matrix).all() or np.linalg.matrix_rank(matrix) != 3:
+            return None
+    except (TypeError, ValueError, np.linalg.LinAlgError):
+        return None
+    view = (_DerivedCalibration(cal) if isinstance(cal, dict)
+            else _DerivedCalibration(type="uniform", mean=float(cal), lines=[], space=DEFAULT_SPACE))
+    if _INPUT_TO_SCALE in view:
+        matrix = np.asarray(view[_INPUT_TO_SCALE], dtype=float) @ matrix
+    view[_INPUT_TO_SCALE] = matrix.tolist()
+    return view
+
+
+def _calibration_view_parts(cal):
+    native = _DerivedCalibration(cal)
+    matrix = np.asarray(native.pop(_INPUT_TO_SCALE), dtype=float)
+    if native["type"] == "uniform" and not native.get("lines"):
+        native = native["mean"]
+    return native, matrix
 
 
 def calibration_lines(value: Any) -> list[dict[str, Any]]:
@@ -1407,6 +1448,13 @@ def calibration_diagnostics(value: Any) -> dict[str, Any]:
     return calibration_diagnostics_from_parts(lines, cons, lengths, selected_type=calibration_type(cal))
 
 
+def _same_projection_branch(matrix, points, origin):
+    row = matrix[2]
+    reference = np.asarray(origin, dtype=float) @ row[:2] + row[2]
+    denominator = points @ row[:2] + row[2]
+    return denominator * np.sign(reference) > 1e-9 * max(1., abs(reference))
+
+
 def calibration_to_json_value(value: Any, fallback_scale_px_per_cm: Any = math.nan) -> float | dict[str, Any] | None:
     cal = normalize_calibration(value, fallback_scale_px_per_cm)
     if isinstance(cal, (int, float)):
@@ -1462,6 +1510,8 @@ def calibration_to_json_value(value: Any, fallback_scale_px_per_cm: Any = math.n
     if matrix is not None and calibration_type(cal) in {"affine", "homography"}:
         H = np.asarray(matrix, dtype=float).reshape(3, 3)
         out["matrix_px_to_cm"] = [[round(float(v), 15) for v in row] for row in H]
+    if _INPUT_TO_SCALE in cal:
+        out[_INPUT_TO_SCALE] = copy.deepcopy(cal[_INPUT_TO_SCALE])
     return out
 
 
@@ -1505,6 +1555,17 @@ def calibration_local_scale_array(value: Any, x: Any, y: Any, fallback: Any = ma
         return np.full(xx.shape, float(cal), dtype=float)
     if not isinstance(cal, dict):
         return np.full(xx.shape, np.nan, dtype=float)
+    if _INPUT_TO_SCALE in cal:
+        native, matrix = _calibration_view_parts(cal)
+        p = np.column_stack((xx.ravel(), yy.ravel()))
+        native_px = _apply_matrix(matrix, p)
+        scales = calibration_local_scale_array(native, native_px[:, 0], native_px[:, 1], fallback)
+        # Convert native px/cm to input px/cm using the Jacobian area ratio.
+        den = p @ matrix[2, :2] + matrix[2, 2]
+        with np.errstate(invalid='ignore', divide='ignore'):
+            input_scale = scales * np.sqrt(np.abs(den ** 3 / np.linalg.det(matrix)))
+        input_scale[~np.isfinite(native_px).all(axis=1)] = np.nan
+        return input_scale.reshape(xx.shape)
     typ = calibration_type(cal)
     if typ == "projective_1d":
         frame = _projective_1d_basis(cal)
@@ -1587,6 +1648,9 @@ def pixel_to_metric(value: Any, x: Any, y: Any, *, origin_px: tuple[float, float
     if cal is None:
         return None
     ox, oy = float(origin_px[0]), float(origin_px[1])
+    if isinstance(cal, dict) and _INPUT_TO_SCALE in cal:
+        point = pixels_to_metric(cal, np.array([[xf, yf]]), origin_px=(ox, oy), samples=samples)[0]
+        return tuple(point) if np.isfinite(point).all() else None
     if isinstance(cal, (int, float)):
         return (float((xf - ox) / cal), float((yf - oy) / cal))
     typ = calibration_type(cal)
@@ -1617,6 +1681,13 @@ def pixels_to_metric(value: Any, xy: np.ndarray, *, origin_px: tuple[float, floa
         return (pts - np.asarray(origin_px, dtype=float)) / float(cal)
     if not isinstance(cal, dict):
         return np.full(pts.shape, np.nan)
+    if _INPUT_TO_SCALE in cal:
+        native, matrix = _calibration_view_parts(cal)
+        origin = _apply_matrix(matrix, np.asarray([origin_px]))[0]
+        mapped = pixels_to_metric(native, _apply_matrix(matrix, pts), origin_px=tuple(origin), samples=samples,
+                                  chunk_size=chunk_size)
+        mapped[~_same_projection_branch(matrix, pts, origin_px)] = np.nan
+        return mapped
     typ = calibration_type(cal)
     if typ == "projective_1d":
         mapped = _projective_1d_pixel_to_metric(cal, pts[:, 0], pts[:, 1], origin_px=origin_px)
@@ -1627,7 +1698,9 @@ def pixels_to_metric(value: Any, xy: np.ndarray, *, origin_px: tuple[float, floa
         H = np.asarray(cal["matrix_px_to_cm"], dtype=float)
         mapped = _apply_matrix(H, pts)
         origin = _apply_matrix(H, np.asarray([origin_px], dtype=float))[0]
-        return mapped - origin
+        mapped = mapped - origin
+        mapped[~_same_projection_branch(H, pts, origin_px)] = np.nan
+        return mapped
     result = np.full(pts.shape, np.nan, dtype=float)
     ox, oy = float(origin_px[0]), float(origin_px[1])
     n = max(8, int(samples)); t = np.linspace(0.0, 1.0, n + 1)[None, :]
@@ -1662,6 +1735,13 @@ def metrics_to_pixel(
     origin = np.asarray(origin_px, dtype=float)
     if isinstance(cal, (int, float)):
         return origin + target * float(cal)
+    if _INPUT_TO_SCALE in cal:
+        native, matrix = _calibration_view_parts(cal)
+        origin_native = _apply_matrix(matrix, origin.reshape(1, 2))[0]
+        points = metrics_to_pixel(native, target, origin_px=tuple(origin_native), iterations=iterations)
+        mapped = _apply_matrix(np.linalg.inv(matrix), points)
+        mapped[~_same_projection_branch(matrix, mapped, origin)] = np.nan
+        return mapped
     typ = calibration_type(cal)
     if typ == "projective_1d":
         mapped = _projective_1d_metric_to_pixel(
@@ -1676,7 +1756,9 @@ def metrics_to_pixel(
         except np.linalg.LinAlgError:
             return np.full(target.shape, np.nan, dtype=float)
         metric_origin = _apply_matrix(H, origin.reshape(1, 2))[0]
-        return _apply_matrix(inverse, target + metric_origin)
+        points = _apply_matrix(inverse, target + metric_origin)
+        points[~_same_projection_branch(H, points, origin)] = np.nan
+        return points
 
     mean = calibration_mean_scale(cal, 1.0)
     points = origin + target * mean
@@ -1883,6 +1965,13 @@ def grid_polylines(
 
     if pixel_corners is None:
         pixel_corners = np.array([[0., 0.], [w, 0.], [w, h], [0., h]])
+    pixel_corners = np.asarray(pixel_corners, dtype=float)
+    if isinstance(cal, dict):
+        view_matrix = np.asarray(cal.get(_INPUT_TO_SCALE, np.eye(3)), dtype=float)
+        metric_matrix = np.asarray(cal.get("matrix_px_to_cm", np.eye(3)), dtype=float)
+        if not all(_same_projection_branch(matrix, pixel_corners, (ox, oy)).all()
+                   for matrix in (view_matrix, metric_matrix @ view_matrix)):
+            return []
     # A non-uniform calibration can reach its extrema between two corners.
     t = np.linspace(0., 1., max(2, int(samples)))[:, None, None]
     boundary = pixel_corners + t * (np.roll(pixel_corners, -1, axis=0) - pixel_corners)

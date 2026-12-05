@@ -8,18 +8,20 @@ import numpy as np
 
 
 CAMERA_MODE_MIN_POINTS = {"translation": 1, "similarity": 2, "affine": 3, "perspective": 4}
+CAMERA_ENGINE_V1 = 'reviewer-integer-v1'
+CAMERA_ENGINE_V2 = 'reviewer-float-v2'
 
 
-def interpolate_available_camera_points(frames, keys, points):
+def interpolate_available_camera_points(frames, keys, points, *, floating=False):
     """Interpolate only within this anchor's observed range."""
     frames = np.asarray(frames, dtype=np.int64)
-    positions = interpolate_camera_points(frames, keys, points)
+    positions = interpolate_camera_points(frames, keys, points, floating=floating)
     positions[(frames < keys[0]) | (frames > keys[-1])] = np.nan
     return positions
 
 
-def interpolate_camera_points(frames, sample_frames, sample_points):
-    """Interpolate one anchor in integer pixels, holding its end positions outside its range."""
+def interpolate_camera_points(frames, sample_frames, sample_points, *, floating=False):
+    """Interpolate image positions and hold each endpoint outside the sampled range."""
     frames = np.asarray(frames, dtype=np.int64)
     keys = np.asarray(sample_frames, dtype=np.int64)
     points = np.asarray(sample_points, dtype=float)
@@ -27,7 +29,8 @@ def interpolate_camera_points(frames, sample_frames, sample_points):
     left = np.maximum(right - 1, 0)
     right = np.minimum(right, len(keys) - 1)
     ratio = (np.clip(frames, keys[0], keys[-1]) - keys[left]) / np.maximum(keys[right] - keys[left], 1)
-    return np.rint(points[left] + (points[right] - points[left]) * ratio[:, None])
+    positions = points[left] + (points[right] - points[left]) * ratio[:, None]
+    return positions if floating else np.rint(positions)
 
 
 def translation_matrices(offsets):
@@ -36,8 +39,8 @@ def translation_matrices(offsets):
     return matrices
 
 
-def inverse_camera_matrices(matrices):
-    """Invert a stack of camera transforms, with identity for singular frames."""
+def inverse_camera_matrices(matrices, *, strict=False):
+    """Invert camera transforms. Strict consumers get NaNs for singular frames."""
     matrices = np.asarray(matrices, dtype=float).reshape(-1, 3, 3)
     if np.all(matrices[:, :, :2] == np.eye(3)[:, :2]) and np.all(matrices[:, 2, 2] == 1):
         return translation_matrices(-matrices[:, :2, 2])
@@ -49,7 +52,7 @@ def inverse_camera_matrices(matrices):
             try:
                 inverses[index] = np.linalg.inv(matrix)
             except np.linalg.LinAlgError:
-                inverses[index] = np.eye(3, dtype=float)
+                inverses[index] = np.nan if strict else np.eye(3, dtype=float)
         return inverses
 
 
@@ -78,7 +81,7 @@ def transform_trail_polylines(trails, matrix):
             for trail, start, end in zip(trails, [0, *ends[:-1]], ends)]
 
 
-def fit_camera_motion(ref, cur, mode, threshold):
+def fit_camera_motion(ref, cur, mode, threshold, *, floating=False):
     """Fit the requested model or the next supported, non-degenerate one."""
     modes = list(CAMERA_MODE_MIN_POINTS)
     maximum = modes.index(mode) if mode in modes else len(modes) - 1
@@ -88,6 +91,11 @@ def fit_camera_motion(ref, cur, mode, threshold):
     for model in reversed(modes[:maximum + 1]):
         if count < CAMERA_MODE_MIN_POINTS[model]:
             continue
+        if floating and model in {'perspective', 'affine'}:
+            # Relative spread prevents a nearly collinear layout from supporting a plane fit.
+            spreads = [np.linalg.svd(points - points.mean(axis=0), compute_uv=False) for points in (ref, cur)]
+            if any(s[1] <= 1e-4 * s[0] for s in spreads):
+                continue
         matrix = np.eye(3, dtype=float)
         inliers = count
         if model == "perspective":
@@ -115,7 +123,8 @@ def fit_camera_motion(ref, cur, mode, threshold):
             matrix[:2, :2] = [[a, -b], [b, a]]
             matrix[:2, 2] = cur_center - matrix[:2, :2] @ ref_center
         else:
-            matrix[:2, 2] = np.rint((cur - ref).mean(axis=0))
+            delta = (cur - ref).mean(axis=0)
+            matrix[:2, 2] = delta if floating else np.rint(delta)
             return matrix, model, inliers
         if np.isfinite(matrix).all() and abs(np.linalg.det(matrix)) > 1e-9:
             return matrix, model, inliers
@@ -125,7 +134,7 @@ def camera_motion_from_anchors(
     current_points: list[tuple[int, int]],
     reference_points: list[tuple[int, int]],
     activity_points: list[tuple[int, int]] | None = None,
-    *, threshold: float = 1.0, mode: str = "auto",
+    *, threshold: float = 1.0, mode: str = "auto", floating=False,
 ) -> dict[str, Any]:
     if not current_points or not reference_points:
         return {"active": False, "dx": 0, "dy": 0, "model": "none", "homography": np.eye(3, dtype=float).tolist()}
@@ -150,7 +159,7 @@ def camera_motion_from_anchors(
     centroid_delta = np.mean(movement_deltas, axis=0) if len(movement_deltas) else np.array([0.0, 0.0])
     dx = int(round(float(centroid_delta[0]))) if active else 0
     dy = int(round(float(centroid_delta[1]))) if active else 0
-    matrix, model, inliers = fit_camera_motion(ref, cur, mode, threshold)
+    matrix, model, inliers = fit_camera_motion(ref, cur, mode, threshold, floating=floating)
     if absolute_movement == 0.0:
         model = "none"
     return {
@@ -164,25 +173,41 @@ def camera_motion_from_anchors(
         "homography": matrix.tolist(),
     }
 
-def camera_anchor_references(samples, mode="auto", threshold=1.0):
+def camera_anchor_references(samples, mode="auto", threshold=1.0, *, floating=False, connected_only=False):
     """Bring late-starting anchors into the established reference space when they overlap."""
     references = [None] * len(samples)
-    for start in sorted({keys[0] for keys, _ in samples if keys}):
+    for epoch, start in enumerate(sorted({keys[0] for keys, _ in samples if keys})):
         known, observed = [], []
         for ref, (keys, points) in zip(references, samples):
             if ref is not None and keys[0] <= start <= keys[-1]:
                 known.append(ref)
-                observed.append(interpolate_camera_points([start], keys, points)[0])
+                observed.append(interpolate_camera_points([start], keys, points, floating=floating)[0])
         entering = [slot for slot, (keys, _) in enumerate(samples) if keys and keys[0] == start]
         positions = [samples[slot][1][0] for slot in entering]
         if known:
-            transform = camera_motion_from_anchors(observed, known, threshold=threshold, mode=mode)["homography"]
+            transform = camera_motion_from_anchors(observed, known, threshold=threshold, mode=mode,
+                                                   floating=floating)["homography"]
             projected = transform_points_homography(positions, np.linalg.inv(transform))
-            positions = [tuple(value) if np.isfinite(value).all() else point
+            positions = [tuple(value) if np.isfinite(value).all() else None if connected_only else point
                          for value, point in zip(projected, positions)]
+        elif epoch and connected_only:
+            continue
         for slot, point in zip(entering, positions):
             references[slot] = point
     return references
+
+
+def projection_domain_mask(matrices, polygon):
+    """Check the denominator on a convex region, including its interior."""
+    matrices = np.asarray(matrices, dtype=float).reshape(-1, 3, 3)
+    points = np.asarray(polygon, dtype=float).reshape(-1, 2)
+    with np.errstate(invalid='ignore', over='ignore'):
+        projected = matrices @ np.column_stack((points, np.ones(len(points)))).T
+        denominator = projected[:, 2]
+        sign = np.sign(denominator[:, :1])
+        scale = np.max(np.abs(denominator), axis=1, keepdims=True)
+        return (np.isfinite(projected).all(axis=(1, 2)) & (scale[:, 0] > 0)
+                & (denominator * sign > 1e-6 * scale).all(axis=1))
 
 
 def expanded_motion_bounds(inverses, width, height, *, include_reference=True, whole_polygons=False, pad=4):
@@ -204,13 +229,15 @@ def expanded_motion_bounds(inverses, width, height, *, include_reference=True, w
 class TrailCameraMotion:
     """Camera transforms shared by trail compilation, picking and rendering."""
 
-    def __init__(self, key, samples, legacy_motion, threshold, mode="auto", bounds=None):
+    def __init__(self, key, samples, legacy_motion, threshold, mode="auto", bounds=None, *, floating=False):
         self.key = key
         self.samples = tuple((tuple(frames), tuple(points)) for frames, points in samples if frames)
         self.legacy_motion = legacy_motion
         self.threshold = threshold
         self.mode = mode
-        self.reference = np.asarray(camera_anchor_references(self.samples, mode, threshold))
+        self.floating = floating
+        references = camera_anchor_references(self.samples, mode, threshold, floating=floating, connected_only=floating)
+        self.reference = np.asarray([point if point is not None else (np.nan, np.nan) for point in references])
         self.bounds = bounds or ((
             min(keys[0] for keys, _ in self.samples), max(keys[-1] for keys, _ in self.samples)
         ) if self.samples else None)
@@ -219,16 +246,20 @@ class TrailCameraMotion:
         if self.samples:
             if self.bounds is not None:
                 frames = np.clip(frames, *self.bounds)
-            points = np.stack([interpolate_available_camera_points(frames, keys, values)
+            points = np.stack([interpolate_available_camera_points(frames, keys, values, floating=self.floating)
                                for keys, values in self.samples], axis=1)
             reference = self.reference
-            valid = np.isfinite(points).all(axis=2)
+            valid = np.isfinite(points).all(axis=2) & np.isfinite(reference).all(axis=1)
             if len(self.samples) == 1 or self.mode == "translation":
                 offsets = np.nansum(points - reference, axis=1) / np.maximum(valid.sum(axis=1)[:, None], 1)
-                return translation_matrices(np.rint(offsets))
-            return np.asarray([camera_motion_from_anchors(list(current[mask]), list(reference[mask]),
-                                                            threshold=self.threshold, mode=self.mode)['homography']
-                               for current, mask in zip(points, valid)], dtype=float)
+                matrices = translation_matrices(offsets if self.floating else np.rint(offsets))
+            else:
+                matrices = np.asarray([camera_motion_from_anchors(list(current[mask]), list(reference[mask]),
+                                       threshold=self.threshold, mode=self.mode, floating=self.floating)['homography']
+                                       for current, mask in zip(points, valid)], dtype=float).reshape(-1, 3, 3)
+            if self.floating:
+                matrices[~valid.any(axis=1)] = np.nan
+            return matrices
         result = []
         for frame in frames:
             motion = self.legacy_motion.get(int(frame), {})
@@ -243,7 +274,7 @@ class TrailCameraMotion:
             if motion.get('active') and math.hypot(dx, dy) >= self.threshold:
                 matrix[:2, 2] = (round(dx), round(dy))
             result.append(matrix)
-        return np.asarray(result, dtype=float)
+        return np.asarray(result, dtype=float).reshape(-1, 3, 3)
 
     def matrix(self, frame):
         return self.matrices([int(frame)])[0]
@@ -269,7 +300,7 @@ class TrailCameraMotion:
         unique, indexes = np.unique(np.asarray(frames, dtype=np.int64), return_inverse=True)
         matrices = self.matrices(unique)
         if inverse:
-            matrices = inverse_camera_matrices(matrices)
+            matrices = inverse_camera_matrices(matrices, strict=self.floating)
         if np.all(matrices[:, :, :2] == np.eye(3)[:, :2]) and np.all(matrices[:, 2, 2] == 1):
             return points + matrices[indexes, :2, 2]
         result = np.empty((len(points), 2), dtype=float)
@@ -280,3 +311,42 @@ class TrailCameraMotion:
             scale = projected[:, 2]
             result[start:end] = projected[:, :2] / np.where(abs(scale) > 1e-9, scale, np.nan)[:, None]
         return result
+
+
+def saved_camera_motion(payload, *, engine_version=None):
+    """Decode compact Reviewer anchor slots into the shared Camera interpolator.
+
+    Inputs are source pixels and one-based decoded frame numbers. Matrices map
+    the established reference pixels to source pixels at the requested frames.
+    """
+    if engine_version not in (None, CAMERA_ENGINE_V1, CAMERA_ENGINE_V2):
+        raise ValueError(f'Unsupported Camera engine {engine_version!r}')
+    stored = payload.get('geometry_engine_version', CAMERA_ENGINE_V1)
+    if stored not in (CAMERA_ENGINE_V1, CAMERA_ENGINE_V2):
+        raise ValueError(f'Unsupported saved Camera engine {stored!r}')
+    version = engine_version or stored
+    wrapped = 'keyframes' in payload or 'enabled' in payload
+    if wrapped and not payload.get('enabled', True):
+        return TrailCameraMotion(version, [], {}, 1., floating=version == CAMERA_ENGINE_V2)
+    keyframes = payload.get('keyframes', {}) if wrapped else payload
+    mode = payload.get('model', 'auto') if wrapped else 'auto'
+    threshold = float(payload.get('threshold', 1.)) if wrapped else 1.
+    if mode not in (*CAMERA_MODE_MIN_POINTS, 'auto') or not math.isfinite(threshold) or threshold < 0:
+        raise ValueError('Invalid saved Camera model or threshold')
+    observations = sorted((int(frame), slots) for frame, slots in keyframes.items())
+    count = int(payload.get('anchor_count', max((len(slots) for _, slots in observations), default=1)))
+    if not 1 <= count <= 8 or any(frame < 1 for frame, _ in observations):
+        raise ValueError('Invalid saved Camera frame or anchor count')
+    samples = [([], []) for _ in range(count)]
+    for frame, slots in observations:
+        for (frames, points), point in zip(samples, slots):
+            if point is None:
+                continue
+            xy = np.asarray(point, dtype=float).reshape(2)
+            if not np.isfinite(xy).all():
+                raise ValueError(f'Invalid Camera anchor at frame {frame}')
+            frames.append(frame)
+            points.append(tuple(xy if version == CAMERA_ENGINE_V2 else np.rint(xy)))
+    if not any(frames for frames, _ in samples) and payload:
+        raise ValueError('Camera compensation is enabled without anchor evidence')
+    return TrailCameraMotion(version, samples, {}, threshold, mode, floating=version == CAMERA_ENGINE_V2)
