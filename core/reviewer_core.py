@@ -2203,6 +2203,7 @@ class AnnotationSession:
     def export_legacy_csv(self, csv_out: str | Path, *, progress=None) -> tuple[Path, None, Path]:
         """Export rows and metadata without history or a change of working store."""
         import os
+        from tempfile import NamedTemporaryFile
         from core.annotation_store import COMPACT_COLUMNS, STORAGE_METADATA, packed, row_video_columns
         from core.boutlist_fields import ANNOTATION_FILE_COLUMNS, annotation_metadata_without_verification
         from media.video_timeline import has_picture_refs
@@ -2265,14 +2266,25 @@ class AnnotationSession:
         if progress is not None:
             progress('write')
         csv_out.parent.mkdir(parents=True, exist_ok=True)
-        with csv_out.open('w', encoding='utf-8-sig', newline='') as stream:
-            export.to_csv(stream, index=False, columns=columns, chunksize=5000)
-            stream.flush()
-            os.fsync(stream.fileno())
-        with metadata_out.open('w', encoding='utf-8') as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
+        temporary = []
+        try:
+            with NamedTemporaryFile(mode='w', encoding='utf-8-sig', newline='', delete=False,
+                                    prefix=f'.{csv_out.name}.', suffix='.tmp', dir=csv_out.parent) as stream:
+                temporary.append(Path(stream.name))
+                export.to_csv(stream, index=False, columns=columns, chunksize=5000)
+                stream.flush()
+                os.fsync(stream.fileno())
+            with NamedTemporaryFile(mode='w', encoding='utf-8', delete=False, prefix=f'.{metadata_out.name}.',
+                                    suffix='.tmp', dir=csv_out.parent) as stream:
+                temporary.append(Path(stream.name))
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary[0], csv_out)
+            os.replace(temporary[1], metadata_out)
+        finally:
+            for path in temporary:
+                path.unlink(missing_ok=True)
         if progress is not None:
             progress('finish')
         try:
