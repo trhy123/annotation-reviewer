@@ -13,6 +13,7 @@ from PySide6.QtOpenGL import (
     QOpenGLShader,
     QOpenGLShaderProgram,
     QOpenGLTexture,
+    QOpenGLVertexArrayObject,
 )
 
 from rendering.gl_overlay_renderer import GlStateGuard
@@ -90,6 +91,7 @@ class GlVideoFrameRenderer:
     def __init__(self, *, use_pbo_upload: bool = True) -> None:
         self.program: QOpenGLShaderProgram | None = None
         self.quad_vbo: QOpenGLBuffer | None = None
+        self.vao: QOpenGLVertexArrayObject | None = None
         self.texture: QOpenGLTexture | None = None
         self.pbos: list[QOpenGLBuffer] = []
         self._pbo_index = 0
@@ -148,6 +150,9 @@ class GlVideoFrameRenderer:
             raise RuntimeError(f"Video fragment shader failed: {self.program.log()}")
         if not self.program.link():
             raise RuntimeError(f"Video shader link failed: {self.program.log()}")
+        self.vao = QOpenGLVertexArrayObject()
+        if not self.vao.create():
+            raise RuntimeError("Could not create the video vertex array.")
         self.quad_vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
         if not self.quad_vbo.create():
             raise RuntimeError("Could not create the video quad buffer.")
@@ -192,6 +197,9 @@ class GlVideoFrameRenderer:
         if self.quad_vbo is not None:
             self.quad_vbo.destroy()
             self.quad_vbo = None
+        if self.vao is not None:
+            self.vao.destroy()
+            self.vao = None
         self.program = None
         self._gl_tex_sub_image_2d = None
         self._texture_size = (0, 0)
@@ -333,12 +341,15 @@ class GlVideoFrameRenderer:
             gl.glActiveTexture(GL_TEXTURE0)
             self.texture.bind(0)
             location = self.program.attributeLocation("a_unit")
+            self.vao.bind()
             self.quad_vbo.bind()
             self.program.enableAttributeArray(location)
             self.program.setAttributeBuffer(location, GL_FLOAT, 0, 2, 2 * 4)
+            gl.glVertexAttribDivisor(location, 0)
             gl.glDrawArrays(GL_TRIANGLES, 0, 6)
             self.program.disableAttributeArray(location)
             self.quad_vbo.release()
+            self.vao.release()
             self.texture.release()
             self.program.release()
             if collect_metrics:
