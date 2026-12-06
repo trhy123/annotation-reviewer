@@ -2282,6 +2282,41 @@ def nice_tick_step_cm(px_per_cm: float, screen_scale: float = 1.0, target_px: fl
     return float(nice*base)
 
 
+def _clip_grid_to_field(polygon, domain):
+    """Intersect the visible polygon with the fixed field's native rectangle."""
+    for axis, edge, side in ((0, domain[0], 1), (1, domain[1], 1),
+                             (0, domain[2], -1), (1, domain[3], -1)):
+        if len(polygon) < 3:
+            break
+        clipped = []
+        for a, b in zip(polygon, np.roll(polygon, -1, axis=0)):
+            da, db = side * (a[axis] - edge), side * (b[axis] - edge)
+            if da >= 0:
+                clipped.append(a)
+            if (da >= 0) != (db >= 0):
+                point = a + (b - a) * (da / (da - db))
+                point[axis] = edge
+                clipped.append(point)
+        polygon = np.asarray(clipped)
+    return polygon
+
+
+def _planar_grid_segments(polygon, xs, ys):
+    """Clip metric grid lines to the projected viewport before inverse mapping."""
+    next_points = np.roll(polygon, -1, axis=0)
+    for axis, ticks in enumerate((xs, ys)):
+        for tick in ticks:
+            a, b = polygon[:, axis] - tick, next_points[:, axis] - tick
+            crossing = ((a < 0) & (b > 0)) | ((a > 0) & (b < 0))
+            fraction = a[crossing] / (a[crossing] - b[crossing])
+            points = np.vstack((polygon[a == 0], polygon[crossing]
+                                + fraction[:, None] * (next_points - polygon)[crossing]))
+            if len(points) >= 2:
+                along = points[:, 1 - axis]
+                if along.min() < along.max():
+                    yield points[[along.argmin(), along.argmax()]]
+
+
 def grid_polylines(
     value: Any,
     width_px: float,
@@ -2314,20 +2349,32 @@ def grid_polylines(
     if pixel_corners is None:
         pixel_corners = np.array([[0., 0.], [w, 0.], [w, h], [0., h]])
     pixel_corners = np.asarray(pixel_corners, dtype=float)
+    plane = planar_calibration_matrix(cal)
+    boundary_cal, boundary_origin = cal, (ox, oy)
     if isinstance(cal, dict):
         view_matrix = np.asarray(cal.get(_INPUT_TO_SCALE, np.eye(3)), dtype=float)
         metric_matrix = np.asarray(cal.get("matrix_px_to_cm", np.eye(3)), dtype=float)
         if not all(_same_projection_branch(matrix, pixel_corners, (ox, oy)).all()
                    for matrix in (view_matrix, metric_matrix @ view_matrix)):
             return []
-    # A non-uniform calibration can reach its extrema between two corners.
-    t = np.linspace(0., 1., max(2, int(samples)))[:, None, None]
-    boundary = pixel_corners + t * (np.roll(pixel_corners, -1, axis=0) - pixel_corners)
-    corners = pixels_to_metric(cal, boundary.reshape(-1, 2), origin_px=(ox, oy))
-    finite_rows = np.isfinite(corners).all(axis=1)
-    if not finite_rows.any():
+        if cal.get('geometry_engine_version') == FIXED_LOCAL_FIELD:
+            if _INPUT_TO_SCALE in cal:
+                boundary_cal, _ = _calibration_view_parts(cal)
+                boundary_origin = _apply_matrix(view_matrix, np.array([[ox, oy]]))[0]
+            domain = cal['field_domain_px']
+            pixel_corners = _clip_grid_to_field(_apply_matrix(view_matrix, pixel_corners), domain)
+            if len(pixel_corners) < 3:
+                return []
+            pixel_corners = np.clip(pixel_corners, domain[:2], domain[2:])
+    boundary = pixel_corners
+    if plane is None:
+        # A non-uniform calibration can reach its extrema between two corners.
+        t = np.linspace(0., 1., max(2, int(samples)))[:, None, None]
+        boundary = pixel_corners + t * (np.roll(pixel_corners, -1, axis=0) - pixel_corners)
+    metric_boundary = pixels_to_metric(boundary_cal, boundary.reshape(-1, 2), origin_px=boundary_origin)
+    valid = metric_boundary[np.isfinite(metric_boundary).all(axis=1)]
+    if len(valid) == 0 or (plane is not None and len(valid) != len(pixel_corners)):
         return []
-    valid = corners[finite_rows]
     xmin, ymin = np.min(valid, axis=0)
     xmax, ymax = np.max(valid, axis=0)
     # Bound the number of lines before allocating, including near a perspective vanishing line.
@@ -2341,12 +2388,14 @@ def grid_polylines(
     xs = np.arange(math.ceil(xmin / step), math.floor(xmax / step) + 1, dtype=float) * step
     ys = np.arange(math.ceil(ymin / step), math.floor(ymax / step) + 1, dtype=float) * step
 
-    n = 2 if isinstance(cal, (int, float)) else max(2, int(samples))
-    metric_lines: list[np.ndarray] = []
-    y_samples = np.linspace(ymin, ymax, n)
-    x_samples = np.linspace(xmin, xmax, n)
-    metric_lines.extend(np.column_stack([np.full(n, xv), y_samples]) for xv in xs)
-    metric_lines.extend(np.column_stack([x_samples, np.full(n, yv)]) for yv in ys)
+    if plane is not None:
+        metric_lines = list(_planar_grid_segments(valid, xs, ys))
+    else:
+        n = max(2, int(samples))
+        y_samples = np.linspace(ymin, ymax, n)
+        x_samples = np.linspace(xmin, xmax, n)
+        metric_lines = [np.column_stack([np.full(n, xv), y_samples]) for xv in xs]
+        metric_lines.extend(np.column_stack([x_samples, np.full(n, yv)]) for yv in ys)
     if not metric_lines:
         return []
     mapped = metrics_to_pixel(cal, np.vstack(metric_lines), origin_px=(ox, oy))
@@ -2354,9 +2403,10 @@ def grid_polylines(
     for metric_line in metric_lines:
         block = mapped[offset:offset + len(metric_line)]
         offset += len(metric_line)
-        valid = block[np.isfinite(block).all(axis=1)]
-        if len(valid) >= 2:
-            lines_out.append([[float(x), float(y)] for x, y in valid])
+        finite = np.isfinite(block).all(axis=1)
+        for run in np.split(block, np.flatnonzero(finite[1:] != finite[:-1]) + 1):
+            if len(run) >= 2 and np.isfinite(run[0]).all():
+                lines_out.append(run.tolist())
     return lines_out
 
 # Backward compatibility for old caller constant; new lines intentionally have

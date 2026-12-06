@@ -208,6 +208,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
 
     def test_hive_and_scale_stay_with_background_across_canvas_toggle(self):
         from core.reviewer_core import EditCommand
+        from core.scale_calibration import planar_calibration_matrix
         image = np.zeros((100, 200, 3), np.uint8)
         with tempfile.TemporaryDirectory() as folder, self.window(Path(folder) / 'settings.ini') as w:
             w.session.set_video_info('sample.mp4', fps=25, total_frames=9, width=200, height=100)
@@ -233,7 +234,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             w.show_frame(9, update_panels=False, frame_override=image)
             np.testing.assert_allclose(w.canvas.axis_origin_point, pinned)
             np.testing.assert_allclose(w.canvas.scale_bar_overlay[0]['points'], bar)
-            effective = np.asarray(w.canvas.overlay_video_info['scale_calibration']['matrix_px_to_cm'])
+            effective = planar_calibration_matrix(w.canvas.overlay_video_info['scale_calibration'])
             measured = effective @ [*pinned, 1.]
             expected_metric = metric @ [50., 30., 1.]
             np.testing.assert_allclose(measured / measured[2], expected_metric / expected_metric[2])
@@ -246,7 +247,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             w.show_frame(9, update_panels=False, frame_override=image)
             np.testing.assert_allclose(w.source_point_to_camera_canvas(*w.canvas.axis_origin_point, 9), pinned)
 
-    def test_rigid_camera_motion_reuses_ruler_fits(self):
+    def test_camera_motion_reuses_calibration_in_its_saved_reference_frame(self):
         from core.scale_calibration import derive_calibration, pixels_to_metric
         calibration = derive_calibration([
             {'id': 'L1', 'points': [[0, 0], [200, 0]], 'length_cm': 10, 'reference_frame': 1},
@@ -254,8 +255,12 @@ class RuntimeSettingsHudTests(unittest.TestCase):
         ])
         self.assertEqual(calibration['type'], 'local_field')
         poses = (np.array([[1., 0., 14.], [0., 1., -6.], [0., 0., 1.]]),
-                 np.array([[0., -1., 50.], [1., 0., 20.], [0., 0., 1.]]))
+                 np.array([[0., -1., 50.], [1., 0., 20.], [0., 0., 1.]]),
+                 np.array([[1.2, .1, 5.], [.04, .9, 4.], [.0007, -.0006, 1.]]))
         points = np.array([[15., 55.], [37., 90.]])
+        origin = (25., 35.)
+        reference = np.column_stack((np.vstack((origin, points)), np.ones(len(points) + 1)))
+        expected = pixels_to_metric(calibration, points, origin_px=origin)
         with tempfile.TemporaryDirectory() as folder, self.window(Path(folder) / 'settings.ini') as w, \
                 patch.object(w, 'camera_reference_matrix') as matrix, \
                 patch('ui.operations.scale.derive_calibration', wraps=derive_calibration) as fit:
@@ -263,12 +268,10 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 matrix.return_value = pose
                 displayed = w.scale_calibration_for_display(calibration, 5)
                 self.assertIs(displayed, w.scale_calibration_for_display(calibration, 6))
-                refitted = derive_calibration(displayed['lines'])
-                np.testing.assert_allclose(pixels_to_metric(displayed, points), pixels_to_metric(refitted, points))
+                projected = reference @ pose.T
+                position = projected[:, :2] / projected[:, 2:]
+                np.testing.assert_allclose(pixels_to_metric(displayed, position[1:], origin_px=position[0]), expected)
             fit.assert_not_called()
-            matrix.return_value = np.diag([2., 1., 1.])
-            w.scale_calibration_for_display(calibration, 7)
-            fit.assert_called_once()
 
     def test_scale_and_axis_placements_work_before_or_after_camera_anchors(self):
         image = np.zeros((100, 200, 3), np.uint8)

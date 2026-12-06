@@ -66,11 +66,12 @@ def draw_export_axes(painter, rect, scene, transform, options):
 
 
 def finish_export_frame(frame, frame_id, video_info, details, options, bounds, source_to_output):
+    x, y, width, height = bounds
     grid = options.get('metric_grid') or {}
     axes = options.get('metric_axes')
     if grid or axes:
         image = image_for_frame(frame)
-        rect = QRectF(0, 0, frame.shape[1], frame.shape[0])
+        rect = QRectF(x, y, width, height)
         painter = QPainter(image)
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -88,7 +89,6 @@ def finish_export_frame(frame, frame_id, video_info, details, options, bounds, s
                 draw_export_axes(painter, rect, axes, metric_export_transform(axes, details), options)
         finally:
             painter.end()
-    x, y, width, height = bounds
     frame = np.ascontiguousarray(frame[y:y+height, x:x+width])
     if options.get('show_hud', True):
         image = image_for_frame(frame)

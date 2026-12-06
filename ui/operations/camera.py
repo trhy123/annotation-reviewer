@@ -1753,7 +1753,7 @@ class OperationsCameraMixin:
         if not math.isfinite(xf) or not math.isfinite(yf):
             return None
         vec = matrix @ np.array([xf, yf, 1.0], dtype=float)
-        if abs(float(vec[2])) <= 1.0e-9:
+        if not np.isfinite(vec).all() or abs(float(vec[2])) <= 1.0e-9:
             return None
         return float(vec[0] / vec[2]), float(vec[1] / vec[2])
 
@@ -1806,18 +1806,20 @@ class OperationsCameraMixin:
         frame = int(self.current_frame if frame_id is None else frame_id)
         reference = int(reference_frame or 1)
         expanded = self.camera_expanded_canvas_enabled() if expanded is None else expanded
+        canvas = self.camera_canvas_geometry(frame_id=frame, include_inactive=True) if expanded else None
         key = (self.camera_interpolator_signature(), reference, frame, bool(expanded),
-               self.camera_canvas_signature() if expanded else None)
+               self.camera_canvas_signature() if expanded else None,
+               canvas['offset'] if canvas is not None else None)
         cached = getattr(self, '_camera_reference_matrix_cache', None)
         if cached is not None and cached[0] == key:
             return cached[1]
-        if expanded:
-            matrix = self.camera_canvas_matrix_for_frame(reference)
-            if matrix is None:
-                matrix = np.eye(3)
-        else:
-            matrix = self.camera_motion_matrix_for_frame(frame) @ np.linalg.inv(
-                self.camera_motion_matrix_for_frame(reference))
+        matrix = canvas['matrices'].get(reference) if canvas is not None else None
+        if matrix is None:
+            to_reference = inverse_camera_matrices([self.camera_motion_matrix_for_frame(reference)], strict=True)[0]
+            # The preview canvas may have a warp only for the displayed frame.
+            to_display = (translation_matrices([canvas['offset']])[0] if canvas is not None
+                          else self.camera_motion_matrix_for_frame(frame))
+            matrix = to_display @ to_reference
         self._camera_reference_matrix_cache = (key, matrix)
         return matrix
 

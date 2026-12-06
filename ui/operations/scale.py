@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QHBoxLayout
 from ui.widgets import QLabel
 from PySide6.QtWidgets import QMessageBox
 from ui.widgets import QPushButton
+from core.camera_geometry import inverse_camera_matrices
 from core.reviewer_core import EditCommand
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
@@ -119,7 +120,7 @@ class OperationsScaleMixin:
     def scale_space_point_to_display(self, x, y, *, space, frame_id=None, reference_frame=None):
         frame = int(self.current_frame if frame_id is None else frame_id)
         if space == "camera_canvas":
-            if self.camera_expanded_canvas_enabled():
+            if self.camera_expanded_canvas_enabled() and self.camera_canvas_geometry(frame_id=frame) is not None:
                 return float(x), float(y)
             return self.camera_canvas_point_to_source(float(x), float(y), frame)
         reference = self.scale_reference_frame() if reference_frame is None else reference_frame
@@ -133,15 +134,21 @@ class OperationsScaleMixin:
         lines = calibration['lines']
         reference = int(lines[0].get('reference_frame', frame_id))
         if space == 'camera_canvas':
-            canvas = None if self.camera_expanded_canvas_enabled() else self.camera_canvas_matrix_for_frame(frame_id)
-            matrix = np.eye(3) if canvas is None else np.linalg.inv(canvas)
+            if self.camera_expanded_canvas_enabled():
+                return calibration if self.camera_canvas_geometry(frame_id=frame_id) is not None else None
+            canvas = self.camera_canvas_matrix_for_frame(frame_id)
+            if canvas is None:
+                return None
+            matrix = np.linalg.inv(canvas)
         else:
             matrix = self.camera_reference_matrix(reference, frame_id)
         key = (self.camera_canvas_signature(), reference, matrix.tobytes())
         cached = getattr(self, '_scale_display_calibration_cache', None)
         if cached is not None and cached[0] == key and cached[1] is calibration:
             return cached[2]
-        result = calibration if np.array_equal(matrix, np.eye(3)) else rebase_calibration(calibration, np.linalg.inv(matrix))
+        result = calibration if np.array_equal(matrix, np.eye(3)) else rebase_calibration(
+            calibration, inverse_camera_matrices([matrix], strict=True)[0],
+        )
         self._scale_display_calibration_cache = (key, calibration, result)
         return result
 
@@ -1375,14 +1382,18 @@ class OperationsScaleMixin:
             if source_to_canvas is not None:
                 if point is not None:
                     matrix = self.camera_canvas_matrix_for_frame(placement) if moving else source_to_canvas
-                    origin = self.camera_canvas_transform_point(matrix, *point[:2])
+                    origin = self.camera_canvas_transform_point(matrix, *point[:2]) if matrix is not None else None
                 if not expanded:
                     canvas_to_source = np.linalg.inv(source_to_canvas)
                     if moving:
-                        reference_to_motion = np.linalg.inv(self.camera_motion_matrix_for_frame(reference)) @ canvas_to_source
+                        reference_to_motion = inverse_camera_matrices(
+                            [self.camera_motion_matrix_for_frame(reference)], strict=True,
+                        )[0] @ canvas_to_source
                         transform = self.camera_motion_matrix_for_frame(frame) @ reference_to_motion
                     else:
                         transform = canvas_to_source
+            else:
+                transform = np.full((3, 3), np.nan)
         elif moving:
             if point is not None and placement != reference:
                 origin = self.camera_canvas_transform_point(
@@ -1390,8 +1401,11 @@ class OperationsScaleMixin:
             if expanded:
                 transform = self.camera_reference_matrix(reference, expanded=True)
             else:
-                reference_to_motion = np.linalg.inv(self.camera_motion_matrix_for_frame(reference))
+                reference_to_motion = inverse_camera_matrices([self.camera_motion_matrix_for_frame(reference)], strict=True)[0]
                 transform = self.camera_motion_matrix_for_frame(frame) @ reference_to_motion
+
+        if point is not None and origin is None:
+            transform, reference_to_motion = np.full((3, 3), np.nan), None
 
         spacing = self.metric_grid_size_spin.value()
         samples = 9 if preview else 33

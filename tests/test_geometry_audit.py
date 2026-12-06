@@ -140,6 +140,126 @@ class FixedCalibrationTests(unittest.TestCase):
         np.testing.assert_allclose(metrics_to_pixel(cal, first, origin_px=(10., 10.)), points, atol=2e-6)
 
 
+class GridOutputTests(unittest.TestCase):
+    def test_visible_grid_survives_cache_tile_crossing_the_calibration_horizon(self):
+        from PySide6.QtCore import QRectF
+        from rendering.metric_grid import MetricGridPathCache
+
+        matrix = np.array([[.04, 0., 0.], [0., .04, 0.], [-.0048, 0., 1.]])
+        calibration = dict(type='homography', matrix_px_to_cm=matrix.tolist())
+        grid = dict(calibration=calibration, spacing=5., samples=33, origin=(0., 0.), signature='plane')
+        cache = MetricGridPathCache()
+        rect = QRectF(140, 30, 50, 80)
+        path = cache.path(grid, rect, np.eye(3))
+        self.assertFalse(path.isEmpty())
+        self.assertEqual(cache.path(grid, rect, -np.eye(3)), path)
+        for index in range(0, path.elementCount(), 2):
+            ends = [path.elementAt(index), path.elementAt(index + 1)]
+            px = np.array([(point.x, point.y) for point in ends])
+            self.assertTrue(((px >= [140 - 1e-8, 30 - 1e-8]) & (px <= [190 + 1e-8, 110 + 1e-8])).all())
+            cm = (px @ matrix[:2, :2].T) / (1 - .0048 * px[:, :1])
+            axis = np.ptp(cm, axis=0).argmin()
+            np.testing.assert_allclose(cm[:, axis] / 5., round(cm[0, axis] / 5.), atol=1e-10)
+        self.assertTrue(cache.path(grid, QRectF(140, 30, 90, 80), np.eye(3)).isEmpty())
+
+        from rendering.export_annotations import finish_export_frame
+
+        grid.update(transform=np.eye(3), reference_to_motion=None,
+                    style=dict(color=(255, 255, 255), alpha=255, width=2., style='solid', outline_width=0.))
+        options = dict(metric_grid=grid, show_hud=False)
+        picture = np.zeros((120, 240, 3), np.uint8)
+        cropped = finish_export_frame(picture, 1, {}, {}, options, (140, 30, 50, 80), None)
+        # At (156.25, 62.5) the plane has coordinates (25, 10) cm.
+        self.assertGreater(int(cropped[31:35, 15:18].max()), 200)
+
+    def test_fixed_field_grid_uses_the_saved_domain_inside_an_expanded_view(self):
+        from PySide6.QtCore import QRectF
+        from rendering.metric_grid import MetricGridPathCache
+
+        bars = [dict(id='a', points=[[0., 20.], [200., 20.]], lengths_cm=[dict(segment=0, cm=10.)]),
+                dict(id='b', points=[[50., 0.], [50., 200.]], lengths_cm=[dict(segment=0, cm=11.)])]
+        field = fixed_local_field(dict(type='local_field', lines=bars),
+                                  anchor_px=(0., 0.), domain_px=(0., 0., 250., 250.))
+        grid = dict(calibration=field, spacing=5., samples=33, origin=(25., 25.), signature='field')
+        path = MetricGridPathCache().path(grid, QRectF(-30, -30, 310, 310), np.eye(3))
+        self.assertFalse(path.isEmpty())
+        self.assertTrue(QRectF(0, 0, 250, 250).contains(path.boundingRect()))
+
+        view = np.array([[1., .07, 15.], [-.04, 1., 17.], [.0003, 0., 1.]])
+        region = np.array([[-120, -120], [460, -120], [460, 460], [-120, 460]])
+        rebased = rebase_calibration(field, view)
+        origin = transform_points_homography([grid['origin']], np.linalg.inv(view))[0]
+        lines = grid_polylines(rebased, 580, 580, pixel_corners=region, origin_px=origin)
+        self.assertGreaterEqual(len(lines), 4)
+        mapped = transform_points_homography(np.vstack(lines), view)
+        self.assertTrue(((mapped >= -1e-8) & (mapped <= 250 + 1e-8)).all())
+
+    def test_invalid_expanded_camera_export_fails_before_warping(self):
+        from rendering.reviewer_render import prepare_expanded_camera_canvas
+
+        motions = [([[1, 0, 0], [0, 1, 0], [.02, 0, 1]], 'horizon'),
+                   (np.diag([.0002, .0002, 1]), 'pixel budget'),
+                   (np.zeros((3, 3)), 'invalid frame')]
+        for matrix, message in motions:
+            options = dict(expanded_camera_canvas=True, camera_motion_by_frame={1: dict(homography=matrix)})
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                prepare_expanded_camera_canvas(options, 100, 80, 1)
+        with self.assertRaisesRegex(ValueError, 'geometry is invalid'):
+            prepare_expanded_camera_canvas(dict(expanded_camera_canvas=True, expanded_canvas_geometry=None), 100, 80, 1)
+
+    def test_known_grid_coordinates_in_normal_stabilized_and_cropped_exports(self):
+        from rendering.export_annotations import finish_export_frame
+
+        plane = np.array([[.055, .009, -.4], [-.004, .06, .3], [.0015, -.0006, 1.]])
+        origin = np.array([68., 52., 1.])
+        placement = np.array([[1.02, .04, 7.], [-.06, 1., 12.], [.0006, .0002, 1.]])
+        poses = [np.eye(3), np.array([[.99, -.08, 17.], [.06, 1.02, 10.], [.0008, -.0003, 1.]])]
+        offset = np.array([[1., 0., 16.], [0., 1., 11.], [0., 0., 1.]])
+        crop = (14, 13, 155, 119)
+        style = dict(color=(255, 255, 255), alpha=255, width=2., style='solid', outline_width=0.)
+        calibration = dict(type='homography', matrix_px_to_cm=plane.tolist())
+        projected_origin = plane @ origin
+        origin_cm = projected_origin[:2] / projected_origin[2]
+        grid = dict(calibration=calibration, spacing=2., samples=33, origin=tuple(origin[:2]),
+                    signature='known plane', style=style)
+
+        def check_region(image, expected, delta, lit):
+            reference = np.linalg.solve(plane, [*(origin_cm + delta), 1.])
+            point = expected @ np.linalg.solve(placement, reference)
+            x, y = np.rint(point[:2] / point[2] - crop[:2]).astype(int)
+            self.assertTrue(2 <= x < crop[2] - 2 and 2 <= y < crop[3] - 2)
+            brightness = int(image[y-1:y+2, x-1:x+2].max())
+            if lit:
+                self.assertGreater(brightness, 170)
+            else:
+                self.assertEqual(brightness, 0)
+
+        for expanded in (False, True):
+            stable = []
+            grid.update(transform=offset @ np.linalg.inv(placement),
+                        reference_to_motion=None if expanded else np.linalg.inv(placement))
+            for frame, pose in enumerate(poses, 1):
+                details = dict(camera_motion=dict(homography=pose.tolist()))
+                image = finish_export_frame(np.zeros((148, 192, 3), np.uint8), frame, {}, details,
+                                            dict(metric_grid=grid, show_hud=False), crop, None)
+                for cm in ([2., 2.], [2., 2.45], [2.45, 2.], [0., 2.]):
+                    check_region(image, offset if expanded else pose, cm, True)
+                check_region(image, offset if expanded else pose, [1., 1.], False)
+                stable.append(image)
+            if expanded:
+                np.testing.assert_array_equal(*stable)
+            else:
+                self.assertFalse(np.array_equal(*stable))
+
+    def test_scalar_y_ticks_keep_the_upward_positive_convention(self):
+        from PySide6.QtCore import QRectF
+        from rendering.metric_grid import metric_axis_geometry
+
+        _, ticks = metric_axis_geometry(5., (50., 50.), np.eye(3), QRectF(0, 0, 100, 100), lambda scale: 5., 2.)
+        self.assertIn(((50., 25.), 5.), [(point, value) for _, point, value, horizontal in ticks if not horizontal])
+        self.assertFalse(any(value == 0 for _, _, value, _ in ticks))
+
+
 class GeometryGuiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -177,6 +297,21 @@ class GeometryGuiTests(unittest.TestCase):
         window._camera_geometry_version = 'reviewer-integer-v1'
         window.restore_camera_state(saved)
         self.assertAlmostEqual(window.trail_camera_motion().matrix(3)[0, 2], .44)
+
+    def test_scale_reference_uses_the_displayed_canvas_or_source_frame(self):
+        window = self.window
+        window.load_camera_motion_from_working_df(compact_override=dict(
+            enabled=True, model='translation', anchor_count=1, geometry_engine_version=CAMERA_ENGINE_V2,
+            keyframes={'1': [[20., 10.]], '2': [[25.5, 10.]], '3': [[31., 10.]]},
+        ))
+        canvas = dict(offset=(50., 10.), matrices={3: np.array([[1., 0., 39.], [0., 1., 10.], [0., 0., 1.]])})
+        with patch.object(window, 'camera_canvas_geometry', return_value=canvas) as geometry:
+            matrix = window.camera_reference_matrix(2, 3, expanded=True)
+            geometry.assert_called_once_with(frame_id=3, include_inactive=True)
+            np.testing.assert_allclose(matrix[:2, 2], [44.5, 10.])
+        with patch.object(window, 'camera_canvas_geometry', return_value=None):
+            matrix = window.camera_reference_matrix(2, 3, expanded=True)
+            np.testing.assert_allclose(matrix[:2, 2], [5.5, 0.])
 
     def test_scale_saved_clicks_are_reprojected_from_their_own_frames(self):
         window = self.window

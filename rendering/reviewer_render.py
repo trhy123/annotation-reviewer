@@ -20,6 +20,7 @@ from media.video_frame_reader import OrdinalVideoCapture
 import numpy as np
 import pandas as pd
 
+from core.camera_geometry import expanded_motion_bounds, inverse_camera_matrices
 from core.reviewer_core import display_track_id, safe_float, safe_int
 from core.scale_calibration import (
     axis_ticks,
@@ -3193,14 +3194,17 @@ def _probe_nvenc(ffmpeg: str, encoder: str, encoder_args: list[str], width: int,
 def _camera_motion_matrix(motion: dict[str, Any] | None) -> np.ndarray:
     if not motion:
         return np.eye(3, dtype=float)
+    if motion.get('camera_status') == 'missing_connected_reference':
+        return np.full((3, 3), np.nan)
     raw_h = motion.get("homography")
     if raw_h is not None:
         try:
             matrix = np.asarray(raw_h, dtype=float).reshape(3, 3)
             if np.isfinite(matrix).all() and abs(float(matrix[2, 2])) > 1.0e-9:
                 return matrix / float(matrix[2, 2])
-        except Exception:
+        except (TypeError, ValueError):
             pass
+        return np.full((3, 3), np.nan)
     if not bool(motion.get("active", False)):
         return np.eye(3, dtype=float)
     dx = safe_float(motion.get("dx"), 0.0)
@@ -3215,47 +3219,26 @@ def _camera_motion_matrix(motion: dict[str, Any] | None) -> np.ndarray:
 def prepare_expanded_camera_canvas(display_options: dict[str, Any] | None, width: int, height: int, total_frames: int) -> dict[str, Any] | None:
     if not display_options or not bool(display_options.get("expanded_camera_canvas", False)):
         return None
-    geometry = display_options.get('expanded_canvas_geometry')
-    if geometry is not None:
+    if 'expanded_canvas_geometry' in display_options:
+        geometry = display_options['expanded_canvas_geometry']
+        if geometry is None:
+            raise ValueError('Cannot export the expanded Camera canvas: its geometry is invalid.')
         return {**geometry, 'use_gpu': bool(display_options.get('gpu_canvas_warp', False))}
     camera_by_frame = display_options.get("camera_motion_by_frame", {}) or {}
     if not camera_by_frame:
         return None
-    corners = np.array([[0.0, 0.0, 1.0], [width, 0.0, 1.0], [width, height, 1.0], [0.0, height, 1.0]], dtype=float).T
-    inv_by_frame: dict[int, np.ndarray] = {}
-    min_x = 0.0
-    min_y = 0.0
-    max_x = float(width)
-    max_y = float(height)
-    any_motion = False
-    for fid in range(1, int(total_frames) + 1):
-        motion = camera_by_frame.get(int(fid), camera_by_frame.get(str(int(fid)), {}))
-        matrix = _camera_motion_matrix(motion if isinstance(motion, dict) else {})
-        try:
-            inv = np.linalg.inv(matrix)
-        except Exception:
-            inv = np.eye(3, dtype=float)
-        any_motion = any_motion or not np.allclose(inv, np.eye(3), atol=1.0e-6)
-        warped = inv @ corners
-        denom = warped[2, :]
-        valid = np.abs(denom) > 1.0e-9
-        if valid.any():
-            xs = warped[0, valid] / denom[valid]
-            ys = warped[1, valid] / denom[valid]
-            min_x = min(min_x, float(np.min(xs)))
-            min_y = min(min_y, float(np.min(ys)))
-            max_x = max(max_x, float(np.max(xs)))
-            max_y = max(max_y, float(np.max(ys)))
-        inv_by_frame[int(fid)] = inv
-    if not any_motion:
+    frames = range(1, int(total_frames) + 1)
+    matrices = []
+    for fid in frames:
+        motion = camera_by_frame.get(fid, camera_by_frame.get(str(fid)))
+        matrices.append(_camera_motion_matrix(motion if isinstance(motion, dict) else None))
+    inverses = inverse_camera_matrices(matrices, strict=True)
+    if np.allclose(inverses, np.eye(3), atol=1.0e-6):
         return None
-    pad = 4
-    min_x = math.floor(min_x) - pad
-    min_y = math.floor(min_y) - pad
-    max_x = math.ceil(max_x) + pad
-    max_y = math.ceil(max_y) + pad
-    canvas_w = max(int(width), int(max_x - min_x))
-    canvas_h = max(int(height), int(max_y - min_y))
+    min_x, min_y, max_x, max_y = expanded_motion_bounds(
+        inverses, width, height, max_pixels=max(64 * 1024 * 1024, width * height),
+    )
+    canvas_w, canvas_h = max_x - min_x, max_y - min_y
     if canvas_w % 2:
         canvas_w += 1
     if canvas_h % 2:
@@ -3264,7 +3247,7 @@ def prepare_expanded_camera_canvas(display_options: dict[str, Any] | None, width
     return {
         "width": canvas_w,
         "height": canvas_h,
-        "matrices": {fid: offset @ inv for fid, inv in inv_by_frame.items()},
+        "matrices": dict(zip(frames, offset @ inverses)),
         "use_gpu": bool(display_options.get("gpu_canvas_warp", display_options.get("gpu_overlay", False))),
     }
 
@@ -3496,10 +3479,10 @@ def export_annotated_video(
         if retained_gl_export
         else dataframe_to_frame_details(df, None)
     )
-    expanded_canvas = prepare_expanded_camera_canvas(display_options, width, height, total_frames)
-    output_width = int(expanded_canvas.get("width", width)) if expanded_canvas else int(width)
-    output_height = int(expanded_canvas.get("height", height)) if expanded_canvas else int(height)
     try:
+        expanded_canvas = prepare_expanded_camera_canvas(display_options, width, height, total_frames)
+        output_width = int(expanded_canvas.get("width", width)) if expanded_canvas else int(width)
+        output_height = int(expanded_canvas.get("height", height)) if expanded_canvas else int(height)
         bounds = crop_bounds(final_options.get('frame_rect'), output_width, output_height)
     except ValueError:
         if cap is not None:
