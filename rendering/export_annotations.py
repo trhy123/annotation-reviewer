@@ -69,7 +69,9 @@ def finish_export_frame(frame, frame_id, video_info, details, options, bounds, s
     x, y, width, height = bounds
     grid = options.get('metric_grid') or {}
     axes = options.get('metric_axes')
-    if grid or axes:
+    status = (details.get('camera_motion') or {}).get('camera_status')
+    fallback = status in ('source_fallback', 'unregistered', 'review_unresolved')
+    if (grid or axes) and not fallback:
         image = image_for_frame(frame)
         rect = QRectF(x, y, width, height)
         painter = QPainter(image)
@@ -90,12 +92,16 @@ def finish_export_frame(frame, frame_id, video_info, details, options, bounds, s
         finally:
             painter.end()
     frame = np.ascontiguousarray(frame[y:y+height, x:x+width])
-    if options.get('show_hud', True):
+    if options.get('show_hud', True) or fallback:
         image = image_for_frame(frame)
         painter = QPainter(image)
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            video_info = dict(video_info, camera_frame_status=status)
             scale = options.get('metric_scale_bar')
+            if fallback:
+                video_info.update(scale=None, scale_px_per_cm=None)
+                scale = None
             if scale is not None:
                 shift = np.array([[1., 0., x], [0., 1., y], [0., 0., 1.]])
                 try:
@@ -103,6 +109,10 @@ def finish_export_frame(frame, frame_id, video_info, details, options, bounds, s
                 except np.linalg.LinAlgError:
                     calibration = None
                 video_info = dict(video_info, scale_calibration=calibration, scale_picture_size=(width, height))
+                if source_to_output is not None:
+                    w, h = video_info.get('source_width', video_info.get('width')), video_info.get('source_height',video_info.get('height'))
+                    if w and h:
+                        video_info['scale_content'] = transform_points_homography([[0,0],[w,0],[w,h],[0,h]],source_to_output)-[x,y]
                 if calibration is None:
                     video_info.update(scale=None, scale_px_per_cm=None)
             draw_hud(painter, width, height, frame_id, int(video_info.get('total_frames') or 1),

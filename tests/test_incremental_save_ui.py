@@ -369,7 +369,8 @@ class SaveButtonsTests(unittest.TestCase):
                 window.save_current_annotations()
                 self.wait_for_save(window)
                 saved = load_annotations(project)[1]
-                self.assertEqual(saved['scale_calibration'], 16.25)
+                self.assertEqual(saved['scale_calibration']['geometry_engine_version'], 'uniform-v2')
+                self.assertEqual(saved['scale_calibration']['mean'], 16.25)
                 self.assertEqual(saved['info_points']['scale_px_per_cm'], 16.25)
                 window.load_annotation(project, auto_open_video=False)
                 self.assertEqual(window.point_scale_edit.text(), '16.25')

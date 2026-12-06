@@ -75,29 +75,81 @@ def draw_text_instance(painter, instance, point):
                   outline_width=instance.outline_width, weight=weight, italic=italic)
 
 
-def local_hud_scale_bar(calibration, width_px, height_px, display_scale):
-    """Measure a horizontal scale bar at the centre of the visible picture."""
-    ox, oy = width_px / 2., height_px / 2.
-    if not (math.isfinite(ox) and math.isfinite(oy) and ox > 0 and oy > 0):
+def viewport_scale_bar(calibration, bounds, zoom, previous=None, content=None):
+    """Find visible endpoints and solve their measured distance in display-picture coordinates."""
+    from core.scale_calibration import ruler_axis_positions
+    from core.camera_geometry import transform_points_homography
+    x0, y0, x1, y1 = bounds
+    if min(x1-x0, y1-y0, zoom) <= 0:
         return None
-    # Invert the measured distance along this horizontal ray. Sampling also
-    # rejects an invalid projective branch or a locally non-monotone map.
-    dx = np.linspace(0., ox, 65)
-    points = np.column_stack((ox + dx, np.full(len(dx), oy)))
-    xy_cm = pixels_to_metric(calibration, points, origin_px=(ox, oy))
-    distance = np.linalg.norm(xy_cm, axis=1)
-    valid = np.flatnonzero(~np.isfinite(distance))
-    end = int(valid[0]) if len(valid) else len(distance)
-    distance, dx = distance[:end], dx[:end]
-    if len(dx) < 2 or not np.all(np.diff(distance) > 0):
-        return None
-    cm_values = np.asarray([.5, 1, 2, 5, 10, 20, 50, 100])
-    cm_values = cm_values[cm_values <= distance[-1]]
-    if not len(cm_values):
-        return None
-    lengths = np.interp(cm_values, distance, dx) * display_scale
-    selected = int(np.argmin(np.abs(lengths - 100.)))
-    return float(cm_values[selected]), float(lengths[selected])
+    cal = normalize_calibration(calibration)
+    ruler = isinstance(cal, dict) and cal.get('type') == 'ruler_1d'
+    low = np.array([x0, y0])
+    high = np.array([x1, y1])
+    anchor = np.clip([x0+14/zoom, y1-20/zoom], low, high)
+    if ruler:
+        line = np.asarray(cal['lines'][0]['points'])[[0, -1]]
+        if 'input_to_scale_px' in cal:
+            line = transform_points_homography(line, np.linalg.inv(cal['input_to_scale_px']))
+        if not np.isfinite(line).all():
+            return None
+        along = line[1]-line[0]
+        starts = line[0] + np.linspace(0., 1., 33)[:, None]*along
+        directions = [along / np.linalg.norm(along), -along / np.linalg.norm(along)]
+    else:
+        starts = np.array([[x, y] for y in np.linspace(anchor[1], y0, 5)
+                           for x in np.linspace(anchor[0], x1, 5)])
+        directions = [np.array([1., 0.])]
+    starts = starts[((starts >= low) & (starts <= high)).all(axis=1)]
+    polygon = None
+    if content is not None:
+        import cv2
+        polygon = np.asarray(content, dtype=np.float32)
+        if not np.isfinite(polygon).all():
+            return None
+    for index in np.argsort(np.linalg.norm(starts-anchor, axis=1)):
+        pt = starts[index]
+        for direction in directions:
+            offsets = np.linspace(0., 160./zoom, 33)
+            sample = pt + offsets[:, None] * direction
+            valid = ((sample >= low) & (sample <= high)).all(axis=1)
+            if polygon is not None:
+                valid &= [cv2.pointPolygonTest(polygon, tuple(v), False) >= 0 for v in sample]
+            def distances(points):
+                if ruler:
+                    positions = ruler_axis_positions(cal, np.vstack([pt, points]))
+                    return abs(positions[1:] - positions[0])
+                return np.linalg.norm(pixels_to_metric(cal, points, origin_px=tuple(pt)), axis=1)
+            d = distances(sample)
+            invalid = np.flatnonzero(~valid | ~np.isfinite(d) | np.r_[False, np.diff(d)<=0])
+            n = int(invalid[0]) if len(invalid) else len(sample)
+            if n < 3 or d[n-1] <= 0:
+                continue
+            exponent = math.floor(math.log10(d[n-1]))
+            choices = np.array([c*10.**k for k in range(exponent-2, exponent+1)
+                                for c in (1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8)])
+            choices = choices[choices <= d[n-1]]
+            if not len(choices):
+                continue
+            lengths = np.interp(choices, d[:n], offsets[:n])*zoom
+            pick = np.argmin(abs(lengths-105))
+            if previous in choices:
+                old = np.flatnonzero(choices == previous)[0]
+                if 80 <= lengths[old] <= 140:
+                    pick = old
+            if lengths[pick] < 35:
+                continue
+            cm = choices[pick]
+            j = max(1, np.searchsorted(d[:n], cm))
+            a,b = offsets[j-1:j+1]
+            for _ in range(32):
+                mid = (a+b)/2
+                if distances((pt+mid*direction)[None])[0] < cm:
+                    a = mid
+                else:
+                    b = mid
+            return pt, pt + (a+b)/2 * direction, float(cm)
+    return None
 
 
 def hud_layout(width, height, frame, total, video_info, counts, camera=None,
@@ -143,6 +195,12 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
         scale = float(scale) * display_scale
     except (TypeError, ValueError):
         scale = math.nan
+    if video_info.get('camera_frame_status') in {'source_fallback', 'unregistered', 'review_unresolved'}:
+        from app.i18n import tr
+        warning = dict(name='registration', style=dict(color=(255,210,70), outline_color=(0,0,0), outline_width=1,
+                       font_size=16, position='L, T, 0', weight=600), texts=[], width=0, height=0)
+        blocks.append(warning)
+        add_text(warning, tr('Source frame · registration unavailable'))
     for block in blocks:
         name = block['name']
         if name == 'frame':
@@ -167,17 +225,27 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
         elif name == 'events' and labels:
             add_text(block, ', '.join(labels))
         elif name == 'scale' and math.isfinite(scale) and scale > 0:
-            cm = min((.5, 1, 2, 5, 10, 20, 50, 100), key=lambda v: abs(v*scale-100))
-            length = max(8, round(cm*scale))
-            cal = normalize_calibration(video_info.get('scale_calibration'))
-            if isinstance(cal, dict):
-                picture_width, picture_height = video_info.get('scale_picture_size', (video_info.get('width'), video_info.get('height')))
-                local = local_hud_scale_bar(cal, safe_float(picture_width), safe_float(picture_height), display_scale)
-                if local is None:
-                    continue
-                cm, length = local
-            baseline = add_text(block, block['style'].get('text','{cm:g} cm').format(cm=cm), x=length+8)
-            block['bar'] = (QPointF(2, baseline-5), QPointF(length+2, baseline-5))
+            cal = normalize_calibration(video_info.get('scale_calibration'), scale/display_scale)
+            pw, ph = video_info.get('scale_picture_size', (video_info.get('width') or width/display_scale,
+                                                         video_info.get('height') or height/display_scale))
+            viewport = video_info.get('scale_viewport', (0., 0., pw, ph))
+            bounds = (max(0., viewport[0]), max(0., viewport[1]), min(pw, viewport[2]), min(ph, viewport[3]))
+            memory = video_info.get('scale_hud_memory', {})
+            measured = viewport_scale_bar(cal, bounds, display_scale, memory.get('cm'), video_info.get('scale_content'))
+            if measured is None:
+                continue
+            start, end, cm = measured
+            memory['cm'] = cm
+            delta = (end-start)*display_scale
+            label = block['style'].get('text','{cm:g} cm').format(cm=cm)
+            if isinstance(cal, dict) and cal['type'] == 'ruler_1d':
+                from app.i18n import tr
+                label += ' · ' + tr('Along ruler')
+            baseline = add_text(block, label, x=max(0., delta[0])+8)
+            block['bar'] = (QPointF(0, baseline-5), QPointF(delta[0], baseline-5+delta[1]))
+            if block['style']['position'] == HUD_DEFAULTS['scale']['position']:
+                x, y = (start-np.asarray(viewport[:2])) * display_scale
+                block['measured_position'] = (x, y-baseline+5)
         elif name == 'camera':
             motion = camera or {}
             label = str(motion.get('keyframe_label', '') or '')
@@ -220,6 +288,7 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
                 upper, lower = min(upper, y), max(lower, y+h)
             else:
                 y = 12+offset if vertical == 'T' else height-12-offset-h
+            x, y = block.get('measured_position', (x, y))
             block['rect'] = QRectF(x, y, w, h)
             offset += h+6
             result.append(block)

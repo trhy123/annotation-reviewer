@@ -211,7 +211,7 @@ def normalize_line(line: Any, *, fallback_id: str | None = None) -> dict[str, An
                 continue
             src = _point(raw.get('source_px')) if isinstance(raw, dict) else None
             frame = raw.get('frame') if isinstance(raw, dict) else None
-            entries.append(dict(source_px=src, frame=frame) if src is not None and type(frame) is int and frame > 0 else None)
+            entries.append(dict(raw, source_px=src, frame=frame) if src is not None and type(frame) is int and frame > 0 else None)
         if any(entry is not None for entry in entries):
             out['raw_observations'] = entries
     return out
@@ -1340,8 +1340,9 @@ def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) 
                                              click_sigma_px=float(value['click_sigma_px']))
             except (KeyError, TypeError, ValueError):
                 return None
-            if 'camera_geometry_fingerprint' in value:
-                cal['camera_geometry_fingerprint'] = value['camera_geometry_fingerprint']
+            for key in ('camera_geometry_fingerprint', 'excluded_lines', 'original_constraints'):
+                if key in value:
+                    cal[key] = copy.deepcopy(value[key])
             return cal
         if engine == SCALE_EVIDENCE:
             return unreviewed_scale_evidence(lines, constraints, review=value.get('diagnostics'),
@@ -2502,6 +2503,34 @@ def _planar_grid_segments(polygon, xs, ys):
                     yield points[[along.argmin(), along.argmax()]]
 
 
+def adaptive_grid_segments(lines, project, tolerance):
+    """Bisect curved segments and mixed-validity boundaries in batches."""
+    source = np.vstack(lines)
+    mapped = project(source)
+    boundaries = np.cumsum([len(line) for line in lines])[:-1]
+    for depth in range(7):
+        indices = np.setdiff1d(np.arange(len(source)-1), boundaries-1, assume_unique=True)
+        mids = (source[indices]+source[indices+1])/2
+        mid = project(mids)
+        left, right = mapped[indices], mapped[indices+1]
+        finite = np.column_stack([np.isfinite(v).all(axis=1) for v in (left, mid, right)])
+        error = np.linalg.norm(mid-(left+right)/2, axis=1)
+        refine = (finite.any(axis=1) & ~finite.all(axis=1)) | (error > tolerance)
+        if not refine.any():
+            break
+        insert = indices[refine]+1
+        source = np.insert(source, insert, mids[refine], axis=0)
+        mapped = np.insert(mapped, insert, mid[refine], axis=0)
+        boundaries += np.searchsorted(insert, boundaries)
+    result = []
+    for block in np.split(mapped, boundaries):
+        finite = np.isfinite(block).all(axis=1)
+        for run in np.split(block, np.flatnonzero(finite[1:] != finite[:-1])+1):
+            if len(run) >= 2 and np.isfinite(run[0]).all():
+                result.append(run.tolist())
+    return result
+
+
 def grid_polylines(
     value: Any,
     width_px: float,
@@ -2591,6 +2620,8 @@ def grid_polylines(
         metric_lines.extend(np.column_stack([x_samples, np.full(n, yv)]) for yv in ys)
     if not metric_lines:
         return []
+    if plane is None:
+        return adaptive_grid_segments(metric_lines, lambda pts: metrics_to_pixel(cal, pts, origin_px=(ox, oy)), .45)
     mapped = metrics_to_pixel(cal, np.vstack(metric_lines), origin_px=(ox, oy))
     offset = 0
     for metric_line in metric_lines:

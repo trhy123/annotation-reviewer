@@ -2213,8 +2213,14 @@ class _VideoCanvasMixin:
         if counts is None:
             counts = count_classes(self.overlay_items)
         painter.save()
+        bounds = (*self.widget_to_video_float(QPoint(0, 0), allow_outside=True),
+                  *self.widget_to_video_float(QPoint(self.width(), self.height()), allow_outside=True))
+        if not hasattr(self, '_scale_hud_memory'):
+            self._scale_hud_memory = {}
+        info = dict(self.overlay_video_info, scale_viewport=bounds, scale_picture_size=self.picture_size,
+                    scale_hud_memory=self._scale_hud_memory)
         draw_hud(painter, self.width(), self.height(), self.overlay_frame_id, self.overlay_total_frames,
-                 self.overlay_video_info, counts, self.overlay_camera_motion,
+                 info, counts, self.overlay_camera_motion,
                  settings=self.overlay_video_info.get('hud'), display_scale=self.display_scale())
         painter.restore()
 

@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from PySide6.QtWidgets import QMessageBox
 import numpy as np
 from unittest.mock import patch
 from PySide6.QtCore import QSettings, Qt
@@ -143,7 +144,8 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             self.assertNotIn('space', w.session.scale_calibration)
             w.begin_scale_edit()
             w.pin_scale_bar_btn.click()
-            self.assertTrue(w.apply_scale_edit())
+            with patch("ui.operations.scale.QMessageBox.question", return_value=QMessageBox.Yes):
+                self.assertTrue(w.apply_scale_edit())
             self.assertEqual(w.session.scale_calibration.get('space', 'source'), 'source')
             self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 1)
             self.assertEqual(w.session.scale_calibration['lines'][0]['placement_frame'], 4)
@@ -170,13 +172,14 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 w.show_frame(2, update_panels=False, frame_override=image)
                 w.begin_scale_edit()
                 w.add_scale_bar()
-                self.assertEqual(w.scale_pending_bars[0]['reference_frame'], 2)
+                self.assertEqual(w.scale_pending_bars[0]['placement_frame'], 2)
                 w.show_frame(4, update_panels=False, frame_override=image)
                 w.move_scale_point_to(0, 0, 10, 20)
                 w.move_scale_point_to(0, 1, 90, 20)
                 w.show_frame(7, update_panels=False, frame_override=image)
                 w.write_scale_length_map(w.scale_pending_bars[0], {0: 4})
-                self.assertTrue(w.apply_scale_edit())
+                with patch('ui.operations.scale.QMessageBox.question', return_value=QMessageBox.Yes):
+                    self.assertTrue(w.apply_scale_edit())
                 from core.reviewer_core import EditCommand
                 w.session.add_command(EditCommand('set_hive', {'x': 50, 'y': 30, 'frame': 3}))
                 w.session.save_edited_as(annotation)
@@ -184,7 +187,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             with self.window(settings) as w:
                 w.session.load_annotation(annotation)
                 self.assertEqual(w.session.working_info_points['hive_reference_frame'], 3)
-                self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 4)
+                self.assertEqual(w.session.scale_calibration['lines'][0]['last_edited_frame'], 4)
                 w.session.set_video_info('sample.mp4', fps=25, total_frames=9, width=200, height=100)
                 w.camera_motion_keyframes = {1: [(30, 40)], 9: [(42, 40)]}
                 w.set_widget_value_quietly(w.camera_motion_enable_check, True)
@@ -199,7 +202,8 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 self.assertEqual(before, expected)
                 w.begin_scale_edit()
                 w.pin_scale_bar_btn.click()
-                self.assertTrue(w.apply_scale_edit())
+                with patch('ui.operations.scale.QMessageBox.question', return_value=QMessageBox.Yes):
+                    self.assertTrue(w.apply_scale_edit())
                 self.assertEqual(w.current_frame, 9)
                 self.assertEqual(w.canvas.scale_bar_overlay[0]['points'], expected)
                 self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 1)
@@ -293,10 +297,12 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 w.show_frame(3, update_panels=False, frame_override=image)
                 w.begin_scale_edit()
                 w.add_scale_bar()
-                w.move_scale_point_to(0, 0, 20, 30)
-                w.move_scale_point_to(0, 1, 80, 30)
+                for i,x in enumerate((20,80)):
+                    point = w.scale_space_point_from_source(x,30)
+                    w.move_scale_point_to(0,i,*point,source_point=(x,30))
                 w.write_scale_length_map(w.scale_pending_bars[0], {0: 3})
-                self.assertTrue(w.apply_scale_edit())
+                with patch('ui.operations.scale.QMessageBox.question', return_value=QMessageBox.Yes):
+                    self.assertTrue(w.apply_scale_edit())
                 w.show_frame(4, update_panels=False, frame_override=image)
                 w.edit_tabs.setCurrentWidget(w.markers_tab_widget)
                 w.marker_table.setCurrentCell(0, w._marker_columns.index('origin'))
@@ -305,7 +311,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 with patch.object(w, 'confirm_marker_value', side_effect=w.apply_marker_value):
                     w.set_selected_marker()
                 self.assertEqual(w.marker_reference_point('hive'), (70, -15, 4))
-                self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 3)
+                self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 1)
                 if not anchors_first:
                     add_anchors()
                 w.edit_tabs.setCurrentWidget(w.scale_tab_widget)

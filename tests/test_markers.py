@@ -189,7 +189,7 @@ class MarkerTests(unittest.TestCase):
         self.assertIsNone(marker_coordinate(w.session, 'origin'))
         self.answer_marker_dialog('Yes')
         w.set_selected_marker()
-        origin = dict(x=-20, y=70, frame=w.current_frame)
+        origin = dict(x=-20, y=70, **w.geometry_observation((-20,70)))
         self.assertEqual(marker_coordinate(w.session, 'origin'), origin)
         self.assertEqual(marker_coordinate(w.session, 'hive'), origin)
         self.assertEqual(marker_value(w.session, 'hive'), HIVE_REFERENCE)

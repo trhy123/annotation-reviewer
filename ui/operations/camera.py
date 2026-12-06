@@ -436,6 +436,15 @@ class OperationsCameraMixin:
             self._geometry_time_key, self._geometry_time = key, timeline
         return self._geometry_time
 
+    def geometry_observation(self, point, frame=None):
+        frame = int(frame or self.current_frame)
+        timeline = self.geometry_timeline()
+        times, fps = timeline['pts_us'], timeline['fps']
+        timestamp = (times[frame-1] if 1 <= frame <= len(times) else
+                     round((frame-1)*1e6/fps) if not times and fps else None)
+        return dict(frame=frame, source_px=list(map(float, point)), source_observation_frame=frame,
+                    source_observation_pts=timestamp, **{k: v for k, v in timeline.items() if k != 'pts_us'})
+
     def camera_review_options(self):
         review = getattr(self, '_camera_review_settings', None)
         if review is None or self.camera_geometry_version() != CAMERA_ENGINE_V2:
@@ -1894,6 +1903,8 @@ class OperationsCameraMixin:
     def camera_reference_matrix(self, reference_frame, frame_id=None, *, expanded=None):
         frame = int(self.current_frame if frame_id is None else frame_id)
         reference = int(reference_frame or 1)
+        if not self.camera_motion_enable_check.isChecked():
+            return np.eye(3)
         expanded = self.camera_expanded_canvas_enabled() if expanded is None else expanded
         canvas = self.camera_canvas_geometry(frame_id=frame, include_inactive=True) if expanded else None
         key = (self.camera_interpolator_signature(), reference, frame, bool(expanded),
@@ -2387,6 +2398,13 @@ class OperationsCameraMixin:
         review = self.camera_review_options()
         if review is not None:
             payload['review'] = review
+            if review['policy'] == CAMERA_REVIEW_POLICY:
+                timeline = review['timeline']
+                times, fps = timeline['pts_us'], timeline['fps']
+                frames = sorted(map(int, compact_keyframes))
+                payload['geometry_reference_frame'] = next((k for k in frames if k not in review['empty_frames']), 1)
+                payload['keyframe_pts'] = {str(k): (times[k-1] if 1 <= k <= len(times) else
+                    round((k-1)*1e6/fps) if not times and fps else None) for k in frames}
         return payload
 
     def camera_save_payload(self) -> dict[str, Any]:

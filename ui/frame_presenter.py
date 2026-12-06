@@ -286,6 +286,12 @@ class Frame_PresenterMixin:
                     geometry = self.camera_canvas_geometry(frame_id=frame_id)
                     if geometry is not None:
                         video_info['scale_picture_size'] = (geometry['width'], geometry['height'])
+            if self.camera_motion_enable_check.isChecked():
+                video_info['camera_frame_status'] = self.camera_motion_for_frame(frame_id).get('camera_status')
+            if camera_canvas_matrix is not None:
+                from core.camera_geometry import transform_points_homography
+                w, h = self.session.annotation_view_size()
+                video_info['scale_content'] = transform_points_homography([[0,0],[w,0],[w,h],[0,h]], camera_canvas_matrix)
             self.canvas.set_coordinate_transform(camera_canvas_matrix)
             if annotation_only:
                 source_size = annotation_size if self.session.width > 0 and self.session.height > 0 else None

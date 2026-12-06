@@ -1545,6 +1545,12 @@ class OperationsFileMixin:
         from core.geometry_revision import inspect_revision
         from core.scale_calibration import calibration_to_json_value
 
+        saved = self.session.metadata.get('geometry_revision')
+        if isinstance(saved, dict) and saved.get('previous') and saved.get('candidate'):
+            self.session.geometry_revision = saved
+            self.session.geometry_revision_source = saved.get('source')
+            self.geometry_revision_button.setEnabled(True)
+            return
         self.session.geometry_revision_source = None
         meta = dict(self.session.metadata, scale_calibration=calibration_to_json_value(self.session.scale_calibration),
                     camera_anchor_keyframes=self.compact_camera_state())
@@ -1587,6 +1593,8 @@ class OperationsFileMixin:
                                   note='Geometry revision')
             self.confirm_and_apply(command, confirm=False)
         report['activated'] = not report.get('activated')
+        report.setdefault('source', str(self.session.annotation_path))
+        self.session.metadata['geometry_revision'] = report
         self.session.geometry_revision_source = self.session.annotation_path
         self.refresh_metric_grid_overlay()
 
@@ -2829,6 +2837,15 @@ class OperationsFileMixin:
         try:
             trail_options = self.export_trail_options()
             display_options = self.export_display_options()
+            records = display_options.get('camera_motion_by_frame', {})
+            bad = [fid for start, end in frame_ranges for fid in range(start, end+1)
+                   if records.get(fid, {}).get('camera_status') in ('source_fallback', 'unregistered', 'review_unresolved')]
+            total = sum(end-start+1 for start, end in frame_ranges)
+            if bad and (len(bad) > total * .05 or any(b-a == 2 for a, b in zip(bad, bad[2:]))):
+                reply = QMessageBox.question(self, tr('Camera'), tr('Keep source frames where registration failed?')
+                    + f' ({len(bad)}/{total})', QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+                if reply != QMessageBox.Yes:
+                    return
         except Exception as exc:
             QMessageBox.information(self, tr("Export canceled"), tr(str(exc)))
             return

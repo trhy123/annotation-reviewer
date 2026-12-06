@@ -20,7 +20,7 @@ from media.video_frame_reader import OrdinalVideoCapture
 import numpy as np
 import pandas as pd
 
-from core.camera_geometry import expanded_motion_bounds, inverse_camera_matrices
+from core.camera_geometry import expanded_motion_bounds, inverse_camera_matrices, projection_domain_mask
 from core.reviewer_core import display_track_id, safe_float, safe_int
 from core.scale_calibration import (
     axis_ticks,
@@ -3242,9 +3242,13 @@ def prepare_expanded_camera_canvas(display_options: dict[str, Any] | None, width
     inverses = inverse_camera_matrices(matrices, strict=True)
     if np.allclose(inverses, np.eye(3), atol=1.0e-6):
         return None
-    min_x, min_y, max_x, max_y = expanded_motion_bounds(
-        inverses, width, height, max_pixels=max(64 * 1024 * 1024, width * height),
-    )
+    valid = projection_domain_mask(inverses, [[0, 0], [width, 0], [width, height], [0, height]])
+    inverses[~valid] = np.eye(3)
+    try:
+        min_x, min_y, max_x, max_y = expanded_motion_bounds(
+            inverses, width, height, max_pixels=max(64 * 1024 * 1024, width * height))
+    except ValueError:
+        min_x, min_y, max_x, max_y = 0, 0, width, height
     canvas_w, canvas_h = max_x - min_x, max_y - min_y
     if canvas_w % 2:
         canvas_w += 1
@@ -3254,6 +3258,7 @@ def prepare_expanded_camera_canvas(display_options: dict[str, Any] | None, width
     return {
         "width": canvas_w,
         "height": canvas_h,
+        "source_fallback_frames": [frame for frame, ok in zip(frames, valid) if not ok],
         "matrices": dict(zip(frames, offset @ inverses)),
         "use_gpu": bool(display_options.get("gpu_canvas_warp", display_options.get("gpu_overlay", False))),
     }
@@ -3951,7 +3956,10 @@ def export_annotated_video(
         if proc.stdin is None:
             raise RuntimeError("ffmpeg stdin is not writable.")
         matrix = expanded_canvas.get('matrices', {}).get(int(fid)) if expanded_canvas else None
-        annotated_frame = finish_export_frame(annotated_frame, fid, hud_video_info, export_details(fid),
+        detail = export_details(fid)
+        if expanded_canvas and fid in expanded_canvas.get('source_fallback_frames', ()):
+            detail = dict(detail, camera_motion=dict(detail.get('camera_motion') or {}, camera_status='source_fallback'))
+        annotated_frame = finish_export_frame(annotated_frame, fid, hud_video_info, detail,
                                                final_options, bounds, matrix)
         try:
             proc.stdin.write(annotated_frame.tobytes())

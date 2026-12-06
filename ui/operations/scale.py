@@ -48,23 +48,57 @@ class OperationsScaleMixin:
             getattr(self.session, 'scale_calibration', None),
             getattr(self.session, "scale_px_per_cm", math.nan),
         )
-        if not isinstance(calibration, dict) or calibration.get('geometry_engine_version'):
+        if not isinstance(calibration, dict) or not calibration.get('geometry_engine_version'):
             return calibration
-        lines = calibration.get('lines', ())
+        if not self.scale_revision_stale(calibration):
+            return calibration
+        lines = calibration.get('lines', [])
         if not lines or not all(line.get('raw_observations') and all(line['raw_observations']) for line in lines):
             return calibration
-        if (not self.camera_motion_enable_check.isChecked()
-                or not (getattr(self, 'camera_motion_keyframes', None) or getattr(self, 'camera_motion_by_frame', None))):
-            return calibration
-        key = self.camera_interpolator_signature()
+        key = self.scale_camera_fingerprint()
         cached = getattr(self, '_scale_from_raw_cache', None)
         if cached is not None and cached[0] == key and cached[1] is calibration:
             return cached[2]
-        observed = self.scale_lines_at_reference(lines)
-        rebuilt = derive_calibration(observed, calibration_mean_scale(calibration),
-                                     constraints=calibration_constraints(calibration))
+        try:
+            projected = self.scale_lines_at_reference(lines, strict=True)
+            rebuilt = self.refit_scale_evidence(calibration, projected)
+        except (ValueError, np.linalg.LinAlgError):
+            return calibration
+        if rebuilt is None:
+            return calibration
+        rebuilt['camera_geometry_fingerprint'] = key
+        for name in ('excluded_lines', 'original_constraints', 'fit_tolerances'):
+            if name in calibration:
+                rebuilt[name] = calibration[name]
         self._scale_from_raw_cache = (key, calibration, rebuilt)
         return rebuilt
+
+    def refit_scale_evidence(self, cal, lines):
+        engine = cal['geometry_engine_version']
+        if engine == 'plane-v2':
+            return fit_planar_calibration(lines, cal.get('constraints'), pixel_corners=cal['measurement_roi_px'],
+                                          requested=cal['type'], **cal.get('fit_tolerances', {}))['calibration']
+        if engine == 'fixed-local-field-v2':
+            field = fixed_local_field(dict(cal, lines=lines), anchor_px=cal['field_anchor_px'],
+                                      domain_px=cal['field_domain_px'], softening_px=cal['field_softening_px'])
+            return field if field['field_domain_review'] == 'sampled_no_fold' else None
+        if len(lines) != 1:
+            return None
+        line, = lines
+        direction = cal.get('positive_direction_px', np.subtract(line['points'][-1], line['points'][0]))
+        sigma = cal.get('click_sigma_px', cal.get('diagnostics', {}).get('click_sigma_px', 1.))
+        ruler = ruler_line_calibration(line, positive_direction_px=direction, click_sigma_px=sigma)
+        if engine == 'ruler-line-v2':
+            return ruler
+        if engine == 'uniform-v2' and ruler['ruler_fit']['type'] == 'uniform_1d':
+            return normalize_calibration(dict(cal, lines=lines, mean=ruler['mean']))
+        if engine == 'restricted-ruler-v2':
+            plane = restricted_ruler_calibration(ruler['ruler_fit'], cross_direction_px=cal['cross_direction_px'],
+                cross_scale_px_per_cm=cal['cross_scale_px_per_cm'], cross_scale_reference_px=cal['cross_scale_reference_px'],
+                pixel_corners=cal['measurement_roi_px'])
+            plane['cross_scale_basis'] = cal.get('cross_scale_basis', '')
+            return plane
+        return None
 
     def scale_calibration_page_visible(self) -> bool:
         if not (
@@ -86,7 +120,11 @@ class OperationsScaleMixin:
         lines = (self.scale_pending_bars if self.scale_edit_active
                  else getattr(self.session, 'scale_calibration', {}).get('lines', [])
                  if isinstance(getattr(self.session, 'scale_calibration', None), dict) else [])
-        return int(lines[0].get('reference_frame', self.current_frame)) if lines else int(self.current_frame)
+        if lines:
+            return int(lines[0].get('reference_frame', self.current_frame))
+        if self.camera_motion_enable_check.isChecked() and self.camera_motion_keyframes:
+            return min(self.camera_motion_keyframes)
+        return 1
 
     def scale_lines_at_reference(self, lines, *, strict=False):
         saved = lines
@@ -104,6 +142,14 @@ class OperationsScaleMixin:
             projected = []
             for (x, y), observation in zip(line['points'], evidence):
                 if observation is not None:
+                    timeline = self.geometry_timeline()
+                    if any(observation.get(k) and timeline.get(k) and observation[k] != timeline[k]
+                           for k in ('width', 'height', 'video_sample_sha256')):
+                        raise ValueError('The video identity or dimensions have changed.')
+                    if observation.get('timestamp_source') == 'pts' and timeline['pts_us']:
+                        times = timeline['pts_us']
+                        if observation['frame'] > len(times) or times[observation['frame']-1] != observation['source_observation_pts']:
+                            raise ValueError('The source observation time has changed.')
                     raw_matrix = (self.camera_reference_matrix(observation['frame'], reference, expanded=False)
                                   if moving else matrix)
                     point = self.camera_canvas_transform_point(raw_matrix, *observation['source_px'])
@@ -453,6 +499,11 @@ class OperationsScaleMixin:
             "Scale metric: Abs {v0} | 1D proj. {v1} | Affine {v2}/3{v3} | Homography {v4}/5{v5} | Selected: {v6}",
             v0='✓' if absolute else '✗', v1=one_d, v2=ar, v3='', v4=hr, v5='', v6=tr(typ),
         )
+        if typ in ('projective_1d', 'local_field') and not calibration.get('geometry_engine_version'):
+            metric += ' · Legacy'
+        if self.scale_edit_active:
+            obs = self.geometry_observation((0, 0))
+            metric += f" · F{obs['frame']} · {obs['source_observation_pts']} µs · Ref {self.scale_reference_frame()}"
         self.scale_metric_status_label.setText(metric)
         n_lines = safe_int(diag.get("line_count"), 0) or 0
         n_lengths = safe_int(diag.get("length_count"), 0) or 0
@@ -758,7 +809,7 @@ class OperationsScaleMixin:
             QMessageBox.warning(self, tr("Invalid scale"), tr("The current Scale calibration does not define a valid positive px/cm scale."))
             return False
         new_payload = calibration_to_json_value(calibration, mean)
-        if isinstance(new_payload, dict) and new_payload.get('geometry_engine_version'):
+        if isinstance(new_payload, dict) and new_payload.get('geometry_engine_version') and new_payload.get('lines'):
             new_payload['camera_geometry_fingerprint'] = self.scale_camera_fingerprint()
         old_payload = calibration_to_json_value(
             self.scale_edit_baseline,
@@ -876,11 +927,19 @@ class OperationsScaleMixin:
         # New calibration lines intentionally have no default real length.
         reference = self.scale_reference_frame()
         points = [[cx, top], [cx, bottom]]
+        observations = [self.geometry_observation(p) for p in points]
         if self.scale_pending_space == "source":
-            points = [list(self.scale_space_point_from_source(x, y)) for x, y in points]
+            projected = [self.scale_space_point_from_source(x, y) for x, y in points]
+            if any(p is None for p in projected):
+                self.statusBar().showMessage(tr('Source frame · registration unavailable'))
+                return
+            points = [list(p) for p in projected]
         self.scale_pending_bars.append(
             {"id": self.next_scale_line_id(), "points": points,
-             "reference_frame": reference, "placement_frame": int(self.current_frame)}
+             "reference_frame": reference, "placement_frame": int(self.current_frame),
+             "created_frame": int(self.current_frame), "last_edited_frame": int(self.current_frame),
+             "created_timestamp_us": observations[0]["source_observation_pts"],
+             "raw_observations": observations if self.scale_pending_space == "source" else []}
         )
         self.scale_selected_point = None
         self.scale_selected_lines = []
@@ -978,13 +1037,17 @@ class OperationsScaleMixin:
             line["points"] = points
             self.scale_reline_middle_points(int(bar_index), fractions)
         if line["points"] != original_points:
+            line["last_edited_frame"] = int(self.current_frame)
+            line.setdefault("created_frame", line.get("placement_frame", int(self.current_frame)))
             line["placement_frame"] = int(self.current_frame)
             if self.scale_pending_space == 'source':
                 evidence = line.setdefault('raw_observations', [None] * len(points))
-                evidence[int(point_index)] = (dict(source_px=list(source_point), frame=int(self.current_frame))
+                if source_point is None:
+                    matrix = self.camera_reference_matrix(self.scale_reference_frame(), self.current_frame, expanded=False)
+                    source_point = self.camera_canvas_transform_point(matrix, x, y)
+                evidence[int(point_index)] = (self.geometry_observation(source_point)
                                               if source_point is not None else None)
-            if not (self.camera_motion_keyframes or self.camera_motion_by_frame):
-                line["reference_frame"] = int(self.current_frame)
+
         line.pop("fit",None)
         self.scale_text_user_dirty=False
         if interactive:
@@ -1223,7 +1286,9 @@ class OperationsScaleMixin:
         line["points"] = points
         if self.scale_pending_space == 'source':
             evidence = line.setdefault('raw_observations', [None] * (len(points) - 1))
-            evidence.insert(segment_index + 1, dict(source_px=list(source_point), frame=int(self.current_frame))
+            line.setdefault('created_frame', line.get('placement_frame', int(self.current_frame)))
+            line['placement_frame'] = line['last_edited_frame'] = int(self.current_frame)
+            evidence.insert(segment_index + 1, self.geometry_observation(source_point)
                             if source_point is not None else None)
         self.write_scale_length_map(line, new_lengths)
         self.scale_selected_point = (bar_index, segment_index + 1)

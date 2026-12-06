@@ -225,8 +225,10 @@ class GridOutputTests(unittest.TestCase):
                    (np.zeros((3, 3)), 'invalid frame')]
         for matrix, message in motions:
             options = dict(expanded_camera_canvas=True, camera_motion_by_frame={1: dict(homography=matrix)})
-            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
-                prepare_expanded_camera_canvas(options, 100, 80, 1)
+            result = prepare_expanded_camera_canvas(options, 100, 80, 1)
+            self.assertEqual(result['source_fallback_frames'], [] if message == 'pixel budget' else [1])
+            if message == 'pixel budget':
+                self.assertEqual((result['width'], result['height']), (100, 80))
         with self.assertRaisesRegex(ValueError, 'geometry is invalid'):
             prepare_expanded_camera_canvas(dict(expanded_camera_canvas=True, expanded_canvas_geometry=None), 100, 80, 1)
 
@@ -401,6 +403,31 @@ class GeometryGuiTests(unittest.TestCase):
             matrix = window.camera_reference_matrix(2, 3, expanded=True)
             np.testing.assert_allclose(matrix[:2, 2], [5.5, 0.])
 
+    def test_disabling_camera_keeps_clicks_and_display_in_source_pixels(self):
+        window = self.window
+        window.load_camera_motion_from_working_df(compact_override=dict(enabled=True, model='translation',
+            anchor_count=1, keyframes={'1': [[10., 10.]], '2': [[50., 10.]]}))
+        window.camera_motion_enable_check.setChecked(False)
+        np.testing.assert_allclose(window.camera_reference_matrix(1, 2, expanded=False), np.eye(3))
+
+    def test_per_point_observations_survive_normalization(self):
+        w = self.window
+        w.session.width, w.session.height, w.session.fps = 400, 300, 25
+        w.current_frame = 17
+        w.begin_scale_edit()
+        w.add_scale_bar()
+        w.current_frame = 20
+        w.move_scale_point_to(0, 0, 200, 70, source_point=(200.25, 70.5))
+        from core.scale_calibration import normalize_line
+        line = normalize_line(w.scale_pending_bars[0])
+        self.assertEqual(line['created_frame'], 17)
+        self.assertEqual(line['created_timestamp_us'], 640000)
+        self.assertEqual(line['placement_frame'], 20)
+        self.assertEqual(line['last_edited_frame'], 20)
+        self.assertEqual([o['source_observation_frame'] for o in line['raw_observations']], [20, 17])
+        self.assertEqual(line['raw_observations'][0]['source_observation_pts'], 760000)
+        w.cancel_scale_edit()
+
     def test_scale_saved_clicks_are_reprojected_from_their_own_frames(self):
         window = self.window
         payload = dict(enabled=True, model='translation', anchor_count=1,
@@ -409,13 +436,21 @@ class GeometryGuiTests(unittest.TestCase):
         evidence = [dict(source_px=[0., 20.], frame=1), dict(source_px=[160., 20.], frame=2)]
         line = dict(id='r', points=[[0., 20.], [120., 20.]], reference_frame=1, raw_observations=evidence,
                     lengths_cm=[dict(segment=0, cm=6.)])
-        window.session.scale_calibration = derive_calibration([line])
+        legacy = derive_calibration([line])
+        window.session.scale_calibration = legacy
         self.assertAlmostEqual(window.compact_scale_calibration()['mean'], 20.)
         window.camera_motion_keyframes[2] = [(60, 10)]
         window.invalidate_camera_motion_interpolator()
         revised = window.compact_scale_calibration()
         self.assertEqual(revised['lines'][0]['raw_observations'], evidence)
+        self.assertEqual(revised['lines'][0]['points'][1], [120., 20.])
+        from core.scale_calibration import ruler_line_calibration
+        updated = ruler_line_calibration(line, positive_direction_px=[1, 0])
+        updated['camera_geometry_fingerprint'] = 'prior'
+        window.session.scale_calibration = updated
+        revised = window.compact_scale_calibration()
         self.assertEqual(revised['lines'][0]['points'][1], [110., 20.])
+        self.assertEqual(revised['camera_geometry_fingerprint'], window.scale_camera_fingerprint())
 
     def test_scale_model_entry_and_cancel_assumption(self):
         w = self.window

@@ -83,6 +83,9 @@ class OperationsMarkersMixin:
         types = QPushButton(tr('Types'))
         types.clicked.connect(self.open_marker_types)
         controls.addWidget(types)
+        self.marker_direction_button = QPushButton(tr('Direction'))
+        self.marker_direction_button.clicked.connect(self.edit_marker_direction)
+        controls.addWidget(self.marker_direction_button)
         controls.addStretch(1)
         layout.addWidget(group)
         table = self.marker_table = ToggleSelectionTable(2, 0, panel)
@@ -298,13 +301,41 @@ class OperationsMarkersMixin:
         self.canvas.update()
         self.update_marker_table()
 
+    def edit_marker_direction(self):
+        from PySide6.QtWidgets import QInputDialog
+        column = self.selected_marker_column()
+        if column < 0:
+            return
+        key = self._marker_columns[column]
+        row = next((r for r in self.visible_markers() if r['key'] == key), None)
+        value = marker_value(self.session, key)
+        if key == 'origin' or not row or row['kind'] != 'coordinate' or not isinstance(value, dict):
+            return
+        text, accepted = QInputDialog.getText(self, tr('Direction'),
+            tr('Direction endpoint x, y on the marker frame. Leave empty to clear.'),
+            text=', '.join(map(str, value.get('direction_px', []))))
+        if not accepted:
+            return
+        revised = dict(value)
+        revised.pop('direction_px', None)
+        if text.strip():
+            try:
+                x, y = map(float, text.split(','))
+                if not math.isfinite(x+y) or (x, y) == (value['x'], value['y']):
+                    raise ValueError
+            except ValueError:
+                QMessageBox.warning(self, tr('Direction'), tr('Invalid marker'))
+                return
+            revised['direction_px'] = [x, y]
+        self.apply_marker_value(row, revised)
+
     def pick_marker(self, x, y):
         key = self.picking_marker_key
         if key is None:
             return False
         row = next(row for row in self.visible_markers() if row['key'] == key)
         if row['kind'] == 'coordinate':
-            self._marker_draft = dict(x=round(x), y=round(y), frame=int(self.current_frame))
+            self._marker_draft = dict(x=float(x), y=float(y), **self.geometry_observation((x, y)))
         else:
             hits = self.session.hit_test(self.current_frame, x, y)
             self._marker_draft = safe_int(hits[0].get('track_id'), None) if hits else None
