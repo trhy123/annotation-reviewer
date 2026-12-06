@@ -241,11 +241,26 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
             if isinstance(cal, dict) and cal['type'] == 'ruler_1d':
                 from app.i18n import tr
                 label += ' · ' + tr('Along ruler')
-            baseline = add_text(block, label, x=max(0., delta[0])+8)
-            block['bar'] = (QPointF(0, baseline-5), QPointF(delta[0], baseline-5+delta[1]))
-            if block['style']['position'] == HUD_DEFAULTS['scale']['position']:
+            beside = max(0., delta[0]) + 8
+            measured_position = block['style']['position'] == HUD_DEFAULTS['scale']['position']
+            baseline = add_text(block, label, x=0 if measured_position else beside)
+            bar_start = QPointF(0, baseline-5)
+            if measured_position:
                 x, y = (start-np.asarray(viewport[:2])) * display_scale
-                block['measured_position'] = (x, y-baseline+5)
+                # Place the label independently so a crop never shifts the measured endpoints.
+                left = x + beside
+                top = y - baseline + 5
+                if left + block['width'] > width - 4:
+                    left = x + min(0., delta[0]) - 8 - block['width']
+                if left < 4:
+                    left = max(4., min(x, width - block['width'] - 4))
+                    top = y + min(0., delta[1]) - block['height'] - 8
+                    if top < 4:
+                        top = y + max(0., delta[1]) + 8
+                top = max(4., min(top, height - block['height'] - 4))
+                block['measured_position'] = (left, top)
+                bar_start = QPointF(x-left, y-top)
+            block['bar'] = (bar_start, bar_start + QPointF(*delta))
         elif name == 'camera':
             motion = camera or {}
             label = str(motion.get('keyframe_label', '') or '')

@@ -57,6 +57,22 @@ class HudLayoutTests(unittest.TestCase):
             self.assertFalse(bar.adjusted(-4, -4, 4, 4).intersects(blocks[name]['rect']))
         self.assertFalse(blocks['counts']['rect'].intersects(blocks['frame']['rect']))
 
+    def test_edge_of_expanded_camera_crop_keeps_units_and_measured_endpoints(self):
+        from rendering.hud_renderer import viewport_scale_bar
+
+        content = [(286, 0), (512, 0), (512, 384), (286, 384)]
+        info = dict(scale=50, width=512, height=384, scale_content=content)
+        start, end, cm = viewport_scale_bar(50, (0, 0, 512, 384), 1, content=content)
+        blocks = hud_layout(512, 384, 1202, 1717, info, {'bee': 0, 'hornet': 1})
+        scale = next(block for block in blocks if block['name'] == 'scale')
+        self.assertEqual(scale['texts'][0][2], f'{cm:g} cm')
+        self.assertGreaterEqual(scale['rect'].left(), 0)
+        self.assertLessEqual(scale['rect'].right(), 512)
+        for offset, expected in zip(scale['bar'], (start, end)):
+            point = scale['rect'].topLeft() + offset
+            self.assertAlmostEqual(point.x(), expected[0])
+            self.assertAlmostEqual(point.y(), expected[1])
+
     def test_top_and_bottom_priorities_have_no_overlap(self):
         for vertical in ('T', 'B'):
             blocks = self.layout(dict(scale=False, camera=False,
