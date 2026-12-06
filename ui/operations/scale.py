@@ -345,7 +345,7 @@ class OperationsScaleMixin:
                     cross_scale_reference_px=tuple(map(float, options['reference'].split(','))), pixel_corners=corners)
                 calibration['cross_scale_basis'] = options['basis'].strip()
         except (TypeError, ValueError) as exc:
-            QMessageBox.warning(self, tr(title), str(exc))
+            QMessageBox.warning(self, tr(title), tr(str(exc)))
             return
         self.scale_pending_bars = [line]
         self.preview_reviewed_scale(calibration)
@@ -373,7 +373,7 @@ class OperationsScaleMixin:
             lines = self.scale_lines_at_reference(self.scale_pending_bars, strict=True)
             result = fit_planar_calibration(lines, self.scale_pending_constraints, pixel_corners=corners, **settings)
         except ValueError as exc:
-            QMessageBox.warning(self, tr('Review 2D fit'), str(exc))
+            QMessageBox.warning(self, tr('Review 2D fit'), tr(str(exc)))
             return
         self.scale_pending_bars = lines
         if result['calibration'] is None:
@@ -412,7 +412,7 @@ class OperationsScaleMixin:
             current = dict(type='local_field', lines=lines, constraints=self.scale_pending_constraints)
             revised = fixed_local_field(current, anchor_px=rect[:2], domain_px=rect)
         except ValueError as exc:
-            QMessageBox.information(self, tr('Fix local field origin'), str(exc))
+            QMessageBox.information(self, tr('Fix local field origin'), tr(str(exc)))
             return
         if revised['field_domain_review'] != 'sampled_no_fold':
             QMessageBox.information(self, tr('Fix local field origin'), tr('The local field folds or is invalid in the source image.'))
@@ -792,7 +792,7 @@ class OperationsScaleMixin:
                 try:
                     calibration = self.selected_scale_fit()
                 except ValueError as exc:
-                    QMessageBox.warning(self, tr('Review Scale'), str(exc))
+                    QMessageBox.warning(self, tr('Review Scale'), tr(str(exc)))
                     return False
                 if calibration is None:
                     return False

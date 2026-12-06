@@ -123,6 +123,8 @@ With multiple references, **Auto** tests the simplest compatible plane on Apply.
 
 **Geometry revision** shows historical evidence, missing observations and proposed changes. Save a revision to a new file. Restore the previous geometry to reproduce earlier measurements. Recheck the model whenever an anchor or the source video changes.
 
+Zooming or panning recalculates the HUD scale bar within the visible measurement region. Export uses the output crop. A centimeter label requires a usable physical distance between the two bar endpoints. In Ruler 1D mode the bar follows the ruler direction. A source-fallback frame displays its registration status and hides overlays that require registered centimeters.
+
 ## 9.10 Camera and Fixed canvas
 
 Camera uses background anchors to map positions between frames. Fixed canvas places the transformed images on a common canvas so that the background stays stable. Scale then converts image distances to centimeters. Calibration bars, the coordinate origin, and target annotations therefore need to use the same Camera transformation.

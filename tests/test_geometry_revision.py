@@ -208,7 +208,8 @@ class DocumentationTests(unittest.TestCase):
                 for key in keys:
                     self.assertIn(key, text, (chapter, lang, key))
         translations = json.loads((root / 'translations/zh_CN.json').read_text('utf8'))[1]
-        for label in ('Camera review settings', 'Geometry revision', 'Ruler 1D', 'Ruler-based 2D', 'Local field'):
+        for label in ('Camera review settings', 'Geometry revision', 'Ruler 1D', 'Ruler-based 2D', 'Local field',
+                      'Review 2D fit', 'ROI model disagreement', 'Expanded Camera preview exceeds the pixel budget.'):
             self.assertTrue(translations.get(label), label)
 
 

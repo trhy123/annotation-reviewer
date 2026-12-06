@@ -3174,6 +3174,25 @@
     "Direction endpoint x, y on the marker frame. Leave empty to clear.": "输入参考点观测帧上的方向终点 x, y。留空清除。",
     "Along ruler": "沿标尺",
     "Source frame · registration unavailable": "源帧 · 无法注册",
-    "Keep source frames where registration failed?": "无法注册的帧保留源画面并继续吗？"
+    "Keep source frames where registration failed?": "无法注册的帧保留源画面并继续吗？",
+    "2D fit ready. Apply to save this Scale revision.": "二维标定拟合完成。点击“应用”保存本次标尺修订。",
+    "Camera evidence changed. Review Scale again before applying.": "Camera 锚点或模型已更改，请重新审核标尺后再应用。",
+    "Compatible models disagree in the image. Add a control in the area of disagreement.": "候选模型在图像中的预测有分歧。请在分歧区域增加已知控制条件。",
+    "Exploratory fixed field ready. Apply to save this Scale revision.": "探索性固定尺度场已就绪。点击“应用”保存本次修订。",
+    "Fix local field origin": "固定局部尺度场的积分原点",
+    "Measurement rectangle in Scale reference pixels": "测量矩形（标尺参考帧像素）",
+    "Outside measurement rectangle in sampled centres": "抽样中心位于测量矩形外的数量",
+    "Review 2D fit": "审核二维拟合",
+    "Review Scale": "审核标尺",
+    "The constraints do not support a 2D calibration at the current tolerances.": "在当前容差下，已有约束无法确定二维标定。",
+    "The local field folds or is invalid in the source image.": "局部尺度场在源图像内发生折叠或存在无效区域。",
+    "Use one measured ruler for this model.": "此模型需要一条已输入实测长度的标尺。",
+    "Expanded Camera preview exceeds the pixel budget.": "Camera 扩展预览画布超过像素预算。",
+    "ROI model disagreement": "测量区域内模型预测分歧",
+    "Added camera keyframe at frame {v0}.": "已在第 {v0} 帧添加 Camera 关键帧。",
+    "This Boutlist review targets a legacy CSV. Save As to SQLite and update annotation_file before continuing.": "此 Boutlist 条目指向旧 CSV。请另存为 SQLite 并更新 annotation_file 后继续。",
+    "A ruler observation has no valid Camera registration.": "该标尺观测缺少有效的 Camera 注册。",
+    "Enter a finite rectangle as left, top, right, bottom in Scale reference pixels.": "请输入标尺参考帧像素坐标中的左、上、右、下边界，各值必须有限。",
+    "Describe the evidence or assumption for the cross-axis scale.": "请说明横向比例的测量依据或假设。"
   }
 ]
