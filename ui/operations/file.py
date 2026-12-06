@@ -2324,11 +2324,12 @@ class OperationsFileMixin:
         else:
             filters = "SQLite result (*.sqlite)"
             if save_as:
-                filters += ";;Legacy CSV (*.csv)"
+                filters += ";;Legacy CSV (*.csv);;Registered metric CSV (*.csv)"
             out_path, selected_filter = QFileDialog.getSaveFileName(self, tr("Save annotations"), str(default_path), tr(filters))
         if not out_path:
             return
-        csv_export = save_as and (Path(out_path).suffix.lower() == '.csv' or selected_filter == 'Legacy CSV (*.csv)')
+        registered_csv = save_as and selected_filter in ('Registered metric CSV (*.csv)', tr('Registered metric CSV (*.csv)'))
+        csv_export = save_as and (registered_csv or Path(out_path).suffix.lower() == '.csv' or selected_filter == 'Legacy CSV (*.csv)')
         if csv_export:
             out_path = str(Path(out_path).with_suffix('.csv'))
         elif Path(out_path).suffix.lower() not in {'.sqlite', '.sqlite3', '.db'}:
@@ -2474,6 +2475,7 @@ class OperationsFileMixin:
             replace_existing=replace_existing,
             save_gate=save_gate,
             prepare_snapshot=prepare_snapshot,
+            registered_csv=registered_csv,
         )
         worker.moveToThread(thread)
         relay = AnnotationSaveGuiRelay(self)

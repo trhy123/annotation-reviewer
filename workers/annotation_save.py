@@ -48,10 +48,11 @@ class AnnotationSaveWorker(CsvSaveWorker):
     stageChanged = Signal(str)
     cancelled = Signal()
 
-    def __init__(self, *args, save_gate=None, prepare_snapshot=None, **kwargs):
+    def __init__(self, *args, save_gate=None, prepare_snapshot=None, registered_csv=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.save_gate = save_gate if save_gate is not None else SaveGate()
         self.prepare_snapshot = prepare_snapshot
+        self.registered_csv = registered_csv
 
     def report_stage(self, stage):
         if stage == 'write':
@@ -88,7 +89,7 @@ class AnnotationSaveWorker(CsvSaveWorker):
                             frames.dropna().astype(int), self.camera_payload.get('keyframes', {}),
                             int(self.camera_payload.get('anchor_count', 1)),
                             mode=self.camera_payload.get("model", "auto"), threshold=self.camera_payload.get("threshold", 1),
-                            geometry_engine_version=geometry_version,
+                            geometry_engine_version=geometry_version, review=self.camera_payload.get('review'),
                         )
                     for column, axis in (('camera_motion_dx', 0), ('camera_motion_dy', 1)):
                         offsets = frames.map({int(f): v[axis] for f, v in motion.items()})
@@ -105,7 +106,8 @@ class AnnotationSaveWorker(CsvSaveWorker):
                 stored.update(snapshot.store_metadata)
             snapshot.store_metadata = stored
             if self.output_path.suffix.lower() == '.csv':
-                result = snapshot.export_legacy_csv(self.output_path, progress=self.report_stage)
+                result = snapshot.export_legacy_csv(self.output_path, progress=self.report_stage,
+                                                    registered=self.registered_csv)
             else:
                 result = snapshot.save_edited_as(self.output_path, history_entries=self.history_entries,
                                                 copy_working=False, replace_existing=self.replace_existing,

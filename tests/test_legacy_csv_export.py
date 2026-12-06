@@ -154,6 +154,54 @@ class LegacyCsvExportTests(unittest.TestCase):
         self.assertEqual(list(self.root.glob('*.tmp')), [])
         self.assertFalse(self.output.with_suffix('.metadata.json').exists())
 
+    def test_second_replace_failure_restores_the_old_export_pair(self):
+        import os
+
+        csv, _, sidecar = self.session.export_legacy_csv(self.output)
+        original = {p: p.read_bytes() for p in (csv, sidecar)}
+        replace = os.replace
+
+        def fail_sidecar(source, target):
+            if target == sidecar:
+                raise OSError('sidecar replace failed')
+            return replace(source, target)
+
+        with patch('core.csv_snapshot.os.replace', side_effect=fail_sidecar):
+            with self.assertRaisesRegex(OSError, 'sidecar replace failed'):
+                self.session.export_legacy_csv(self.output)
+        self.assertEqual({p: p.read_bytes() for p in (csv, sidecar)}, original)
+        self.assertFalse(list(self.root.glob('*.tmp')))
+        self.assertFalse(list(self.root.glob('*.bak')))
+
+    def test_registered_export_adds_coordinates_qc_and_bound_metadata(self):
+        import importlib.util
+
+        reader_path = Path(__file__).resolve().parents[1] / 'examples' / 'analysis_example' / 'utils' / 'readers.py'
+        spec = importlib.util.spec_from_file_location('registered_reader_check', reader_path)
+        reader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reader)
+        self.session.add_command(EditCommand('set_scale_calibration', dict(scale_calibration={
+            'type': 'affine', 'geometry_engine_version': 'plane-v2', 'mean': 10.,
+            'matrix_px_to_cm': [[.1, 0, 0], [0, .1, 0], [0, 0, 1]],
+            'measurement_roi_px': [[0, 0], [12, 0], [12, 30], [0, 30]],
+        })))
+        csv, _, sidecar = self.session.export_legacy_csv(self.output, registered=True)
+        table = pd.read_csv(csv)
+        self.assertNotIn('x_cm', table)
+        self.assertEqual(table.metric_status.tolist(), ['valid', 'valid', 'outside_measurement_domain'])
+        self.assertAlmostEqual(table.registered_x_cm.iloc[1], 1.2)
+        self.assertTrue(pd.isna(table.registered_x_cm.iloc[2]))
+        consumed = reader.load_trajectory(csv)
+        self.assertEqual(consumed.coordinate_unit.unique().tolist(), ['cm'])
+        self.assertEqual(consumed.point_valid.tolist(), [True, True, False])
+        old = sidecar.read_bytes()
+        self.session.export_legacy_csv(self.output, registered=True)
+        sidecar.write_bytes(old)
+        with self.assertRaisesRegex(ValueError, 'different exports'):
+            reader.load_trajectory(csv)
+        with self.assertRaisesRegex(ValueError, 'different exports'):
+            self.session.load_annotation(csv)
+
     def test_sparse_snapshot_cannot_be_exported_as_full_csv(self):
         self.session._full_save_generation = 0
         self.session._source_provenance_needs_upgrade = False

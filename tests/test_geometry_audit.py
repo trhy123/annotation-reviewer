@@ -8,7 +8,7 @@ import pandas as pd
 
 from core.annotation_geometry import registered_export_coordinates
 from core.camera_geometry import (
-    CAMERA_ENGINE_V2, expanded_motion_bounds, inverse_camera_matrices, projection_domain_mask,
+    CAMERA_ENGINE_V2, CAMERA_REVIEW_POLICY, expanded_motion_bounds, inverse_camera_matrices, projection_domain_mask,
     review_camera_models, saved_camera_motion, transform_points_homography,
 )
 from core.scale_calibration import (
@@ -57,6 +57,29 @@ class SavedCameraTests(unittest.TestCase):
         self.assertEqual(review['status'], 'model_ambiguous')
         self.assertFalse(review['candidates']['perspective']['has_redundant_anchors'])
         self.assertEqual(set(review_camera_models(ref, current, mode='translation', **options)['candidates']), {'translation'})
+
+    def test_saved_reviewed_auto_resists_one_outlier_and_uses_supported_rotation(self):
+        from workers.csv_save import expand_camera_motion_for_save
+
+        ref = np.array([[10., 10.], [90., 10.], [90., 90.], [10., 90.], [50., 50.], [30., 60.]])
+        review = dict(policy=CAMERA_REVIEW_POLICY, roi_px=[[0, 0], [100, 0], [100, 100], [0, 100]],
+                      observation_sigma_px=.3, max_disagreement_px=1.)
+        delta = [.35, 1.3]
+        angle = np.array([[1.02, -.06], [.06, 1.02]])
+        translated = ref + delta
+        translated[-1] += [15, 10]
+        for model, linear, points in (('translation', np.eye(2), translated),
+                                      ('similarity', angle, ref @ angle.T + delta)):
+            keyframes = {1: ref.tolist(), 3: points.tolist()}
+            payload = dict(enabled=True, anchor_count=6, geometry_engine_version=CAMERA_ENGINE_V2,
+                           model='auto', keyframes=keyframes, review=review)
+            motion = saved_camera_motion(payload)
+            self.assertEqual(motion.reviewed_model(), model)
+            np.testing.assert_allclose(motion.matrix(2)[:2, :2], (linear + np.eye(2)) / 2, atol=1e-10)
+            np.testing.assert_allclose(motion.matrix(3)[:2, 2], delta, atol=1e-10)
+            expanded = expand_camera_motion_for_save([1, 2, 3], keyframes, 6,
+                geometry_engine_version=CAMERA_ENGINE_V2, review=review)
+            np.testing.assert_allclose(list(expanded.values()), motion.matrices([1, 2, 3])[:, :2, 2])
 
 
 class FixedCalibrationTests(unittest.TestCase):
@@ -271,6 +294,7 @@ class GeometryGuiTests(unittest.TestCase):
         from ui.window import MainWindow
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
+        self.project_folder = Path(directory.name)
         settings = Path(directory.name) / 'settings.ini'
         ini = QSettings(str(settings), QSettings.Format.IniFormat)
         ini.setValue('recovery/enabled', '0')
@@ -297,6 +321,69 @@ class GeometryGuiTests(unittest.TestCase):
         window._camera_geometry_version = 'reviewer-integer-v1'
         window.restore_camera_state(saved)
         self.assertAlmostEqual(window.trail_camera_motion().matrix(3)[0, 2], .44)
+
+    def test_new_project_review_is_used_by_canvas_and_roundtrips(self):
+        window = self.window
+        window.session.width, window.session.height = 100, 100
+        window.reset_project_camera_controls()
+        self.assertEqual(window.camera_geometry_version(), CAMERA_ENGINE_V2)
+        window.set_widget_value_quietly(window.camera_motion_enable_check, True)
+        window.camera_motion_keyframes = {1: [(20.1, 20.2)], 3: [(20.54, 20.38)]}
+        window.recompute_camera_motion_from_keyframes(refresh=False)
+        payload = window.compact_camera_state()
+        self.assertEqual(payload['review']['policy'], CAMERA_REVIEW_POLICY)
+        expected = saved_camera_motion(payload).matrix(2)
+        np.testing.assert_allclose(window.camera_motion_matrix_for_frame(2), expected)
+        np.testing.assert_allclose(expected[:2, 2], [.22, .09], atol=1e-12)
+        window.load_camera_motion_from_working_df(compact_override=payload)
+        np.testing.assert_allclose(window.camera_motion_matrix_for_frame(2), expected)
+        window.load_camera_motion_from_working_df(compact_override=dict(enabled=True, keyframes=payload['keyframes']))
+        self.assertNotIn('review', window.compact_camera_state())
+        self.assertEqual(window.camera_geometry_version(), 'reviewer-integer-v1')
+
+    def test_ruler_gui_applies_one_dimension_and_an_explicit_restricted_plane(self):
+        from core.annotation_store import ResultStore
+        from core.reviewer_core import V5AnnotationSession
+        from core.scale_calibration import ruler_axis_positions
+
+        window = self.window
+        path = self.project_folder / 'scale.sqlite'
+        rows = pd.DataFrame(dict(frame=[1], track_id=[1], x=[20.], y=[180.], w=[8.], h=[8.],
+                                 detected=[1], confidence=[100.], **{'class': ['bee']}))
+        with ResultStore(path) as store:
+            store.save(rows, metadata_values={})
+        window.session.load_annotation(path)
+        window.begin_scale_edit()
+        points = [[20., 30.], [20., 180.], [20., 245.]]
+        window.scale_pending_bars = [dict(id='r', points=points, reference_frame=1,
+            lengths_cm=[dict(segment=0, cm=15.), dict(segment=1, cm=5.)])]
+        self.assertTrue(window.apply_scale_edit())
+        ruler = window.session.scale_calibration
+        self.assertEqual(ruler['geometry_engine_version'], 'ruler-line-v2')
+        np.testing.assert_allclose(ruler_axis_positions(ruler, points), [0, 15, 20], atol=1e-9)
+        self.assertFalse(np.isfinite(pixels_to_metric(ruler, np.array(points))).any())
+        window.begin_scale_edit()
+        settings = dict(mode=1, direction=0, sigma='1', angle='0', scale='10', reference='20,30',
+                        basis='Synthetic assumption', roi='0,0,200,300')
+        with patch.object(window, 'scale_review_options', return_value=settings):
+            window.review_ruler_btn.click()
+        self.assertTrue(window.apply_scale_edit())
+        saved = self.project_folder / 'plane.sqlite'
+        window.session.save_edited_as(saved)
+        reopened = V5AnnotationSession()
+        reopened.load_annotation(saved)
+        plane = reopened.scale_calibration
+        self.assertEqual(plane['geometry_engine_version'], 'restricted-ruler-v2')
+        self.assertEqual(plane['cross_scale_basis'], 'Synthetic assumption')
+        metric = pixels_to_metric(plane, np.array([*points, [500., 500.]]), origin_px=(20., 30.))
+        np.testing.assert_allclose(metric[:3, 1], [0., 15., 20.], atol=1e-9)
+        self.assertTrue(np.isnan(metric[3]).all())
+        window.load_camera_motion_from_working_df(compact_override=dict(enabled=True, anchor_count=1,
+            keyframes={'1': [[9., 7.]], '2': [[12., 7.]]}))
+        self.assertTrue(window.scale_revision_stale(plane))
+        self.assertIsNone(window.scale_calibration_for_display(plane, 2))
+        self.assertEqual(calibration_to_json_value(window.current_committed_scale_calibration())['matrix_px_to_cm'],
+                         calibration_to_json_value(plane)['matrix_px_to_cm'])
 
     def test_scale_reference_uses_the_displayed_canvas_or_source_frame(self):
         window = self.window

@@ -278,8 +278,10 @@ class Frame_PresenterMixin:
             self.canvas.set_axis_origin_point(axis_origin_point)
             self.canvas.coordinate_markers = coordinate_markers
             if self.camera_motion_enable_check.isChecked():
-                video_info['scale_calibration'] = self.scale_calibration_for_display(
-                    self.current_committed_scale_calibration(), frame_id)
+                calibration = self.scale_calibration_for_display(self.current_committed_scale_calibration(), frame_id)
+                video_info['scale_calibration'] = calibration
+                if calibration is None:
+                    video_info.update(scale=None, scale_px_per_cm=None)
                 if self.camera_expanded_canvas_enabled():
                     geometry = self.camera_canvas_geometry(frame_id=frame_id)
                     if geometry is not None:

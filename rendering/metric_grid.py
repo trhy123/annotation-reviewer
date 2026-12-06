@@ -6,7 +6,9 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainterPath, QPen, QTransform
 
 from core.camera_geometry import projection_domain_mask, transform_points_homography
-from core.scale_calibration import axis_ticks, calibration_local_scale, calibration_mean_scale, grid_polylines, planar_calibration_matrix
+from core.scale_calibration import (axis_ticks, calibration_local_scale, calibration_mean_scale,
+                                    calibration_measurement_domain, clip_calibration_roi, grid_polylines,
+                                    planar_calibration_matrix)
 
 
 def _rect_corners(rect):
@@ -77,23 +79,21 @@ class MetricGridPathCache:
         return QTransform(*transform.T.ravel()).map(path)
 
 
-def _clip_axis(line, rect):
-    """Return the part of an infinite projective line on the output canvas."""
-    a, b, c = line
-    points = []
-    if abs(b) > 1e-12:
-        for x in (rect.left(), rect.right()):
-            y = -(a * x + c) / b
-            if rect.top() <= y <= rect.bottom():
-                points.append((x, y))
-    if abs(a) > 1e-12:
-        for y in (rect.top(), rect.bottom()):
-            x = -(b * y + c) / a
-            if rect.left() <= x <= rect.right() and (x, y) not in points:
-                points.append((x, y))
+def _clip_axis(line, polygon):
+    """Return the segment of a display-space axis inside the visible polygon."""
+    next_points = np.roll(polygon, -1, axis=0)
+    a = polygon @ line[:2] + line[2]
+    b = np.roll(a, -1)
+    crosses = a * b < 0
+    fraction = a[crosses] / (a[crosses] - b[crosses])
+    points = np.vstack((polygon[np.abs(a) <= 1e-9],
+                        polygon[crosses] + fraction[:, None] * (next_points - polygon)[crosses]))
     if len(points) < 2:
         return None
-    return (*points[0], *points[1])
+    along = points @ [-line[1], line[0]]
+    if along.max() - along.min() <= 1e-9:
+        return None
+    return (*points[along.argmin()], *points[along.argmax()])
 
 
 def metric_axis_geometry(calibration, origin, transform, rect, choose_step, tick_half):
@@ -116,16 +116,21 @@ def metric_axis_geometry(calibration, origin, transform, rect, choose_step, tick
         if math.isfinite(scale) and scale > 0:
             step = choose_step(scale)
     plane = planar_calibration_matrix(calibration)
+    corners = np.asarray(_rect_corners(rect))
     if plane is not None:
         version = calibration.get('geometry_engine_version') if isinstance(calibration, dict) else None
         y_sign = 1 if version in {'restricted-ruler-v2', 'plane-v2'} else -1
-        return _planar_axis_geometry(plane, origin, transform, inverse, rect, step, tick_half, y_sign)
+        visible = clip_calibration_roi(calibration, visible)
+        if len(visible) < 3:
+            return [], []
+        polygon = transform_points_homography(visible, transform)
+        return _planar_axis_geometry(plane, origin, transform, inverse, polygon, step, tick_half, y_sign)
     for horizontal, line in ((True, (0., 1., -oy)), (False, (1., 0., -ox))):
         projected_line = inverse.T @ line
         norm = math.hypot(*projected_line[:2])
         if norm <= 1e-12:
             continue
-        segment = _clip_axis(projected_line / norm, rect)
+        segment = _clip_axis(projected_line / norm, corners)
         if segment is None:
             continue
         axes.append(segment)
@@ -139,21 +144,21 @@ def metric_axis_geometry(calibration, origin, transform, rect, choose_step, tick
             continue
         points = [(pos, oy) if horizontal else (ox, pos) for pos, _ in values]
         projected = transform_points_homography(points, transform)
+        inside = calibration_measurement_domain(calibration, points)
         dx, dy = projected_line[:2] * (tick_half / norm)
-        for (x, y), (_, value) in zip(projected, values):
-            if rect.left() <= x <= rect.right() and rect.top() <= y <= rect.bottom():
+        for (x, y), (_, value), valid in zip(projected, values, inside):
+            if valid and rect.left() <= x <= rect.right() and rect.top() <= y <= rect.bottom():
                 ticks.append(((x - dx, y - dy, x + dx, y + dy), (x, y), value, horizontal))
     return axes, ticks
 
 
-def _planar_axis_geometry(matrix, origin, transform, inverse, rect, step, tick_half, y_sign):
+def _planar_axis_geometry(matrix, origin, transform, inverse, polygon, step, tick_half, y_sign):
     origin_cm = transform_points_homography([origin], matrix)[0]
     if not np.isfinite(origin_cm).all():
         return [], []
     image_to_cm = (matrix - np.outer([*origin_cm, 0.], matrix[2])) @ inverse
-    corners = _rect_corners(rect)
     origin_image = transform_points_homography([origin], transform)[0]
-    if not projection_domain_mask([image_to_cm], [*corners, origin_image])[0]:
+    if not projection_domain_mask([image_to_cm], [*polygon, origin_image])[0]:
         return [], []
     cm_to_image = np.linalg.inv(image_to_cm)
     axes, ticks = [], []
@@ -162,7 +167,7 @@ def _planar_axis_geometry(matrix, origin, transform, inverse, rect, step, tick_h
         norm = np.linalg.norm(line[:2])
         if norm <= 1e-12:
             continue
-        segment = _clip_axis(line / norm, rect)
+        segment = _clip_axis(line / norm, polygon)
         if segment is None:
             continue
         axes.append(segment)

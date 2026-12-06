@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+import hashlib
 import math
 import re
 import sqlite3
@@ -69,13 +70,18 @@ def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None):
 def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_origin=None):
     """Read Reviewer CSV and optional <stem>.metadata.json sidecar."""
     path = Path(path)
-    df = pd.read_csv(path, encoding="utf-8-sig", low_memory=False, dtype={"track_id": "string"})
     sidecar = Path(metadata_path) if metadata_path else path.with_suffix(".metadata.json")
     meta = {}
     if metadata_path is not None or sidecar.is_file():
         meta = json.loads(sidecar.read_text(encoding="utf-8-sig"))
         if not isinstance(meta, dict):
             raise ValueError("The CSV metadata sidecar must contain a JSON object.")
+    with path.open('rb') as source:
+        if 'csv_sha256' in meta:
+            if hashlib.file_digest(source, 'sha256').hexdigest() != meta['csv_sha256']:
+                raise ValueError('CSV and metadata JSON belong to different exports.')
+            source.seek(0)
+        df = pd.read_csv(source, encoding="utf-8-sig", low_memory=False, dtype={"track_id": "string"})
     # Reviewer writes its current compact fields into the first populated row.
     # Match the application's precedence when this CSV traveled without its sidecar.
     for key, kind in COMPACT_FIELDS.items():
@@ -86,10 +92,46 @@ def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_orig
             if isinstance(payload, kind) and not isinstance(payload, bool):
                 meta[key] = payload
                 break
+    video = meta.get('info_video')
+    snapshot_id = video.get('csv_snapshot_id') if isinstance(video, dict) else None
+    if snapshot_id and (metadata_path is not None or sidecar.is_file()) and snapshot_id != meta.get('csv_snapshot_id'):
+        raise ValueError('CSV and metadata JSON belong to different exports.')
+    if isinstance(video, dict) and 'metric_coordinate_contract' in video and 'metric_coordinate_contract' in meta:
+        if video['metric_coordinate_contract'] != meta['metric_coordinate_contract']:
+            raise ValueError('Embedded and sidecar coordinate contracts disagree.')
     if isinstance(meta.get("info_video"), dict) and isinstance(meta.get("info_points"), dict):
         meta.setdefault("frame_numbering", "decoded_order_1_based")
     return normalize_rows(df, meta, source_format="annotation_reviewer_csv", source_path=path,
                           assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin)
+
+
+def _coordinate_fingerprint(data):
+    payload = json.dumps(data, sort_keys=True, ensure_ascii=True, separators=(',', ':'), allow_nan=False)
+    return hashlib.sha256(payload.encode('ascii')).hexdigest()
+
+
+def _registered_coordinates(rows, basis, metadata):
+    columns = {'metric_contract_id', 'metric_status', 'registered_x_cm', 'registered_y_cm', 'registered_ruler_s_cm'}
+    if not isinstance(basis, dict) or basis.get('version') != 2 or not columns <= set(rows.columns):
+        raise ValueError('Registered rows require a complete version 2 coordinate contract.')
+    evidence = basis.get('scale')
+    if (basis.get('unit') not in {'cm', 'cm_along_ruler', 'pixel_only'}
+            or basis.get('space') not in {'registered_hive', 'stable_image_origin', 'ruler_axis'}
+            or basis.get('position') != 'projected_source_box_center' or basis.get('smoothing') != 'none'
+            or not isinstance(evidence, dict) or not evidence.get('quality') or not basis.get('axes')):
+        raise ValueError('Unsupported registered coordinate definition.')
+    contract_id = _coordinate_fingerprint({key: value for key, value in basis.items() if key != 'id'})
+    if contract_id != basis.get('id') or not rows['metric_contract_id'].fillna('').eq(contract_id).all():
+        raise ValueError('Registered rows do not match the coordinate contract.')
+    camera = metadata.get('camera_anchor_keyframes') or {}
+    camera_evidence = {key: camera[key] for key in ('enabled', 'keyframes', 'model', 'threshold', 'anchor_count',
+                       'geometry_engine_version', 'review') if key in camera}
+    enabled = camera_evidence.pop('enabled', bool(camera_evidence.get('keyframes')))
+    if (basis['scale_evidence_sha256'] != _coordinate_fingerprint(metadata.get('scale_calibration'))
+            or basis['camera_evidence_sha256'] != _coordinate_fingerprint(
+                camera_evidence if enabled and camera_evidence.get('keyframes') else {})):
+        raise ValueError('The Camera or Scale evidence has changed since registration.')
+    return basis['unit'] == 'cm'
 
 
 def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False, fps=None, frame_origin=None):
@@ -113,13 +155,13 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
     out["y_raw"] = pd.to_numeric(out["y"], errors="coerce")
     video = metadata.get("info_video") or metadata.get("video_info") or {}
     basis = metadata.get('metric_coordinate_contract') or (video.get('metric_coordinate_contract') if isinstance(video, dict) else None)
-    physical = {"x_cm", "y_cm"} & set(out.columns)
-    if len(physical) == 1:
+    registered = 'metric_contract_id' in out or isinstance(basis, dict) and basis.get('version') == 2
+    if not registered and len({"x_cm", "y_cm"} & set(out.columns)) == 1:
         raise ValueError("Physical coordinates must provide both x_cm and y_cm.")
-    physical = bool(physical and isinstance(basis, dict) and basis.get('version') == 1 and basis.get('unit') == 'cm'
-                    and basis.get('space') in {'registered_hive', 'stable_image_origin'})
-    out["x"] = pd.to_numeric(out["x_cm"], errors="coerce") if physical else out["x_raw"]
-    out["y"] = pd.to_numeric(out["y_cm"], errors="coerce") if physical else out["y_raw"]
+    physical = _registered_coordinates(out, basis, metadata) if registered else False
+    for axis in ('x', 'y'):
+        out[axis] = (pd.to_numeric(out[f'registered_{axis}_cm'], errors='coerce').where(out['metric_status'].eq('valid'))
+                     if physical else out[f'{axis}_raw'])
     if fps is None:
         fps = metadata.get("fps") or (video.get("fps") if isinstance(video, dict) else None)
     if frame_origin is None:
@@ -152,6 +194,8 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
     out.attrs["time_basis"] = time_basis
     out.attrs["calibration"] = metadata.get("scale_calibration", video.get("scale_calibration") if isinstance(video, dict) else None)
     out.attrs["camera_motion_applied"] = bool(metadata.get("camera_motion_applied") is True or physical)
+    if registered:
+        out.attrs['metric_quality'] = basis['scale']['quality']
     return out.sort_values(["track_id", "frame"], kind="stable").reset_index(drop=True)
 
 

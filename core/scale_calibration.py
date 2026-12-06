@@ -37,6 +37,9 @@ HOMOGRAPHY_IMPROVEMENT_RATIO = 0.80
 LM_MAX_ITER = 80
 _INPUT_TO_SCALE = "input_to_scale_px"
 FIXED_LOCAL_FIELD = 'fixed-local-field-v2'
+RULER_LINE = 'ruler-line-v2'
+SCALE_EVIDENCE = 'scale-evidence-v2'
+SCALE_REVIEW_VERSIONS = {FIXED_LOCAL_FIELD, RULER_LINE, SCALE_EVIDENCE, 'plane-v2', 'restricted-ruler-v2'}
 
 
 class _DerivedCalibration(dict):
@@ -1300,6 +1303,9 @@ def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) 
     if math.isfinite(numeric) and numeric > 0:
         return float(numeric)
     if isinstance(value, dict):
+        engine = value.get('geometry_engine_version')
+        if engine is not None and engine not in SCALE_REVIEW_VERSIONS:
+            return None
         if _INPUT_TO_SCALE in value:
             source = dict(value)
             transform = source.pop(_INPUT_TO_SCALE)
@@ -1317,12 +1323,31 @@ def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) 
         space = str(value.get("space", DEFAULT_SPACE) or DEFAULT_SPACE)
         if space not in VALID_SPACES:
             space = DEFAULT_SPACE
-        if value.get('geometry_engine_version') == FIXED_LOCAL_FIELD:
+        if engine == FIXED_LOCAL_FIELD:
             return fixed_local_field(value, anchor_px=value.get('field_anchor_px'),
                                      domain_px=value.get('field_domain_px'), softening_px=value.get('field_softening_px'))
+        if engine == RULER_LINE:
+            if len(lines) != 1:
+                return None
+            try:
+                cal = ruler_line_calibration(lines[0], positive_direction_px=value['positive_direction_px'],
+                                             click_sigma_px=float(value['click_sigma_px']))
+            except (KeyError, TypeError, ValueError):
+                return None
+            if 'camera_geometry_fingerprint' in value:
+                cal['camera_geometry_fingerprint'] = value['camera_geometry_fingerprint']
+            return cal
+        if engine == SCALE_EVIDENCE:
+            return unreviewed_scale_evidence(lines, constraints, review=value.get('diagnostics'),
+                                             camera_fingerprint=value.get('camera_geometry_fingerprint'))
         # Preserve explicit matrix models as authoritative, while retaining all
         # raw lines/constraints used to create them.
         matrix = value.get("matrix_px_to_cm", value.get("matrix"))
+        if engine in {'plane-v2', 'restricted-ruler-v2'}:
+            try:
+                _measurement_polygon(value.get('measurement_roi_px'))
+            except (TypeError, ValueError):
+                return None
         if cal_type in {"affine", "homography"} and matrix is not None:
             try:
                 H = np.asarray(matrix, dtype=float).reshape(3, 3)
@@ -1446,6 +1471,61 @@ def planar_calibration_matrix(value):
     return np.asarray(matrix, dtype=float) if matrix is not None else None
 
 
+def calibration_measurement_domain(value, points):
+    """Test the saved support in its definition frame. Legacy models lack a declared ROI."""
+    cal = normalize_calibration(value)
+    points = np.asarray(points, dtype=float).reshape(-1, 2)
+    if isinstance(cal, dict) and _INPUT_TO_SCALE in cal:
+        cal, matrix = _calibration_view_parts(cal)
+        points = _apply_matrix(matrix, points)
+    valid = np.isfinite(points).all(axis=1)
+    if not isinstance(cal, dict):
+        return valid if cal is not None else np.zeros(len(points), dtype=bool)
+    if cal.get('geometry_engine_version') == FIXED_LOCAL_FIELD:
+        return valid & _field_domain_mask(cal, points)
+    roi = cal.get('measurement_roi_px')
+    if roi is None:
+        return valid
+    polygon = _measurement_polygon(roi)
+    edges = np.roll(polygon, -1, axis=0) - polygon
+    delta = points[:, None, :] - polygon
+    cross = edges[:, 0] * delta[:, :, 1] - edges[:, 1] * delta[:, :, 0]
+    tolerance = 1e-8 * np.maximum(1., np.linalg.norm(edges, axis=1))
+    return valid & ((cross >= -tolerance).all(axis=1) | (cross <= tolerance).all(axis=1))
+
+
+def _measurement_polygon(points):
+    polygon = np.asarray(points, dtype=float).reshape(-1, 2)
+    edges = np.roll(polygon, -1, axis=0) - polygon
+    after = np.roll(edges, -1, axis=0)
+    turns = edges[:, 0] * after[:, 1] - edges[:, 1] * after[:, 0]
+    if len(polygon) < 3 or not np.isfinite(polygon).all() or not ((turns > 0).all() or (turns < 0).all()):
+        raise ValueError('Measurement ROI must be a finite convex polygon')
+    return polygon
+
+
+def calibration_metric_evidence(value):
+    """Describe the evidence supporting coordinates from a saved Scale fit."""
+    cal = normalize_calibration(value)
+    model = calibration_type(cal)
+    data = cal if isinstance(cal, dict) else {}
+    version = data.get('geometry_engine_version', 'legacy-scale-v1')
+    quality = {
+        'plane-v2': 'plane_constraints_compatible',
+        'restricted-ruler-v2': 'conditional_plane',
+        FIXED_LOCAL_FIELD: 'exploratory_local_field',
+        RULER_LINE: 'longitudinal_only',
+        SCALE_EVIDENCE: 'observations_only',
+    }.get(version, {'uniform': 'uniform_scale_assumption', 'local_field': 'legacy_local_field',
+                   'projective_1d': 'legacy_cross_scale_assumption'}.get(model, 'legacy_unreviewed'))
+    return dict(version=version, model=model, quality=quality,
+                fit_status=data.get('diagnostics', {}).get('fit_status', 'unreviewed'),
+                roi_px=data.get('measurement_roi_px'), field_domain_px=data.get('field_domain_px'),
+                assumptions={key: data[key] for key in ('positive_direction_px', 'cross_direction_px',
+                    'cross_scale_px_per_cm', 'cross_scale_reference_px', 'cross_scale_basis', 'field_anchor_px',
+                    'camera_geometry_fingerprint') if key in data})
+
+
 def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1.,
                            length_rel_tol=FIT_LENGTH_REL_TOL, angle_deg_tol=FIT_ANGLE_DEG_TOL,
                            model_disagreement_rel=0.01):
@@ -1457,7 +1537,7 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
     lookup = _line_lookup(lines)
     cons = [c for raw in constraints or () if (c := normalize_constraint(raw))
             and c['line_a'] in lookup and c['line_b'] in lookup]
-    roi = np.asarray(pixel_corners, dtype=float).reshape(-1, 2)
+    roi = _measurement_polygon(pixel_corners)
     evidence = np.concatenate([np.asarray(line['points'], dtype=float) for line in lines])
     support = np.vstack((roi, evidence))
     thresholds = np.asarray([click_sigma_px, length_rel_tol, angle_deg_tol, model_disagreement_rel])
@@ -1571,9 +1651,59 @@ def fit_ruler_line(line, *, positive_direction_px, click_sigma_px=1.):
     if np.max(np.abs(linear_residual)) <= math.sqrt(2.) * click_sigma_px:
         fit.update(type='uniform_1d', coeff=[q[-1] / s[-1], 0., 0.])
     a, b, c = fit['coeff']
+    if 1 + c * s[-1] <= 1e-9 or a - b * c <= 0 or np.any(np.diff(q) <= 0):
+        raise ValueError('The fitted ruler is not monotonic over the observed interval')
+    residual = q - (a * s + b) / (1 + c * s)
+    off_line = points - points[0] - q[:, None] * np.asarray(fit['unit_px'])
+    if np.max(np.hypot(residual, np.linalg.norm(off_line, axis=1))) > 3 * click_sigma_px:
+        raise ValueError('Ruler observations exceed the declared click uncertainty')
     return dict(fit, positive_direction_px=positive.tolist(), axis_sign=float(np.sign(direction)),
-                click_sigma_px=click_sigma_px, residual_px=(q - (a * s + b) / (1 + c * s)).tolist(),
+                click_sigma_px=click_sigma_px, residual_px=residual.tolist(),
                 line=normalized)
+
+
+def ruler_line_calibration(line, *, positive_direction_px, click_sigma_px=1.):
+    ruler = fit_ruler_line(line, positive_direction_px=positive_direction_px, click_sigma_px=click_sigma_px)
+    points = ruler['line']['points']
+    mean = np.linalg.norm(np.subtract(points[-1], points[0])) / ruler['length_cm']
+    return _DerivedCalibration(type='ruler_1d', space=DEFAULT_SPACE, lines=[ruler['line']], mean=float(mean),
+                               geometry_engine_version=RULER_LINE, ruler_fit=ruler,
+                               positive_direction_px=ruler['positive_direction_px'], click_sigma_px=click_sigma_px,
+                               diagnostics=dict(absolute_scale=True, line_count=1, length_count=len(points)-1,
+                                                fit_status=ruler['type'], residual_px=ruler['residual_px']))
+
+
+def ruler_axis_positions(value, points):
+    """Signed centimetres from the first tick, within the observed ruler and click band."""
+    cal = normalize_calibration(value)
+    points = np.asarray(points, dtype=float).reshape(-1, 2)
+    if isinstance(cal, dict) and _INPUT_TO_SCALE in cal:
+        cal, matrix = _calibration_view_parts(cal)
+        points = _apply_matrix(matrix, points)
+    ruler = cal['ruler_fit']
+    direction = np.asarray(ruler['unit_px'])
+    delta = points - ruler['origin_px']
+    q = delta @ direction
+    cross = delta @ [-direction[1], direction[0]]
+    a, b, c = ruler['coeff']
+    with np.errstate(divide='ignore', invalid='ignore'):
+        s = (q - b) / (a - c * q)
+    valid = (np.abs(cross) <= 3 * ruler['click_sigma_px']) & (s >= -1e-9) & (s <= ruler['length_cm'] + 1e-9)
+    return np.where(valid, s * ruler['axis_sign'], np.nan)
+
+
+def unreviewed_scale_evidence(lines, constraints, *, review=None, camera_fingerprint=None):
+    lines = normalize_lines(lines)
+    lengths = line_length_observations(lines)
+    if not lengths:
+        return None
+    diagnostics = dict(absolute_scale=True, line_count=len(lines), length_count=len(lengths),
+                       angle_count=len(constraints), fit_status='review_required')
+    diagnostics.update(review or {})
+    return _DerivedCalibration(type='scale_evidence', space=DEFAULT_SPACE, lines=lines, constraints=list(constraints),
+                               mean=float(np.mean([np.linalg.norm(obs['p1']-obs['p0']) / obs['cm'] for obs in lengths])),
+                               geometry_engine_version=SCALE_EVIDENCE, diagnostics=diagnostics,
+                               camera_geometry_fingerprint=camera_fingerprint)
 
 
 def restricted_ruler_calibration(ruler, *, cross_direction_px, cross_scale_px_per_cm,
@@ -1595,7 +1725,7 @@ def restricted_ruler_calibration(ruler, *, cross_direction_px, cross_scale_px_pe
     k = (a - c * q_at_reference) / cross_scale_px_per_cm
     sign = ruler['axis_sign']
     matrix = np.array([[0., k, 0.], [sign, 0., -b * sign], [-c, 0., a]]) @ px_to_qv
-    roi = np.asarray(pixel_corners, dtype=float).reshape(-1, 2)
+    roi = _measurement_polygon(pixel_corners)
     support = np.vstack((roi, ruler['line']['points'], reference))
     if len(roi) < 3 or not _same_projection_branch(matrix, support, ruler['origin_px']).all():
         raise ValueError('Restricted ruler plane crosses a projective horizon in the requested domain')
@@ -1730,7 +1860,7 @@ def calibration_to_json_value(value: Any, fallback_scale_px_per_cm: Any = math.n
     if not isinstance(cal, dict):
         return None
     out = {k: copy.deepcopy(v) for k, v in cal.items()
-           if k not in {'_runtime_derived', 'type', 'mean', 'range', 'space', 'lines', 'bars',
+           if k not in {'_runtime_derived', 'ruler_fit', 'type', 'mean', 'range', 'space', 'lines', 'bars',
                         'constraints', 'matrix', 'matrix_px_to_cm', 'field_domain_review'}}
     out['type'] = calibration_type(cal)
     mean = calibration_mean_scale(cal, math.nan)
@@ -1839,6 +1969,8 @@ def calibration_local_scale_array(value: Any, x: Any, y: Any, fallback: Any = ma
         input_scale[~np.isfinite(native_px).all(axis=1)] = np.nan
         return input_scale.reshape(xx.shape)
     typ = calibration_type(cal)
+    if typ in {'ruler_1d', 'scale_evidence'}:
+        return np.full(xx.shape, np.nan, dtype=float)
     if typ == "projective_1d":
         frame = _projective_1d_basis(cal)
         if frame is not None:
@@ -1857,6 +1989,9 @@ def calibration_local_scale_array(value: Any, x: Any, y: Any, fallback: Any = ma
         out = it.operands[2]
         mean = calibration_mean_scale(cal, fallback)
         out[~np.isfinite(out) | (out <= 0)] = mean
+        if cal.get('measurement_roi_px') is not None:
+            inside = calibration_measurement_domain(cal, np.column_stack((xx.ravel(), yy.ravel())))
+            out[~inside.reshape(out.shape)] = np.nan
         return out
     fits = _metric_line_fits(cal)
     # Include isolated known segments as local uniform runs.
@@ -1961,6 +2096,8 @@ def pixel_to_metric(value: Any, x: Any, y: Any, *, origin_px: tuple[float, float
     cal = normalize_calibration(value)
     if cal is None:
         return None
+    if isinstance(cal, dict) and cal['type'] in {'ruler_1d', 'scale_evidence'}:
+        return None
     ox, oy = float(origin_px[0]), float(origin_px[1])
     if isinstance(cal, dict) and (_INPUT_TO_SCALE in cal or cal.get('geometry_engine_version') == FIXED_LOCAL_FIELD):
         point = pixels_to_metric(cal, np.array([[xf, yf]]), origin_px=(ox, oy), samples=samples)[0]
@@ -1999,6 +2136,8 @@ def pixels_to_metric(value: Any, xy: np.ndarray, *, origin_px: tuple[float, floa
         mapped[~_same_projection_branch(matrix, pts, origin_px)] = np.nan
         return mapped
     typ = calibration_type(cal)
+    if typ in {'ruler_1d', 'scale_evidence'}:
+        return np.full(pts.shape, np.nan)
     if typ == "projective_1d":
         mapped = _projective_1d_pixel_to_metric(cal, pts[:, 0], pts[:, 1], origin_px=origin_px)
         if mapped is not None:
@@ -2010,6 +2149,8 @@ def pixels_to_metric(value: Any, xy: np.ndarray, *, origin_px: tuple[float, floa
         origin = _apply_matrix(H, np.asarray([origin_px], dtype=float))[0]
         mapped = mapped - origin
         mapped[~_same_projection_branch(H, pts, origin_px)] = np.nan
+        if cal.get('measurement_roi_px') is not None:
+            mapped[~calibration_measurement_domain(cal, pts)] = np.nan
         return mapped
     if cal.get('geometry_engine_version') == FIXED_LOCAL_FIELD:
         if cal['field_domain_review'] != 'sampled_no_fold' or not _field_domain_mask(cal, np.asarray([origin_px]))[0]:
@@ -2053,6 +2194,8 @@ def metrics_to_pixel(
     cal = normalize_calibration(value)
     if cal is None:
         return np.full(target.shape, np.nan, dtype=float)
+    if isinstance(cal, dict) and cal['type'] in {'ruler_1d', 'scale_evidence'}:
+        return np.full(target.shape, np.nan)
     origin = np.asarray(origin_px, dtype=float)
     if isinstance(cal, (int, float)):
         return origin + target * float(cal)
@@ -2079,6 +2222,8 @@ def metrics_to_pixel(
         metric_origin = _apply_matrix(H, origin.reshape(1, 2))[0]
         points = _apply_matrix(inverse, target + metric_origin)
         points[~_same_projection_branch(H, points, origin)] = np.nan
+        if cal.get('measurement_roi_px') is not None:
+            points[~calibration_measurement_domain(cal, points)] = np.nan
         return points
 
     if cal.get('geometry_engine_version') == FIXED_LOCAL_FIELD:
@@ -2142,6 +2287,8 @@ def metric_to_pixel(value: Any, x_cm: Any, y_cm: Any, *, origin_px: tuple[float,
 
 def axis_offset_cm(value: Any, origin_coord_px: float, target_coord_px: float, fixed_coord_px: float, *, horizontal: bool, samples: int = 64) -> float:
     cal = normalize_calibration(value)
+    if isinstance(cal, dict) and cal['type'] in {'ruler_1d', 'scale_evidence'}:
+        return math.nan
     if isinstance(cal, dict) and calibration_type(cal) == "projective_1d":
         if horizontal:
             p0 = pixel_to_metric(cal, origin_coord_px, fixed_coord_px, origin_px=(origin_coord_px, fixed_coord_px))
@@ -2282,23 +2429,39 @@ def nice_tick_step_cm(px_per_cm: float, screen_scale: float = 1.0, target_px: fl
     return float(nice*base)
 
 
-def _clip_grid_to_field(polygon, domain):
-    """Intersect the visible polygon with the fixed field's native rectangle."""
-    for axis, edge, side in ((0, domain[0], 1), (1, domain[1], 1),
-                             (0, domain[2], -1), (1, domain[3], -1)):
+def _clip_grid_polygon(polygon, domain):
+    """Intersect the visible polygon with the saved convex support."""
+    edges = np.roll(domain, -1, axis=0) - domain
+    side = np.sign(edges[0, 0] * edges[1, 1] - edges[0, 1] * edges[1, 0])
+    for origin, edge in zip(domain, edges):
         if len(polygon) < 3:
             break
+        relative = polygon - origin
+        distances = side * (edge[0] * relative[:, 1] - edge[1] * relative[:, 0])
         clipped = []
-        for a, b in zip(polygon, np.roll(polygon, -1, axis=0)):
-            da, db = side * (a[axis] - edge), side * (b[axis] - edge)
+        for a, b, da, db in zip(polygon, np.roll(polygon, -1, axis=0),
+                                distances, np.roll(distances, -1)):
             if da >= 0:
                 clipped.append(a)
             if (da >= 0) != (db >= 0):
-                point = a + (b - a) * (da / (da - db))
-                point[axis] = edge
-                clipped.append(point)
+                clipped.append(a + (b - a) * (da / (da - db)))
         polygon = np.asarray(clipped)
     return polygon
+
+
+def clip_calibration_roi(value, polygon):
+    """Clip a reference-space polygon to the plane's declared measurement ROI."""
+    cal = normalize_calibration(value)
+    polygon = np.asarray(polygon, dtype=float).reshape(-1, 2)
+    if not isinstance(cal, dict) or cal.get('measurement_roi_px') is None:
+        return polygon
+    roi = _measurement_polygon(cal['measurement_roi_px'])
+    if _INPUT_TO_SCALE in cal:
+        to_input = np.linalg.inv(np.asarray(cal[_INPUT_TO_SCALE], dtype=float))
+        if not _same_projection_branch(to_input, roi, roi[0]).all():
+            return np.empty((0, 2))
+        roi = _apply_matrix(to_input, roi)
+    return _clip_grid_polygon(polygon, roi)
 
 
 def _planar_grid_segments(polygon, xs, ys):
@@ -2342,6 +2505,8 @@ def grid_polylines(
     step = _finite_float(grid_cm)
     if cal is None or not math.isfinite(step) or step <= 0:
         return []
+    if isinstance(cal, dict) and cal['type'] in {'ruler_1d', 'scale_evidence'}:
+        return []
     w, h = max(1.0, float(width_px)), max(1.0, float(height_px))
     ox, oy = float(origin_px[0]), float(origin_px[1])
     lines_out: list[list[list[float]]] = []
@@ -2354,6 +2519,10 @@ def grid_polylines(
     if isinstance(cal, dict):
         view_matrix = np.asarray(cal.get(_INPUT_TO_SCALE, np.eye(3)), dtype=float)
         metric_matrix = np.asarray(cal.get("matrix_px_to_cm", np.eye(3)), dtype=float)
+        if cal.get('measurement_roi_px') is not None:
+            pixel_corners = clip_calibration_roi(cal, pixel_corners)
+            if len(pixel_corners) < 3:
+                return []
         if not all(_same_projection_branch(matrix, pixel_corners, (ox, oy)).all()
                    for matrix in (view_matrix, metric_matrix @ view_matrix)):
             return []
@@ -2362,7 +2531,9 @@ def grid_polylines(
                 boundary_cal, _ = _calibration_view_parts(cal)
                 boundary_origin = _apply_matrix(view_matrix, np.array([[ox, oy]]))[0]
             domain = cal['field_domain_px']
-            pixel_corners = _clip_grid_to_field(_apply_matrix(view_matrix, pixel_corners), domain)
+            x0, y0, x1, y1 = domain
+            field = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
+            pixel_corners = _clip_grid_polygon(_apply_matrix(view_matrix, pixel_corners), field)
             if len(pixel_corners) < 3:
                 return []
             pixel_corners = np.clip(pixel_corners, domain[:2], domain[2:])

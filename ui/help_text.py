@@ -355,7 +355,7 @@ WINDOW_HELP = {
     'zoom_reset_btn': 'Reset video zoom and pan.',
     'open_files_btn': 'Choose an input action: bout list, video, annotations or manual trajectory.',
     'save_current_btn': 'Save changes to the current SQLite file (Ctrl+S). When target-segment output is checked, reviewed annotations are limited to Start–End inclusively. Imported CSV annotations first need a SQLite destination.',
-    'save_btn': 'Save as a new SQLite project or export legacy CSV (Ctrl+Shift+S). The default name includes date and time. CSV export keeps the current working file. Segment export uses a separate file.',
+    'save_btn': 'Save as a new SQLite project, export legacy CSV, or export a registered metric CSV (Ctrl+Shift+S). Registered output records the Scale evidence and row validity. CSV export keeps the current working file.',
 }
 
 TRACKING_HELP = {

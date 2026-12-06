@@ -810,9 +810,13 @@ class AnnotationSession:
             df, stored_metadata = load_annotations(path, cancelled=cancelled, read_undo=read_undo)
         else:
             # An embedded fixed calibration is a JSON number, which CSV inference would convert before parsing.
+            from core.csv_snapshot import read_csv_sidecar
+
             csv_types = dict.fromkeys(COMPACT_COLUMNS | {'bout_id', 'trial_id'}, 'string')
-            df = pd.read_csv(path, encoding="utf-8-sig", dtype=csv_types,
-                             converters={'track_label': str})
+            with path.open('rb') as stream:
+                sidecar_values = read_csv_sidecar(path, stream)
+                df = pd.read_csv(stream, encoding="utf-8-sig", dtype=csv_types,
+                                 converters={'track_label': str})
             if {'track_id', 'track_label'} <= set(df.columns):
                 label_rows = df[['track_id', 'track_label']].drop_duplicates()
                 track_labels = {}
@@ -825,13 +829,8 @@ class AnnotationSession:
                     track_labels[track_id] = label
                 legacy_metadata['track_labels'] = track_labels
                 df = df.drop(columns='track_label')
-            sidecar = path.with_suffix('.metadata.json')
-            if sidecar.is_file():
-                try:
-                    payload = json.loads(sidecar.read_text(encoding='utf-8-sig'))
-                    if isinstance(payload, dict): legacy_metadata.update(payload)
-                except (OSError, ValueError):
-                    pass
+            if sidecar_values is not None:
+                legacy_metadata.update(sidecar_values)
             for column in COMPACT_COLUMNS & set(df.columns):
                 for text in df[column].dropna():
                     try:
@@ -840,6 +839,18 @@ class AnnotationSession:
                         continue
                     legacy_metadata[column] = payload
                     break
+            video = legacy_metadata.get('info_video')
+            snapshot_id = video.get('csv_snapshot_id') if isinstance(video, dict) else None
+            if sidecar_values is not None and snapshot_id and snapshot_id != sidecar_values.get('csv_snapshot_id'):
+                raise ValueError('CSV and metadata JSON belong to different exports.')
+            if 'metric_contract_id' in df:
+                from core.annotation_geometry import REGISTERED_COLUMNS
+
+                # Registered output is a snapshot. Editing starts from its authoritative source-pixel rows.
+                df = df.drop(columns=list(REGISTERED_COLUMNS), errors='ignore')
+                legacy_metadata.pop('metric_coordinate_contract', None)
+                if isinstance(video, dict):
+                    video.pop('metric_coordinate_contract', None)
         self.loaded_undo_state = stored_metadata.pop('_undo_state', None)
         stored_history = stored_metadata.pop('_saved_history', None)
         checkpoint()
@@ -2200,12 +2211,15 @@ class AnnotationSession:
         csv_out = out_dir / f"{self.annotation_path.stem}.sqlite"
         return self.save_edited_as(csv_out)
 
-    def export_legacy_csv(self, csv_out: str | Path, *, progress=None) -> tuple[Path, None, Path]:
+    def export_legacy_csv(self, csv_out: str | Path, *, progress=None, registered=False) -> tuple[Path, None, Path]:
         """Export rows and metadata without history or a change of working store."""
         import os
         from tempfile import NamedTemporaryFile
+        from uuid import uuid4
+        from core.annotation_geometry import REGISTERED_COLUMNS, registered_annotation_rows
         from core.annotation_store import COMPACT_COLUMNS, STORAGE_METADATA, packed, row_video_columns
         from core.boutlist_fields import ANNOTATION_FILE_COLUMNS, annotation_metadata_without_verification
+        from core.csv_snapshot import csv_sha256, publish_csv_pair
         from media.video_timeline import has_picture_refs
 
         if getattr(self, 'save_mode', 'full') == 'delta':
@@ -2221,25 +2235,24 @@ class AnnotationSession:
             raise ValueError('Legacy CSV export requires a .csv destination.')
         excluded = set(INTERNAL_COLUMNS) | OBSOLETE_BIND_SOURCE_COLUMNS | {
             'camera_motion_active', 'import_source_csv', 'annotation_reviewer_metadata',
-        }
+        } | set(REGISTERED_COLUMNS)
         export = self.working_df.drop(columns=[c for c in excluded if c in self.working_df] + row_video_columns(self.working_df.columns))
         if 'import_source_csv' in self.working_df:
             origins = self.working_df.get('source_annotation_path', pd.Series('', index=self.working_df.index)).fillna('').astype(str)
             export['source_annotation_path'] = origins.mask(origins.eq(''), self.working_df['import_source_csv'].fillna('').astype(str))
         # CSV is an interchange table, not an embedded raw database.
         values = {k: v for k, v in self.metadata.items() if k not in STORAGE_METADATA | COMPACT_COLUMNS | {
-            'raw_cache', 'raw_storage', 'raw_source_id', 'raw_metadata',
+            'raw_cache', 'raw_storage', 'raw_source_id', 'raw_metadata', 'csv_sha256',
+            'csv_snapshot_id', 'metric_coordinate_contract',
         }}
         self.update_saved_marker_metadata(values)
         values.pop('track_labels', None)
-        if {'x_cm', 'y_cm'}.issubset(export):
-            from core.annotation_geometry import registered_export_coordinates
-            try:
-                coordinates, contract = registered_export_coordinates(export, values)
-            except (TypeError, ValueError, np.linalg.LinAlgError) as exc:
-                contract = dict(version=1, space='legacy_source_derived', reason=str(exc))
-            else:
-                export[['x_cm', 'y_cm']] = coordinates
+        if registered:
+            coordinates, contract = registered_annotation_rows(
+                export, dict(values, save_revision=self.metadata.get('save_revision')),
+            )
+            for column, data in coordinates.items():
+                export[column] = data
             values['metric_coordinate_contract'] = contract
         if self.working_track_labels and 'track_id' in export:
             export['track_label'] = export['track_id'].map(self.working_track_labels).fillna('')
@@ -2253,6 +2266,8 @@ class AnnotationSession:
         video.update(video_path=source_video, frames=video['total_frames'],
                      size=[video['width'], video['height']],
                      duration_s=round(video['total_frames'] / video['fps'], 6) if video['fps'] else None)
+        snapshot_id = uuid4().hex
+        values['csv_snapshot_id'] = video['csv_snapshot_id'] = snapshot_id
         if 'metric_coordinate_contract' in values:
             video['metric_coordinate_contract'] = values['metric_coordinate_contract']
         values.update(info_video=video, video=source_video, origin_video_file=source_video,
@@ -2273,7 +2288,6 @@ class AnnotationSession:
             columns.insert(columns.index('info_points'), 'info_video')
         log_out = csv_out.with_name(f'{csv_out.stem}_edit_log.txt')
         metadata_out = csv_out.with_suffix('.metadata.json')
-        content = packed(values)
         if progress is not None:
             progress('write')
         csv_out.parent.mkdir(parents=True, exist_ok=True)
@@ -2288,11 +2302,11 @@ class AnnotationSession:
             with NamedTemporaryFile(mode='w', encoding='utf-8', delete=False, prefix=f'.{metadata_out.name}.',
                                     suffix='.tmp', dir=csv_out.parent) as stream:
                 temporary.append(Path(stream.name))
-                stream.write(content)
+                values['csv_sha256'] = csv_sha256(temporary[0])
+                stream.write(packed(values))
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary[0], csv_out)
-            os.replace(temporary[1], metadata_out)
+            publish_csv_pair(csv_out, metadata_out, *temporary, values['csv_sha256'])
         finally:
             for path in temporary:
                 path.unlink(missing_ok=True)
@@ -2314,6 +2328,8 @@ class AnnotationSession:
         values.update(info_points=self.annotation_markers(), info_events=list(self.working_info_events),
                       scale_calibration=calibration_to_json_value(self.scale_calibration))
         values.update(getattr(self, 'store_metadata', {}))
+        for key in ('csv_sha256', 'csv_snapshot_id', 'metric_coordinate_contract'):
+            values.pop(key, None)
         if {'x_cm', 'y_cm'} & set(self.working_df.columns):
             # Incremental database edits can contain old and new source-derived rows.
             values['metric_coordinate_contract'] = dict(version=1, space='legacy_source_derived')
