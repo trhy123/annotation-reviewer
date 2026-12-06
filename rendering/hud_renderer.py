@@ -292,6 +292,24 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
             block['rect'] = QRectF(x, y, w, h)
             offset += h+6
             result.append(block)
+    measured = next((block for block in result if 'measured_position' in block), None)
+    if measured is not None:
+        start, end = measured['bar']
+        origin = measured['rect'].topLeft()
+        reserved = measured['rect'].united(QRectF(start+origin, end+origin).normalized())
+        occupied = [reserved.adjusted(-6, -6, 6, 6)]
+        for block in result:
+            if block is measured:
+                continue
+            rect = block['rect']
+            if any(rect.intersects(area) for area in occupied):
+                candidates = [rect.translated(0, y-rect.top()) for area in occupied
+                              for y in (area.top()-rect.height()-1, area.bottom()+1)]
+                visible = [r for r in candidates if r.top() >= 0 and r.bottom() <= height
+                           and not any(r.intersects(area) for area in occupied)]
+                if visible:
+                    rect = block['rect'] = min(visible, key=lambda r: abs(r.top()-rect.top()))
+            occupied.append(rect)
     return result
 
 

@@ -48,6 +48,15 @@ class HudLayoutTests(unittest.TestCase):
             self.assertEqual(pens[-1].color().getRgb()[:3],(30,180,200))
             if stroke:self.assertEqual(pens[0].color().getRgb()[:3],(90,30,10))
 
+    def test_cropped_export_reserves_the_measured_scale_label(self):
+        blocks = hud_layout(512, 384, 2, 10000, dict(scale=22, width=512, height=384),
+                            {'bee': 27, 'hornet': 3}, settings={'scale': True})
+        blocks = {b['name']: b for b in blocks}
+        bar = blocks['scale']['rect']
+        for name in ('counts', 'frame'):
+            self.assertFalse(bar.adjusted(-4, -4, 4, 4).intersects(blocks[name]['rect']))
+        self.assertFalse(blocks['counts']['rect'].intersects(blocks['frame']['rect']))
+
     def test_top_and_bottom_priorities_have_no_overlap(self):
         for vertical in ('T', 'B'):
             blocks = self.layout(dict(scale=False, camera=False,
