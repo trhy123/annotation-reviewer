@@ -306,10 +306,15 @@ class GeometryGuiTests(unittest.TestCase):
         self.window._recovery_enabled = False
 
     def tearDown(self):
+        from PySide6.QtCore import QEvent
+        from shiboken6 import isValid
+
         self.window.session.dirty = False
         self.window.close()
         self.window.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
+        self.assertFalse(isValid(self.window))
 
     def test_short_scale_controls_fit_four_rows_in_the_actual_edit_panel(self):
         from PySide6.QtCore import QPoint
