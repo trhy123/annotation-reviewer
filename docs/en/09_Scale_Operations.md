@@ -127,7 +127,7 @@ For a single nonuniform ruler, **Use suggested grid** keeps the measured tick in
 
 The grid refreshes immediately after applying. The status for the suggested grid reads **Ruler-based 2D**. Save the revision to a new SQLite file and open that copy next time. Opening the original lets you reproduce the historical grid. **Details** in the revision dialog shows the migration evidence. **Details** on the Scale tab shows ranks, input counts and fit diagnostics.
 
-Zooming or panning recalculates the HUD scale bar within the visible measurement region. Export uses the output crop. A centimeter label requires a usable physical distance between the two bar endpoints. In Ruler 1D mode the bar follows the ruler direction. A source-fallback frame displays its registration status and hides overlays that require registered centimeters.
+The HUD scale bar stays at its configured screen position (bottom left by default) when you zoom or pan. Its length and centimeter value come from a measurable segment in the current view. Export uses the same placement within the output crop and samples the visible part of that crop. In Ruler 1D mode the bar follows the ruler direction. The bar is hidden when no segment can be measured. A source-fallback frame displays its registration status and hides overlays that require registered centimeters.
 
 ## 9.10 Camera and Fixed canvas
 

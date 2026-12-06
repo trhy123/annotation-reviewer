@@ -241,25 +241,21 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
             if isinstance(cal, dict) and cal['type'] == 'ruler_1d':
                 from app.i18n import tr
                 label += ' · ' + tr('Along ruler')
-            beside = max(0., delta[0]) + 8
-            measured_position = block['style']['position'] == HUD_DEFAULTS['scale']['position']
-            baseline = add_text(block, label, x=0 if measured_position else beside)
-            bar_start = QPointF(0, baseline-5)
-            if measured_position:
-                x, y = (start-np.asarray(viewport[:2])) * display_scale
-                # Place the label independently so a crop never shifts the measured endpoints.
-                left = x + beside
-                top = y - baseline + 5
-                if left + block['width'] > width - 4:
-                    left = x + min(0., delta[0]) - 8 - block['width']
-                if left < 4:
-                    left = max(4., min(x, width - block['width'] - 4))
-                    top = y + min(0., delta[1]) - block['height'] - 8
-                    if top < 4:
-                        top = y + max(0., delta[1]) + 8
-                top = max(4., min(top, height - block['height'] - 4))
-                block['measured_position'] = (left, top)
-                bar_start = QPointF(x-left, y-top)
+            # Sample in the visible image, then draw that vector inside the configured HUD block.
+            dx, dy = delta
+            bar_width = abs(dx) + 4
+            label_x = bar_width + 6
+            add_text(block, label, x=label_x)
+            if block['width'] > width - 24:
+                # On a narrow viewport put the units above the bar.
+                block['texts'].clear()
+                block['height'] = block['width'] = 0
+                add_text(block, label)
+                block['width'] = max(block['width'], bar_width)
+                block['height'] += abs(dy) + 12
+            else:
+                block['height'] = max(block['height'], abs(dy) + 12)
+            bar_start = QPointF(2 - min(0., dx), block['height'] - 8 - max(0., dy))
             block['bar'] = (bar_start, bar_start + QPointF(*delta))
         elif name == 'camera':
             motion = camera or {}
@@ -303,18 +299,14 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
                 upper, lower = min(upper, y), max(lower, y+h)
             else:
                 y = 12+offset if vertical == 'T' else height-12-offset-h
-            x, y = block.get('measured_position', (x, y))
             block['rect'] = QRectF(x, y, w, h)
             offset += h+6
             result.append(block)
-    measured = next((block for block in result if 'measured_position' in block), None)
-    if measured is not None:
-        start, end = measured['bar']
-        origin = measured['rect'].topLeft()
-        reserved = measured['rect'].united(QRectF(start+origin, end+origin).normalized())
-        occupied = [reserved.adjusted(-6, -6, 6, 6)]
+    scale_block = next((block for block in result if block['name'] == 'scale'), None)
+    if scale_block is not None:
+        occupied = [scale_block['rect'].adjusted(-6, -6, 6, 6)]
         for block in result:
-            if block is measured:
+            if block is scale_block:
                 continue
             rect = block['rect']
             if any(rect.intersects(area) for area in occupied):

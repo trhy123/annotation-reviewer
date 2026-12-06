@@ -57,7 +57,7 @@ class HudLayoutTests(unittest.TestCase):
             self.assertFalse(bar.adjusted(-4, -4, 4, 4).intersects(blocks[name]['rect']))
         self.assertFalse(blocks['counts']['rect'].intersects(blocks['frame']['rect']))
 
-    def test_edge_of_expanded_camera_crop_keeps_units_and_measured_endpoints(self):
+    def test_expanded_camera_crop_keeps_units_and_length_at_the_hud_anchor(self):
         from rendering.hud_renderer import viewport_scale_bar
 
         content = [(286, 0), (512, 0), (512, 384), (286, 384)]
@@ -68,10 +68,75 @@ class HudLayoutTests(unittest.TestCase):
         self.assertEqual(scale['texts'][0][2], f'{cm:g} cm')
         self.assertGreaterEqual(scale['rect'].left(), 0)
         self.assertLessEqual(scale['rect'].right(), 512)
-        for offset, expected in zip(scale['bar'], (start, end)):
-            point = scale['rect'].topLeft() + offset
-            self.assertAlmostEqual(point.x(), expected[0])
-            self.assertAlmostEqual(point.y(), expected[1])
+        self.assertGreaterEqual(start[0], 286)
+        origin = scale['rect'].topLeft() + scale['bar'][0]
+        self.assertEqual((origin.x(), origin.y()), (14, 364))
+        vector = scale['bar'][1] - scale['bar'][0]
+        self.assertAlmostEqual(vector.x(), end[0] - start[0])
+        self.assertAlmostEqual(vector.y(), end[1] - start[1])
+
+    def test_actual_canvas_pins_scale_across_letterbox_zoom_pan_and_reset(self):
+        from unittest.mock import Mock
+        from PySide6.QtCore import QPoint
+        from ui.video_canvas import ZoomVideoCanvas
+
+        canvas = ZoomVideoCanvas()
+        try:
+            canvas.resize(640, 480)
+            canvas.set_image(QImage(1280, 480, QImage.Format.Format_RGB32))
+            options = dict(frame=False, counts=False, camera=False, events=False)
+            canvas.set_overlay([], video_info=dict(scale=40, hud=options))
+
+            def read_bar():
+                painter = Mock()
+                with patch('rendering.hud_renderer.draw_text') as text:
+                    canvas.draw_fixed_hud(painter)
+                start, end = painter.drawLine.call_args.args
+                cm = float(text.call_args.args[3].split()[0])
+                self.assertAlmostEqual((end - start).x(), cm * 40 * canvas.display_scale())
+                return start, cm
+
+            initial, initial_cm = read_bar()
+            self.assertEqual((initial.x(), initial.y()), (14, 460))
+            canvas.zoom_at(3., QPoint(120, 200))
+            zoomed, zoomed_cm = read_bar()
+            self.assertEqual(zoomed, initial)
+            self.assertLess(zoomed_cm, initial_cm)
+            canvas.pan += QPoint(80, 90)
+            self.assertEqual(read_bar()[0], initial)
+            canvas.reset_view()
+            self.assertEqual(read_bar(), (initial, initial_cm))
+        finally:
+            canvas.close()
+
+    def test_directional_scale_with_custom_anchor_stays_inside_hud_block(self):
+        from core.scale_calibration import ruler_line_calibration
+
+        cal = ruler_line_calibration(dict(points=[[50, 220], [50, 20]], length_cm=20),
+                                    positive_direction_px=[0, -1])
+        settings = dict(scale=dict(position='R, T, 1'))
+        info = dict(scale=10, scale_calibration=cal, scale_picture_size=(400, 300))
+        for zoom, bounds in [(1, (0, 0, 400, 300)), (2, (10, 30, 210, 180))]:
+            info['scale_viewport'] = bounds
+            block = next(b for b in hud_layout(400, 300, 1, 1, info, {}, settings=settings,
+                                               display_scale=zoom) if b['name'] == 'scale')
+            self.assertEqual((block['rect'].right(), block['rect'].top()), (388, 12))
+            a, b = block['bar']
+            self.assertAlmostEqual(a.x(), b.x())
+            self.assertIn('Along ruler', block['texts'][0][2])
+            for point in (a, b):
+                self.assertTrue(block['rect'].contains(block['rect'].topLeft() + point))
+        info['scale_viewport'] = (75, 30, 275, 180)
+        blocks = hud_layout(400, 300, 1, 1, info, {}, settings=settings, display_scale=2)
+        self.assertNotIn('scale', [b['name'] for b in blocks])
+
+    def test_narrow_crop_keeps_long_scale_label_above_the_anchored_bar(self):
+        blocks = hud_layout(180, 150, 1, 1, {'scale': 20}, {})
+        block = next(b for b in blocks if b['name'] == 'scale')
+        start = block['rect'].topLeft() + block['bar'][0]
+        self.assertEqual((start.x(), start.y()), (14., 130.))
+        self.assertLessEqual(block['rect'].right(), 180.)
+        self.assertLess(block['texts'][0][1], block['bar'][0].y())
 
     def test_top_and_bottom_priorities_have_no_overlap(self):
         for vertical in ('T', 'B'):
