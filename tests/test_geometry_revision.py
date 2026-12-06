@@ -94,6 +94,21 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(analyzed[['x','y']].values.tolist(), [[5.,7.]])
         self.assertEqual(analyzed[['registered_x_px','registered_y_px']].values.tolist(), [[35.,57.]])
 
+    def test_ruler_steps_follow_individual_and_break_at_repair(self):
+        from core.annotation_geometry import registered_annotation_rows
+        from examples.analysis_example.utils.readers import normalize_rows
+        from pathlib import Path
+        rows = pd.DataFrame(dict(frame=[1,1,2,2,3], track_id=[1]*5,
+            x=[10.,40.,20.,30.,90.], y=[0.]*5, repair_no_link_before=[0,0,0,0,1]))
+        rows['class'] = ['bee','hornet','bee','hornet','bee']
+        line = dict(points=[[0.,0.],[100.,0.]], length_cm=10.)
+        meta = dict(scale_calibration=scale.calibration_to_json_value(scale.ruler_line_calibration(line,positive_direction_px=[1,0])), fps=25)
+        data, meta['metric_coordinate_contract'] = registered_annotation_rows(rows,meta)
+        result = normalize_rows(rows.assign(**data),meta,'test',Path('ruler.csv')).set_index(['class','frame'])
+        self.assertAlmostEqual(result.loc[('bee',2),'ruler_velocity_cm_s'],25.)
+        self.assertAlmostEqual(result.loc[('hornet',2),'ruler_velocity_cm_s'],-25.)
+        self.assertTrue(np.isnan(result.loc[('bee',3),'ruler_displacement_cm']))
+
     def test_origin_markers_and_quality(self):
         from core.annotation_geometry import registered_annotation_rows
         from examples.analysis_example.utils.readers import normalize_rows

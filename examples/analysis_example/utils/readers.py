@@ -221,10 +221,22 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
     if registered:
         out['metric_quality'] = basis['scale']['quality']
     if along:
-        out = out.sort_values(['track_id', 'frame'], kind='stable')
-        out['point_valid'] = np.isfinite(out.ruler_s_cm) & out.track_id.notna()
-        tracks = out.groupby('track_id')
-        step = tracks.ruler_s_cm.diff().where(tracks.frame.diff().eq(1))
+        group = [name for name in ('class', 'track_id') if name in out]
+        out = out.sort_values([*group, 'frame'], kind='stable')
+        valid = np.isfinite(out.ruler_s_cm) & out.track_id.notna() & ~out.duplicated([*group, 'frame'], keep=False)
+        if 'analysis_keep' in out:
+            valid &= pd.to_numeric(out.analysis_keep, errors='coerce').ne(0)
+        out['point_valid'] = valid
+        tracks = out.groupby(group, dropna=False)
+        link = tracks.frame.diff().eq(1) & valid & tracks.point_valid.shift(fill_value=False)
+        for col in ('repair_no_link_before', 'repair_no_link_after'):
+            if col in out:
+                flag = out[col].astype(str).str.lower().isin(('true', '1', '1.0', 'yes'))
+                link &= ~(flag.shift(fill_value=False) if col.endswith('after') else flag)
+        if 'repair_segment_id' in out:
+            segment = out.repair_segment_id.fillna('').astype(str)
+            link &= segment.eq(segment.shift())
+        step = tracks.ruler_s_cm.diff().where(link)
         dt = tracks.time_s.diff()
         out['ruler_displacement_cm'] = step
         out['ruler_distance_cm'] = step.abs()

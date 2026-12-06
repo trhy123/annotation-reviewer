@@ -1406,6 +1406,17 @@ class OperationsFileMixin:
             loaded._unit_name_boutlist_fields = tuple(key for key in name_fields if key in bout_meta)
             undo_state = loaded.loaded_undo_state
             loaded.loaded_undo_state = None
+            opening_meta = dict(resolved_meta)
+            explicit_points = {}
+            if undo_state is not None and metadata_override:
+                from app.config import boutlist_values_equal
+                # Preserve undo for explicit edits to a saved project's analysis window.
+                for key in ('analysis_start_frame', 'analysis_end_frame', 'capture_frame'):
+                    if key in metadata_override and key in resolved_meta and not boutlist_values_equal(
+                            key, annotation_meta.get(key), resolved_meta[key]):
+                        explicit_points[key] = opening_meta.pop(key)
+                        if key in annotation_meta:
+                            opening_meta[key] = annotation_meta[key]
             configured={name.casefold() for name in self.class_names}
             missing=[name for name in loaded.annotation_classes if name.casefold() not in configured]
             if missing and QMessageBox.question(self,tr('Missing annotation classes'),
@@ -1419,8 +1430,8 @@ class OperationsFileMixin:
             def prepare_loaded(cancelled):
                 # Missing values may come from the Boutlist. They are part of
                 # the opening baseline, including when an undo archive exists.
-                if any(loaded.metadata.get(key) != value for key, value in resolved_meta.items()):
-                    loaded.metadata.update(resolved_meta)
+                if any(loaded.metadata.get(key) != value for key, value in opening_meta.items()):
+                    loaded.metadata.update(opening_meta)
                     loaded._load_metadata_values()
                     if undo_state is None:
                         loaded.rebuild()
@@ -1430,7 +1441,7 @@ class OperationsFileMixin:
                 if undo_state is None:
                     tag_loaded_sources(loaded, path)
                 else:
-                    self.restore_saved_undo_data(loaded, undo_state, path, opening_metadata=resolved_meta)
+                    self.restore_saved_undo_data(loaded, undo_state, path, opening_metadata=opening_meta)
                 sources = source_entries(loaded.working_df)
                 if not loaded.working_df.empty:
                     groups = tuple((key, tuple(names)) for key, names in self.id_class_groups)
@@ -1498,7 +1509,7 @@ class OperationsFileMixin:
             self.set_manual_alignment_controls(ManualAlignment())
             self.set_manual_metadata_controls(self.manual_metadata)
             if undo_state is not None:
-                self.restore_saved_undo_state(undo_state, path, data_prepared=True)
+                self.restore_saved_undo_state(undo_state, path, points=explicit_points or None, data_prepared=True)
             match_meta = {key: resolved_meta[key] for key in MATCH_ALIGNMENT_FIELDS if key in resolved_meta}
             self.apply_match_metadata(match_meta)
             if undo_state is None or not undo_state['camera_state'] or (
