@@ -39,7 +39,7 @@ _INPUT_TO_SCALE = "input_to_scale_px"
 FIXED_LOCAL_FIELD = 'fixed-local-field-v2'
 RULER_LINE = 'ruler-line-v2'
 SCALE_EVIDENCE = 'scale-evidence-v2'
-SCALE_REVIEW_VERSIONS = {FIXED_LOCAL_FIELD, RULER_LINE, SCALE_EVIDENCE, 'plane-v2', 'restricted-ruler-v2'}
+SCALE_REVIEW_VERSIONS = {'uniform-v2', FIXED_LOCAL_FIELD, RULER_LINE, SCALE_EVIDENCE, 'plane-v2', 'restricted-ruler-v2'}
 
 
 class _DerivedCalibration(dict):
@@ -1323,6 +1323,12 @@ def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) 
         space = str(value.get("space", DEFAULT_SPACE) or DEFAULT_SPACE)
         if space not in VALID_SPACES:
             space = DEFAULT_SPACE
+        if engine == 'uniform-v2':
+            mean = _finite_float(value.get('mean'))
+            if not math.isfinite(mean) or mean <= 0:
+                return None
+            return _DerivedCalibration(dict(value, lines=lines, type='uniform', mean=mean, space=space,
+                                            matrix_px_to_cm=np.diag([1 / mean, 1 / mean, 1.]).tolist()))
         if engine == FIXED_LOCAL_FIELD:
             return fixed_local_field(value, anchor_px=value.get('field_anchor_px'),
                                      domain_px=value.get('field_domain_px'), softening_px=value.get('field_softening_px'))
@@ -1522,13 +1528,13 @@ def calibration_metric_evidence(value):
                 fit_status=data.get('diagnostics', {}).get('fit_status', 'unreviewed'),
                 roi_px=data.get('measurement_roi_px'), field_domain_px=data.get('field_domain_px'),
                 assumptions={key: data[key] for key in ('positive_direction_px', 'cross_direction_px',
-                    'cross_scale_px_per_cm', 'cross_scale_reference_px', 'cross_scale_basis', 'field_anchor_px',
+                    'cross_scale_px_per_cm', 'cross_scale_reference_px', 'cross_scale_basis', 'uniform_basis', 'field_anchor_px',
                     'camera_geometry_fingerprint') if key in data})
 
 
 def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1.,
                            length_rel_tol=FIT_LENGTH_REL_TOL, angle_deg_tol=FIT_ANGLE_DEG_TOL,
-                           model_disagreement_rel=0.01):
+                           model_disagreement_rel=0.01, requested='auto'):
     """Fit explicitly requested physical plane candidates and retain rejected evidence."""
     lines = normalize_lines(bars)
     lengths_native = line_length_observations(lines)
@@ -1597,6 +1603,8 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
                   assumptions=dict(click_sigma_px=click_sigma_px, length_rel_tol=length_rel_tol,
                                    angle_deg_tol=angle_deg_tol, model_disagreement_rel=model_disagreement_rel),
                   measurement_roi_px=roi.tolist())
+    if requested != 'auto':
+        accepted = [name for name in accepted if name == requested]
     if not accepted:
         return result
     if len(accepted) == 2:
@@ -1986,7 +1994,7 @@ def calibration_local_scale_array(value: Any, x: Any, y: Any, fallback: Any = ma
             mean = calibration_mean_scale(cal, fallback)
             out[~np.isfinite(out) | (out <= 0)] = mean
             return out
-    if typ in {"affine", "homography"} and cal.get("matrix_px_to_cm") is not None:
+    if typ in {"uniform", "affine", "homography"} and cal.get("matrix_px_to_cm") is not None:
         H = np.asarray(cal["matrix_px_to_cm"], dtype=float)
         out = np.full(xx.shape, np.nan, dtype=float)
         it = np.nditer([xx, yy, out], op_flags=[["readonly"], ["readonly"], ["writeonly"]])
@@ -2120,7 +2128,7 @@ def pixel_to_metric(value: Any, x: Any, y: Any, *, origin_px: tuple[float, float
             mx, my = mapped
             xv = float(np.asarray(mx)); yv = float(np.asarray(my))
             return (xv, yv) if math.isfinite(xv) and math.isfinite(yv) else None
-    if typ in {"affine", "homography"} and cal.get("matrix_px_to_cm") is not None:
+    if typ in {"uniform", "affine", "homography"} and cal.get("matrix_px_to_cm") is not None:
         point = pixels_to_metric(cal, np.array([[xf, yf]]), origin_px=(ox, oy))[0]
         return tuple(point) if np.isfinite(point).all() else None
     x_cm = _integrate_axis(cal, ox, xf, yf, horizontal=True, samples=samples)
@@ -2152,7 +2160,7 @@ def pixels_to_metric(value: Any, xy: np.ndarray, *, origin_px: tuple[float, floa
         if mapped is not None:
             mx, my = mapped
             return np.column_stack([np.asarray(mx, dtype=float), np.asarray(my, dtype=float)])
-    if typ in {"affine", "homography"} and cal.get("matrix_px_to_cm") is not None:
+    if typ in {"uniform", "affine", "homography"} and cal.get("matrix_px_to_cm") is not None:
         H = np.asarray(cal["matrix_px_to_cm"], dtype=float)
         mapped = _apply_matrix(H, pts)
         origin = _apply_matrix(H, np.asarray([origin_px], dtype=float))[0]
@@ -2227,7 +2235,7 @@ def metrics_to_pixel(
         )
         if mapped is not None:
             return np.column_stack(mapped)
-    if typ in {"affine", "homography"} and cal.get("matrix_px_to_cm") is not None:
+    if typ in {"uniform", "affine", "homography"} and cal.get("matrix_px_to_cm") is not None:
         H = np.asarray(cal["matrix_px_to_cm"], dtype=float)
         try:
             inverse = np.linalg.inv(H)

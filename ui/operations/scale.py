@@ -561,12 +561,20 @@ class OperationsScaleMixin:
         self.scale_edit_baseline = copy.deepcopy(baseline)
         self.scale_pending_bars = calibration_lines(baseline)
         self.scale_pending_constraints = calibration_constraints(baseline)
+        if isinstance(baseline, dict) and baseline.get('excluded_lines'):
+            self.scale_pending_bars.extend(copy.deepcopy(baseline['excluded_lines']))
+            self.scale_pending_constraints = copy.deepcopy(baseline['original_constraints'])
         if isinstance(baseline, dict):
             self.scale_pending_space = str(baseline.get("space", "source") or "source")
         else:
             self.scale_pending_space = self.current_scale_storage_space()
         if self.scale_pending_space == "source":
             self.scale_pending_bars = self.scale_lines_at_reference(self.scale_pending_bars)
+        self._excluded_scale_ids = {bar['id'] for bar in baseline.get('excluded_lines', [])} if isinstance(baseline, dict) else set()
+        self.scale_exclude_btn.setText(tr('Exclude or restore selected ruler') + ' · ' + ', '.join(sorted(self._excluded_scale_ids)))
+        self.scale_model_combo.setCurrentIndex(0)
+        self.scale_model_combo.setEnabled(self.scale_pending_space == 'source')
+        self.scale_exclude_btn.setEnabled(self.scale_pending_space == 'source')
         self._scale_edit_start_evidence = self.scale_evidence_signature()
         self._scale_edit_camera_fingerprint = self.scale_camera_fingerprint()
         self._scale_reviewed_calibration = None
@@ -596,6 +604,8 @@ class OperationsScaleMixin:
         self.statusBar().showMessage(tr("Scale calibration edit mode: Apply commits all changes as one History operation."))
 
     def finish_scale_edit_ui(self) -> None:
+        self.scale_model_combo.setEnabled(False)
+        self.scale_exclude_btn.setEnabled(False)
         self.close_scale_segment_editor()
         self._scale_reviewed_calibration = None
         if hasattr(self, 'review_planar_scale_btn'):
@@ -629,6 +639,63 @@ class OperationsScaleMixin:
         self.finish_scale_edit_ui()
         self.statusBar().showMessage(tr("Scale calibration changes cancelled."), 4000)
 
+    def scale_model_changed(self):
+        self._scale_reviewed_calibration = None
+
+    def toggle_scale_exclusion(self):
+        selected = set(self.scale_selected_lines)
+        if self.scale_selected_point is not None:
+            selected.add(self.scale_selected_point[0])
+        for index in selected:
+            self._excluded_scale_ids.symmetric_difference_update({self.scale_pending_bars[index]['id']})
+        self.scale_model_changed()
+        self.scale_exclude_btn.setText(tr('Exclude or restore selected ruler') + ' · ' + ', '.join(sorted(self._excluded_scale_ids)))
+
+    def selected_scale_fit(self):
+        mode = self.scale_model_combo.currentData()
+        active = [bar for bar in self.scale_pending_bars if bar['id'] not in self._excluded_scale_ids]
+        if not active:
+            return None
+        lines = self.scale_lines_at_reference(active, strict=True)
+        rect, corners = self.scale_review_rectangle()
+        if mode == 'local_field':
+            field = fixed_local_field(dict(type='local_field', lines=lines, constraints=self.scale_pending_constraints),
+                                      anchor_px=rect[:2], domain_px=rect)
+            if field['field_domain_review'] != 'sampled_no_fold':
+                raise ValueError(tr('The local field folds or is invalid in the source image.'))
+            return field
+        if mode == 'restricted':
+            self.review_ruler_scale()
+            return self._scale_reviewed_calibration[1] if self._scale_reviewed_calibration else None
+        if mode in ('uniform', 'ruler_1d') or mode == 'auto' and len(lines) == 1:
+            if len(lines) != 1:
+                raise ValueError(tr('Use one measured ruler for this model.'))
+            line, = lines
+            direction = np.subtract(line['points'][-1], line['points'][0])
+            ruler = ruler_line_calibration(line, positive_direction_px=direction)
+            if mode == 'ruler_1d' or mode == 'auto' and len(line['points']) > 2:
+                return ruler
+            if ruler['ruler_fit']['type'] != 'uniform_1d':
+                raise ValueError(tr('Measured intervals do not support Uniform.'))
+            reply = QMessageBox.question(self, tr('Uniform'),
+                tr('Assume the same scale everywhere and in both directions? Choose No for Ruler 1D.'),
+                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Cancel)
+            if reply == QMessageBox.No:
+                return ruler
+            if reply != QMessageBox.Yes:
+                return None
+            return dict(type='uniform', mean=ruler['mean'], lines=lines, measurement_roi_px=corners,
+                        geometry_engine_version='uniform-v2', uniform_basis='confirmed_isotropic')
+        result = fit_planar_calibration(lines, self.scale_pending_constraints, pixel_corners=corners, requested=mode)
+        if not result['calibration']:
+            details = [result['status']]
+            for name, report in result['candidates'].items():
+                details.append(name + ' · ' + ', '.join(report['rejection_reasons']))
+                for item in report.get('length_residuals', []):
+                    details.append(str(item))
+            QMessageBox.information(self, tr('Review 2D fit'), '\n'.join(details))
+        return result['calibration']
+
     def apply_scale_edit(self) -> bool:
         if not self.scale_edit_active:
             return False
@@ -658,7 +725,8 @@ class OperationsScaleMixin:
                 self.scale_pending_constraints = []
                 self.scale_selected_point = None
                 self.scale_selected_lines = []
-            calibration: Any = float(value)
+            calibration: Any = dict(type='uniform', mean=float(value), geometry_engine_version='uniform-v2',
+                                    uniform_basis='user_declared_uniform', measurement_roi_px=self.scale_review_rectangle()[1])
         else:
             reviewed = self._scale_reviewed_calibration
             current_review = reviewed is not None and reviewed[0] == self.scale_evidence_signature()
@@ -667,12 +735,20 @@ class OperationsScaleMixin:
                 QMessageBox.warning(self, tr('Review Scale'), tr('Camera evidence changed. Review Scale again before applying.'))
                 return False
             calibration = self.scale_pending_calibration()
-            if (isinstance(self.scale_edit_baseline, dict)
-                    and self.scale_edit_baseline.get('geometry_engine_version') in {'plane-v2', 'restricted-ruler-v2',
-                                                                                   'fixed-local-field-v2'}
-                    and not current_review and self.scale_evidence_signature() != self._scale_edit_start_evidence):
-                QMessageBox.warning(self, tr('Review 2D fit'), tr('Review the edited control points before applying this revision.'))
-                return False
+            if (not current_review and self.scale_pending_space == 'source' and self.scale_pending_bars
+                    and (self.scale_evidence_signature() != self._scale_edit_start_evidence
+                         or self.scale_model_combo.currentData() != 'auto' or self._excluded_scale_ids)):
+                try:
+                    calibration = self.selected_scale_fit()
+                except ValueError as exc:
+                    QMessageBox.warning(self, tr('Review Scale'), str(exc))
+                    return False
+                if calibration is None:
+                    return False
+                if self._excluded_scale_ids:
+                    calibration['excluded_lines'] = [bar for bar in self.scale_pending_bars
+                                                     if bar['id'] in self._excluded_scale_ids]
+                    calibration['original_constraints'] = copy.deepcopy(self.scale_pending_constraints)
         calibration = normalize_calibration(
             calibration,
             getattr(self.session, "scale_px_per_cm", math.nan),

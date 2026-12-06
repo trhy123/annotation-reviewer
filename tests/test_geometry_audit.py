@@ -416,6 +416,24 @@ class GeometryGuiTests(unittest.TestCase):
         self.assertEqual(revised['lines'][0]['raw_observations'], evidence)
         self.assertEqual(revised['lines'][0]['points'][1], [110., 20.])
 
+    def test_scale_model_entry_and_cancel_assumption(self):
+        w = self.window
+        w.session.width, w.session.height = 400, 300
+        w.begin_scale_edit()
+        line = dict(id='a', points=[[10., 10.], [110., 10.]], length_cm=10.)
+        w.scale_pending_bars = [line]
+        self.assertEqual(w.scale_model_combo.currentData(), 'auto')
+        with patch('ui.operations.scale.QMessageBox.question', return_value=0):
+            self.assertFalse(w.apply_scale_edit())
+        self.assertTrue(w.scale_edit_active)
+        w.scale_model_combo.setCurrentIndex(w.scale_model_combo.findData('ruler_1d'))
+        self.assertEqual(w.selected_scale_fit()['type'], 'ruler_1d')
+        w.scale_pending_bars += [dict(line, id='b', points=[[10., 10.], [10., 110.]]),
+                                 dict(line, id='c', points=[[10., 10.], [70., 90.]])]
+        w.scale_model_combo.setCurrentIndex(0)
+        self.assertEqual(w.selected_scale_fit()['type'], 'affine')
+        w.cancel_scale_edit()
+
     def test_gui_fixed_field_is_an_explicit_scale_revision(self):
         window = self.window
         window.session.width, window.session.height = 250, 250

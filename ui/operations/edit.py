@@ -452,6 +452,20 @@ class OperationsEditMixin:
         scl.addWidget(self.review_planar_scale_btn, 3, 0, 1, 2)
         scl.addWidget(self.review_fixed_field_btn, 3, 2, 1, 3)
         scl.addWidget(self.review_ruler_btn, 3, 5)
+        self.scale_model_combo = QComboBox()
+        for key, label in [('auto', 'Auto'), ('uniform', 'Uniform'), ('ruler_1d', 'Ruler 1D'),
+                           ('restricted', 'Ruler-based 2D'), ('affine', 'Affine'),
+                           ('homography', 'Homography'), ('local_field', 'Local field')]:
+            self.scale_model_combo.addItem(tr(label), key)
+        self.scale_model_combo.setEnabled(False)
+        self.scale_model_combo.currentIndexChanged.connect(self.scale_model_changed)
+        self.scale_exclude_btn = QPushButton(tr('Exclude or restore selected ruler'))
+        self.scale_exclude_btn.clicked.connect(self.toggle_scale_exclusion)
+        self.scale_exclude_btn.setEnabled(False)
+        self.scale_model_combo.setToolTip(tr('Local field approximates local distances. It does not establish a physical plane.'))
+        self.review_fixed_field_btn.setToolTip(self.scale_model_combo.toolTip())
+        scl.addWidget(self.scale_model_combo, 4, 0, 1, 2)
+        scl.addWidget(self.scale_exclude_btn, 4, 2, 1, 4)
         scl.setColumnStretch(5, 1)
         self.scale_tab_widget = scale_page
         self.edit_tabs.addTab(scale_page, tr("Scale"))
