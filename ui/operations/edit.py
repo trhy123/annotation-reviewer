@@ -466,6 +466,10 @@ class OperationsEditMixin:
         self.review_fixed_field_btn.setToolTip(self.scale_model_combo.toolTip())
         scl.addWidget(self.scale_model_combo, 4, 0, 1, 2)
         scl.addWidget(self.scale_exclude_btn, 4, 2, 1, 4)
+        self.geometry_revision_button = QPushButton(tr('Geometry revision'))
+        self.geometry_revision_button.setEnabled(False)
+        self.geometry_revision_button.clicked.connect(self.show_geometry_revision)
+        scl.addWidget(self.geometry_revision_button, 5, 0, 1, 2)
         scl.setColumnStretch(5, 1)
         self.scale_tab_widget = scale_page
         self.edit_tabs.addTab(scale_page, tr("Scale"))

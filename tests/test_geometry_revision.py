@@ -114,3 +114,27 @@ class ContractTests(unittest.TestCase):
         np.testing.assert_allclose(data['registered_x_px'], [1, np.nan, 1])
         self.assertEqual(data['camera_frame_status'][1], 'source_fallback')
         self.assertEqual(rows.x.tolist(), [1, 4, 6])
+
+
+class MigrationTests(unittest.TestCase):
+    def test_legacy_decisions(self):
+        from core.geometry_revision import inspect_revision
+        legacy = dict(scale_calibration=10., info_video=dict(width=100, height=80))
+        decision = inspect_revision(legacy)
+        self.assertEqual(decision['status'], 'equivalent')
+        self.assertEqual(decision['previous']['scale_calibration'], 10.)
+        self.assertEqual(decision['candidate']['scale_calibration']['geometry_engine_version'], 'uniform-v2')
+        self.assertEqual(inspect_revision(decision['candidate'])['status'], 'current')
+        for typ in ['projective_1d', 'affine', 'homography', 'local_field']:
+            report = inspect_revision(dict(legacy, scale_calibration=dict(type=typ, mean=10.)))
+            self.assertEqual(report['status'], 'legacy')
+            self.assertIn('missing_scale_observations', report['issues'])
+
+    def test_camera_change_preserves_original(self):
+        from core.geometry_revision import inspect_revision
+        camera = dict(enabled=True, model='translation', keyframes={'1': [[0, 0]], '3': [[.8, 0]]})
+        meta = dict(camera_anchor_keyframes=camera, info_video=dict(width=100, height=80, fps=30, total_frames=3))
+        report = inspect_revision(meta)
+        self.assertEqual(report['status'], 'review')
+        self.assertGreater(report['max_camera_delta_px'], .1)
+        self.assertNotIn('geometry_engine_version', camera)

@@ -1531,6 +1531,7 @@ class OperationsFileMixin:
             self.update_window_title()
             self.statusBar().showMessage(tr('Loaded annotations: {v0} | {v1} {v2}', v0=(path.name), v1=(self.metadata_summary()), v2=(video_note)))
             self.show_metadata_conflicts(resolved_meta, alternative_meta, annotation_meta, {**bout_record, **bout_meta})
+            self.inspect_geometry_revision(path)
             QTimer.singleShot(250, lambda: self.schedule_recovery_snapshot("csv-loaded") if isValid(self) else None)
         except InterruptedError:
             return
@@ -1539,6 +1540,55 @@ class OperationsFileMixin:
         finally:
             self.update_file_panel()
             self.end_loading()
+
+    def inspect_geometry_revision(self, path):
+        from core.geometry_revision import inspect_revision
+        from core.scale_calibration import calibration_to_json_value
+
+        self.session.geometry_revision_source = None
+        meta = dict(self.session.metadata, scale_calibration=calibration_to_json_value(self.session.scale_calibration),
+                    camera_anchor_keyframes=self.compact_camera_state())
+        try:
+            report = inspect_revision(meta)
+        except (TypeError, ValueError, KeyError, ArithmeticError) as exc:
+            report = dict(status='legacy', issues=[str(exc)])
+        self.session.geometry_revision = report
+        self.geometry_revision_button.setEnabled(report['status'] != 'current')
+        if report['status'] == 'equivalent':
+            self.apply_geometry_revision()
+        elif report['status'] != 'current' and self.isVisible():
+            self.show_geometry_revision()
+
+    def show_geometry_revision(self):
+        report = self.session.geometry_revision
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(tr('Geometry revision'))
+        dialog.setText(tr('Review geometry evidence') + '\n' + '\n'.join(report['issues'][:12]))
+        dialog.setDetailedText(json.dumps(report, indent=2, ensure_ascii=False))
+        dialog.setStandardButtons(QMessageBox.Close)
+        if report['status'] != 'legacy':
+            label = 'Restore previous geometry' if report.get('activated') else 'Use reviewed geometry'
+            button = dialog.addButton(tr(label), QMessageBox.AcceptRole)
+            button.clicked.connect(self.apply_geometry_revision)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.open()
+
+    def apply_geometry_revision(self):
+        from core.reviewer_core import EditCommand
+        report = self.session.geometry_revision
+        target = report['previous' if report.get('activated') else 'candidate']
+        current = self.compact_camera_state()
+        if target.get('camera_anchor_keyframes') and target['camera_anchor_keyframes'] != current:
+            self.push_camera_undo()
+            self.load_camera_motion_from_working_df(compact_override=target['camera_anchor_keyframes'])
+            self.mark_camera_motion_modified('Camera model review changed')
+        if target.get('scale_calibration') and target['scale_calibration'] != self.compact_scale_calibration():
+            command = EditCommand('set_scale_calibration', dict(scale_calibration=target['scale_calibration']),
+                                  note='Geometry revision')
+            self.confirm_and_apply(command, confirm=False)
+        report['activated'] = not report.get('activated')
+        self.session.geometry_revision_source = self.session.annotation_path
+        self.refresh_metric_grid_overlay()
 
     def load_inferred_annotations(self, path: Path) -> None:
         if not path.exists():
@@ -2278,6 +2328,9 @@ class OperationsFileMixin:
                 or self.annotation_save_thread is not None and self.annotation_save_thread.isRunning()):
             QMessageBox.information(self, tr("Save running"), tr("The annotation database is already being saved."))
             return
+        revision_source = getattr(self.session, 'geometry_revision_source', None)
+        if revision_source:
+            save_as = True
         self._review_submission = None
         review_target = getattr(self.session, 'review_queue_target', None)
         review_source = None
@@ -2334,6 +2387,9 @@ class OperationsFileMixin:
             out_path = str(Path(out_path).with_suffix('.csv'))
         elif Path(out_path).suffix.lower() not in {'.sqlite', '.sqlite3', '.db'}:
             out_path += '.sqlite'
+        if revision_source and Path(out_path).resolve() == Path(revision_source).resolve():
+            QMessageBox.warning(self, tr('Geometry revision'), tr('Choose a new file for the geometry revision.'))
+            return
         replace_existing = save_as and Path(out_path).is_file()
         raw_choice = {} if csv_export else self.prepare_save_raw_source(out_path)
         if raw_choice is None:
