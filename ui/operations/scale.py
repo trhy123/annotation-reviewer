@@ -528,17 +528,22 @@ class OperationsScaleMixin:
         calibration = self.scale_pending_calibration() if self.scale_edit_active else self.current_committed_scale_calibration()
         diag = calibration_diagnostics(calibration)
         typ = calibration_type(calibration)
+        engine = calibration.get('geometry_engine_version') if isinstance(calibration, dict) else None
+        model_name = {'uniform': 'Uniform', 'ruler_1d': 'Ruler 1D', 'affine': 'Affine',
+                      'homography': 'Homography', 'local_field': 'Local field'}.get(typ, typ)
+        if engine == 'restricted-ruler-v2':
+            model_name = 'Ruler-based 2D'
         absolute = bool(diag.get("absolute_scale", False) or isinstance(calibration, (float, int)))
         ar = safe_int(diag.get("affine_rank"), 0) or 0
         hr = safe_int(diag.get("homography_rank"), 0) or 0
         one_d = "2/2 ✓" if typ == "projective_1d" else ("1/2" if absolute and ar < 2 else "—")
         metric = tr(
             "Scale metric: Abs {v0} | 1D proj. {v1} | Affine {v2}/3{v3} | Homography {v4}/5{v5} | Selected: {v6}",
-            v0='✓' if absolute else '✗', v1=one_d, v2=ar, v3='', v4=hr, v5='', v6=tr(typ),
+            v0='✓' if absolute else '✗', v1=one_d, v2=ar, v3='', v4=hr, v5='', v6=tr(model_name),
         )
-        summary = tr('Scale metric: {v0}', v0=tr(typ))
-        if typ in ('projective_1d', 'local_field') and not calibration.get('geometry_engine_version'):
-            summary = tr('Scale metric: {v0} (legacy)', v0=tr(typ))
+        summary = tr('Scale metric: {v0}', v0=tr(model_name))
+        if typ in ('projective_1d', 'local_field') and not engine:
+            summary = tr('Scale metric: {v0} (legacy)', v0=tr(model_name))
         if self.scale_edit_active:
             obs = self.geometry_observation((0, 0))
             summary = tr('{v0} · F{v1} · {v2} µs · Ref {v3}', v0=summary, v1=obs['frame'],

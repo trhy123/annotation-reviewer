@@ -777,6 +777,7 @@
     "Destination folder for batch inference output.": "批量推理的输出目录。",
     "Destination ID for changing identity. An empty field lets the operation allocate an available ID.": "身份修改的目标 ID；留空时由操作分配可用 ID。",
     "Details": "详情",
+    "Hide details": "收起详情",
     "Detected": "检测位置",
     "detected": "检测到",
     "Detected uses the automatic center, Manual uses the aligned manual point, and Mix uses their midpoint. Selecting a policy updates selected Binding segments; check their frame scope first.": "检测位置使用自动框中心，手工位置使用已对齐的手工点，混合使用两者中点。改变策略会更新选中的关联片段，操作前请核对帧范围。",

@@ -375,6 +375,12 @@ class GeometryGuiTests(unittest.TestCase):
         review = next(b for b in dialog.buttons() if b.text() == tr('Adjust grid'))
         self.assertTrue(any(b.text() == tr('Use suggested grid') for b in dialog.buttons()))
         self.assertTrue(any(b.text() == tr('Keep original') for b in dialog.buttons()))
+        details = next(b for b in dialog.buttons() if b.text() == tr('Details'))
+        details.click()
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(details.text(), tr('Hide details'))
+        details.click()
+        self.assertEqual(details.text(), tr('Details'))
         w.metric_grid_check.setChecked(True)
         settings = dict(direction=0, sigma='1', angle='0', scale='10', reference='20,30',
                         basis='Independent transverse reference', roi='0,0,200,300')
@@ -386,6 +392,7 @@ class GeometryGuiTests(unittest.TestCase):
         self.assertEqual(w.current_committed_scale_calibration()['type'], 'projective_1d')
         self.assertTrue(w.apply_scale_edit())
         self.assertEqual(w.export_metric_grid()['calibration']['geometry_engine_version'], 'restricted-ruler-v2')
+        self.assertIn(tr('Ruler-based 2D'), w.scale_metric_status_label.text())
         self.assertTrue(src.samefile(w.session.geometry_revision_source))
         with self.assertRaisesRegex(ValueError, 'new file'):
             w.session.save_edited_as(src)

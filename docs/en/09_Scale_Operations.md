@@ -125,7 +125,7 @@ With multiple references, **Auto** tests the simplest compatible plane on Apply.
 
 For a single nonuniform ruler, **Use suggested grid** keeps the measured tick intervals and assumes equal longitudinal and perpendicular scale at the first tick over the image rectangle. The dialog shows the proposed px/cm. **Adjust grid** opens these values for editing; **Apply** commits the preview. **Keep original** keeps the historical grid. With multiple saved rulers, **Adjust grid** opens the planar fit review. A historical local field also offers **Use local field**, subject to its domain checks.
 
-The grid refreshes immediately after applying. Save the revision to a new SQLite file and open that copy next time. Opening the original reproduces the historical grid. **Details** on the Scale tab shows ranks, input counts and fit diagnostics.
+The grid refreshes immediately after applying. The status for the suggested grid reads **Ruler-based 2D**. Save the revision to a new SQLite file and open that copy next time. Opening the original lets you reproduce the historical grid. **Details** in the revision dialog shows the migration evidence. **Details** on the Scale tab shows ranks, input counts and fit diagnostics.
 
 Zooming or panning recalculates the HUD scale bar within the visible measurement region. Export uses the output crop. A centimeter label requires a usable physical distance between the two bar endpoints. In Ruler 1D mode the bar follows the ruler direction. A source-fallback frame displays its registration status and hides overlays that require registered centimeters.
 

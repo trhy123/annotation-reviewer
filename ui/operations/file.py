@@ -1594,6 +1594,10 @@ class OperationsFileMixin:
         dialog.setWindowTitle(tr('Geometry revision'))
         dialog.setText(tr('Review geometry evidence'))
         dialog.setDetailedText(json.dumps(report, indent=2, ensure_ascii=False))
+        # Qt creates the details toggle when the detailed text is assigned.
+        details, = dialog.buttons()
+        details.setCheckable(True)
+        details.clicked.connect(lambda expanded: details.setText(tr('Hide details') if expanded else tr('Details')))
         scale = self.current_committed_scale_calibration()
         lines = (scale.get('lines', []) if isinstance(scale, dict) and not scale.get('geometry_engine_version')
                  and scale.get('space', 'source') == 'source' else [])
@@ -1656,6 +1660,7 @@ class OperationsFileMixin:
         dialog.finished.connect(finished)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.open()
+        details.setText(tr('Details'))
 
     def apply_geometry_revision(self):
         from core.reviewer_core import EditCommand
