@@ -9,7 +9,7 @@ from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QAbstractItemView
 from PySide6.QtWidgets import QApplication, QInputDialog
 from ui.widgets import QCheckBox
-from PySide6.QtWidgets import QGridLayout
+from PySide6.QtWidgets import QGridLayout, QSizePolicy
 from ui.widgets import QLabel
 from PySide6.QtWidgets import QMessageBox
 from ui.widgets import QProgressDialog
@@ -40,7 +40,7 @@ import numpy as np
 import pandas as pd
 import re
 from ui.tables import HorizontalScrollTable, TABLE_ANCHOR_ROW_ROLE, apply_table_item_alignment, configure_table_headers
-from ui.widgets import CyclicTriStateCheckBox, QComboBox, ResolvedComboBox, SimpleFloatEdit, SimpleIntEdit
+from ui.widgets import CompactTextButton, CyclicTriStateCheckBox, QComboBox, ResolvedComboBox, SimpleFloatEdit, SimpleIntEdit
 
 
 CAMERA_MODEL_TIPS = {
@@ -170,11 +170,13 @@ class OperationsCameraMixin:
         )
         self.camera_motion_table.addAction(self.camera_clear_selected_deltas_action)
         layout.addWidget(self.camera_motion_table, 3, 0, 1, 7)
-        self.camera_review_button = QPushButton(tr('Camera review settings'))
+        self.camera_review_button = CompactTextButton(tr('Review'))
+        set_help(self.camera_review_button, tr('Camera review settings'))
         self.camera_review_button.clicked.connect(self.edit_camera_review)
         self.camera_motion_model_combo.setToolTip(tr('Highest allowed model complexity. Auto checks simpler models first.'))
-        layout.addWidget(self.camera_review_button, 4, 0, 1, 7)
-        layout.addWidget(self.camera_motion_status_label, 5, 0, 1, 7)
+        self.camera_motion_status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        layout.addWidget(self.camera_motion_status_label, 4, 0, 1, 6)
+        layout.addWidget(self.camera_review_button, 4, 6, alignment=Qt.AlignRight)
         layout.setColumnStretch(6, 1)
         for widget in [
             self.camera_motion_hud_check,

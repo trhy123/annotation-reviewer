@@ -13,9 +13,38 @@ from pathlib import Path
 import numpy as np
 
 from core.camera_geometry import (CAMERA_ENGINE_V2, CAMERA_REVIEW_POLICY, camera_geometry_fingerprint,
-                                  saved_camera_motion, transform_points_homography)
+                                  projection_domain_mask, saved_camera_motion, transform_points_homography)
 from core.scale_calibration import (calibration_to_json_value, fit_planar_calibration, fixed_local_field,
-                                    ruler_line_calibration)
+                                    line_metric_fits, ruler_line_calibration)
+
+
+def _inherited_uniform_scale(scale, corners):
+    if isinstance(scale, (int, float)) and not isinstance(scale, bool):
+        stored, basis = dict(type='uniform', mean=scale), 'legacy_scalar'
+    elif isinstance(scale, dict) and scale.get('type') in ('uniform', 'scalar') and not scale.get('geometry_engine_version'):
+        stored, basis = scale, 'inherited_legacy_uniform'
+    else:
+        return None
+    mean = stored.get('mean')
+    if (not isinstance(mean, (int, float)) or not np.isfinite(mean) or mean <= 0
+            or stored.get('space', 'source') != 'source' or 'input_to_scale_px' in stored):
+        return None
+    # Some historical payloads tagged uniform still used varying local fits.
+    # Inherit isotropy only when all saved intervals use the same constant.
+    if not np.allclose(stored.get('range', mean), mean, rtol=1e-9, atol=1e-12):
+        return None
+    for line in stored.get('lines', stored.get('bars', [])):
+        for fit in line_metric_fits(line):
+            a, _, c = fit['coeff']
+            if abs(c) > 1e-12 or not np.isclose(a, mean, rtol=1e-9, atol=1e-12):
+                return None
+    matrix = stored.get('matrix_px_to_cm', stored.get('matrix'))
+    if matrix is not None and not np.allclose(matrix, np.diag([1/mean, 1/mean, 1]), rtol=1e-9, atol=1e-12):
+        return None
+    result = dict(stored, type='uniform', geometry_engine_version='uniform-v2', uniform_basis=basis)
+    if corners:
+        result.setdefault('measurement_roi_px', corners)
+    return result
 
 
 def inspect_revision(metadata):
@@ -32,12 +61,13 @@ def inspect_revision(metadata):
     legacy = bool(scale) and not (isinstance(scale, dict) and scale.get('geometry_engine_version'))
     if not legacy and not upgrade:
         return report
-    if not width or not height:
+    corners = [[0, 0], [width, 0], [width, height], [0, height]] if width and height else None
+    uniform = _inherited_uniform_scale(scale, corners)
+    if not corners and uniform is None:
         return dict(report, status='legacy', issues=['missing_video_dimensions'])
-    corners = [[0, 0], [width, 0], [width, height], [0, height]]
-    if upgrade:
-        if not camera.get('keyframes'):
-            return dict(report, status='legacy', issues=['missing_camera_anchors'])
+    if upgrade and (not corners or not camera.get('keyframes')):
+        issues.append('missing_video_dimensions' if not corners else 'missing_camera_anchors')
+    elif upgrade:
         review = dict(policy=CAMERA_REVIEW_POLICY, roi_px=corners, observation_sigma_px=1.,
                       max_disagreement_px=2., timeline=metadata.get('geometry_timeline') or dict(fps=video.get('fps')))
         revised = dict(camera, geometry_engine_version=CAMERA_ENGINE_V2, review=review)
@@ -46,10 +76,11 @@ def inspect_revision(metadata):
         delta = 0.
         for frame in frames:
             matrix = after.matrix(frame)
-            if not np.isfinite(matrix).all():
+            previous_matrix = before.matrix(frame)
+            if not projection_domain_mask([previous_matrix, matrix], corners).all():
                 issues.append('unregistered_frame_' + str(frame))
                 break
-            change = transform_points_homography(corners, before.matrix(frame)) - transform_points_homography(corners, matrix)
+            change = transform_points_homography(corners, previous_matrix) - transform_points_homography(corners, matrix)
             delta = max(delta, float(np.linalg.norm(change, axis=1).max()))
         report['max_camera_delta_px'] = delta
         if delta > 1e-8:
@@ -57,9 +88,15 @@ def inspect_revision(metadata):
         candidate['camera_anchor_keyframes'] = revised
         if scale and not legacy:
             issues.append('review_scale_binding')
-    if isinstance(scale, (int, float)) and scale > 0:
-        candidate['scale_calibration'] = dict(type='uniform', mean=scale, geometry_engine_version='uniform-v2',
-                                             uniform_basis='legacy_scalar', measurement_roi_px=corners)
+    if uniform is not None:
+        if issues:
+            # An equivalent Scale revision can use the exact historical Camera.
+            report['camera_review_issues'] = issues.copy()
+            issues.clear()
+            candidate['camera_anchor_keyframes'] = old['camera_anchor_keyframes']
+        if uniform.get('lines') or uniform.get('bars'):
+            uniform['camera_geometry_fingerprint'] = camera_geometry_fingerprint(candidate['camera_anchor_keyframes'] or {})
+        candidate['scale_calibration'] = uniform
     elif legacy:
         lines = scale.get('lines', [])
         if scale.get('space') == 'camera_canvas':
@@ -138,7 +175,7 @@ def migrate_copy(path, directory, *, apply=False):
         staging = Path(tmp) / 'revision.sqlite'
         with closing(sqlite3.connect(snapshot)) as src, closing(sqlite3.connect(staging)) as db:
             src.backup(db)
-            updates = dict(report['candidate'], geometry_revision=report)
+            updates = dict(report['candidate'], geometry_revision=dict(report, activated=True))
             db.executemany('INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)',
                            [(k, json.dumps(v, allow_nan=False)) for k,v in updates.items() if v is not None])
             db.commit()

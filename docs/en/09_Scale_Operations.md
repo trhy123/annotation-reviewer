@@ -17,18 +17,18 @@ Open Edit → Scale to see the calibration bars.
 | Control | Behavior |
 | --- | --- |
 | Scale (px/cm) | Displays a summary outside editing mode: a single value for uniform scale or a range for variable scale |
-| Changes / Apply | Starts a calibration transaction; clicking Apply again commits all changes as one History operation |
+| Edit / Apply | Starts a calibration transaction; clicking Apply again commits all changes as one History operation |
 | Add bar | Adds a calibration bar within the transaction, without a default real-world length |
 | Condition | Shows numerical conditioning; hover for fit and cross-validation diagnostics and each bar’s placement frame |
-| Scale metric | Shows whether absolute length is available and the constraint rank for affine/homography models |
-| Inputs / Need | Summarizes the numbers of lines, lengths, and angles, and the constraints still required |
+| Scale metric | Shows the active model, including the historical model when applicable |
+| Next / Details | Next identifies the missing evidence. Details shows the input counts, absolute length and affine and homography constraint ranks. |
 
 Results shown during editing are previews; Apply places them in the working data, and Save as writes them to disk. ESC cancels an uncommitted calibration transaction. Cancellation does not delete calibration saved before editing began.
 
 ## 9.3 Entering a Uniform Scale
 
 1. Confirm that perspective differences across the measurement region are negligible.
-2. Click Changes and enter a positive px/cm value in the Scale field.
+2. Click Edit and enter a positive px/cm value in the Scale field.
 3. Click Apply.
 4. Enable Axis/Metric grid to check known distances, then save.
 
@@ -38,7 +38,7 @@ For example, if a known 5 cm length occupies 150 px in the image, the scale is 3
 
 ### 9.4.1 Creating and Positioning a Bar
 
-1. Click Changes, then Add bar.
+1. Click Edit, then Add bar.
 2. A new bar appears in the image without a real-world length.
 3. Click an endpoint to select it, then specify its correct position; follow the canvas interaction prompts to move it onto a ruler or known marker.
 4. Position the other endpoint in the same way. Zooming in helps with precise point placement.
@@ -74,11 +74,11 @@ Enter a global px/cm value only when the measurement plane has a constant isotro
 
 ### 9.6.2 Ruler 1D and Ruler-based 2D
 
-For a tilted ruler, enter each known interval. **Auto** fits a straight or projective longitudinal scale for three or more ticks. **Ruler 1D** also accepts two ticks. The result is valid along the observed interval within the click tolerance. To measure across the ruler, select **Review ruler → Restricted plane** and supply the transverse direction, px/cm at a reference point, justification and measurement rectangle. Ruler-based 2D depends on this extra evidence. Keep the 1D result if the assumption is unjustified.
+For a tilted ruler, enter each known interval. **Auto** fits a straight or projective longitudinal scale for three or more ticks. **Ruler 1D** also accepts two ticks. The result is valid along the observed interval within the click tolerance. To measure across the ruler, select **Ruler-based 2D** in the model list, then **Ruler** and supply the transverse direction, px/cm at a reference point, justification and measurement rectangle. Ruler-based 2D depends on this extra evidence. Keep the 1D result if the assumption is unjustified.
 
 ### 9.6.3 Local field
 
-Select **Local field** explicitly for a spatially varying approximation. **Exploratory fixed field** lets you specify the rectangle. A fixed integration anchor keeps pairwise distances independent of Origin. Fold checks and inverse residuals limit the usable region. Evaluate distances on independent controls before interpreting area or angle.
+Select **Local field** explicitly for a spatially varying approximation. The **Local field** button opens its measurement rectangle. A fixed integration anchor keeps pairwise distances independent of Origin. Fold checks and inverse residuals limit the usable region. Evaluate distances on independent controls before interpreting area or angle.
 
 ### 9.6.4 Affine: Two-Dimensional Affine Metric
 
@@ -119,9 +119,13 @@ For variable calibration, dividing all pixel distances by the summary scale in s
 
 Origin defines the only Axis. Hive follows `${origin}` by default. A separate Hive leaves the grid origin in place. Grid lines are projected from physical space. Check several known distances at the edges and centre. Ruler 1D supports a directional scale bar only.
 
-With multiple references, **Auto** tests the simplest compatible plane on Apply. **Review 2D fit** exposes measurement bounds and tolerances. If two models disagree or a fit fails, check interval order, known angles and coverage. Select a suspect ruler and use **Exclude or restore selected ruler** to refit. Restore it to compare. Local field requires an explicit choice.
+With multiple references, **Auto** tests the simplest compatible plane on Apply. **2D fit** opens measurement bounds and tolerances. If two models disagree or a fit fails, check interval order, known angles and coverage. Select a suspect ruler and use **Exclude/restore** to refit. Restore it to compare. Local field requires an explicit choice.
 
-**Geometry revision** shows historical evidence, missing observations and proposed changes. Save a revision to a new file. Restore the previous geometry to reproduce earlier measurements. Recheck the model whenever an anchor or the source video changes.
+**Revision** opens the Geometry revision dialog. Opening an old project automatically applies an equivalent scale. A saved uniform ruler keeps its original px/cm in both directions. If Camera needs a separate review, this update retains the saved Camera.
+
+For a single nonuniform ruler, **Use suggested grid** keeps the measured tick intervals and assumes equal longitudinal and perpendicular scale at the first tick over the image rectangle. The dialog shows the proposed px/cm. **Adjust grid** opens these values for editing; **Apply** commits the preview. **Keep original** keeps the historical grid. With multiple saved rulers, **Adjust grid** opens the planar fit review. A historical local field also offers **Use local field**, subject to its domain checks.
+
+The grid refreshes immediately after applying. Save the revision to a new SQLite file and open that copy next time. Opening the original reproduces the historical grid. **Details** on the Scale tab shows ranks, input counts and fit diagnostics.
 
 Zooming or panning recalculates the HUD scale bar within the visible measurement region. Export uses the output crop. A centimeter label requires a usable physical distance between the two bar endpoints. In Ruler 1D mode the bar follows the ruler direction. A source-fallback frame displays its registration status and hides overlays that require registered centimeters.
 
@@ -153,7 +157,7 @@ Distribute multiple known lengths throughout the measurement region and add genu
 
 ### 9.11.4 An Incorrect Segment Length
 
-Changes → click the segment → correct cm → confirm → check the model and other residuals → Apply. If the overall result is unreasonable, cancel the preview or undo it in History rather than overwriting all original inputs with a summary scale.
+Edit → click the segment → correct cm → confirm → check the model and other residuals → Apply. If the overall result is unreasonable, cancel the preview or undo it in History rather than overwriting all original inputs with a summary scale.
 
 ## 9.12 Acceptance and Saving Procedure
 

@@ -311,6 +311,137 @@ class GeometryGuiTests(unittest.TestCase):
         self.window.deleteLater()
         self.app.processEvents()
 
+    def test_short_scale_controls_fit_four_rows_in_the_actual_edit_panel(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QGridLayout
+        from app import i18n
+
+        w = self.window
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+        w.show()
+        self.addCleanup(i18n.install, self.app, 'en')
+        for lang in ('en', 'zh_CN'):
+            i18n.install(self.app, lang)
+            for width in (526, 789):
+                with self.subTest(lang=lang, width=width):
+                    w.command_mode_tabs.setFixedWidth(width)
+                    self.app.processEvents()
+                    page = w.scale_tab_widget
+                    for index in range(w.edit_tabs.count()):
+                        layout = w.edit_tabs.widget(index).layout()
+                        if isinstance(layout, QGridLayout):
+                            self.assertLessEqual(layout.rowCount(), 4, w.edit_tabs.tabText(index))
+                    controls = (w.point_scale_edit, w.add_scale_bar_btn, w.pin_scale_bar_btn,
+                                w.apply_point_scale_btn, w.scale_model_combo, w.review_planar_scale_btn,
+                                w.review_fixed_field_btn, w.review_ruler_btn, w.geometry_revision_button,
+                                w.scale_exclude_btn)
+                    bounds = []
+                    for control in controls:
+                        area = control.rect().translated(control.mapTo(page, QPoint()))
+                        self.assertTrue(page.rect().contains(area), (control, area, page.rect()))
+                        self.assertTrue(w.command_mode_tabs.rect().contains(
+                            control.rect().translated(control.mapTo(w.command_mode_tabs, QPoint()))))
+                        self.assertGreaterEqual(control.height(), control.sizeHint().height(), str(control))
+                        self.assertFalse(any(r.intersects(area) for r in bounds))
+                        bounds.append(area)
+                    for button in controls[1:4] + controls[5:]:
+                        self.assertFalse(button.text().endswith(('…', '...')), button.text())
+                        self.assertGreaterEqual(button.width(), button.fontMetrics().horizontalAdvance(button.text()) + 8)
+                        self.assertLessEqual(button.width(), button.sizeHint().width() + 2)
+
+    def test_open_legacy_grid_review_uses_saved_ruler_and_protects_original(self):
+        from app.i18n import tr
+        from core.annotation_store import ResultStore, metadata
+        from PySide6.QtWidgets import QMessageBox
+
+        w = self.window
+        src = self.project_folder / 'legacy.sqlite'
+        rows = pd.DataFrame({'frame':[1], 'track_id':[1], 'x':[15.], 'y':[25.], 'w':[5.], 'h':[5.],
+                             'class':['bee'], 'detected':[True], 'confidence':[95.]})
+        lines = [dict(id='L1', points=[[20., 30.], [20., 180.], [20., 245.]],
+                      reference_frame=1, placement_frame=1,
+                      lengths_cm=[dict(segment=0, cm=15.), dict(segment=1, cm=5.)])]
+        legacy = calibration_to_json_value(derive_calibration(lines))
+        with ResultStore(src) as store:
+            store.save(rows, metadata_values=dict(scale_calibration=legacy, info_video=dict(size=[200, 300])))
+        original = src.read_bytes()
+        with patch.object(QMessageBox, 'critical') as error:
+            w.load_annotation(src, metadata_override={}, auto_open_video=False)
+            error.assert_not_called()
+        self.assertEqual(w.session.geometry_revision['status'], 'legacy')
+        w.show_geometry_revision()
+        dialog = next(d for d in w.findChildren(QMessageBox) if d.isVisible())
+        review = next(b for b in dialog.buttons() if b.text() == tr('Adjust grid'))
+        self.assertTrue(any(b.text() == tr('Use suggested grid') for b in dialog.buttons()))
+        self.assertTrue(any(b.text() == tr('Keep original') for b in dialog.buttons()))
+        w.metric_grid_check.setChecked(True)
+        settings = dict(direction=0, sigma='1', angle='0', scale='10', reference='20,30',
+                        basis='Independent transverse reference', roi='0,0,200,300')
+        with patch.object(w, 'scale_review_options', return_value=settings) as options:
+            review.click()
+        self.assertEqual(options.call_args.args[0], 'Ruler-based 2D')
+        self.assertTrue(w.scale_edit_active)
+        self.assertEqual(w.scale_pending_calibration()['geometry_engine_version'], 'restricted-ruler-v2')
+        self.assertEqual(w.current_committed_scale_calibration()['type'], 'projective_1d')
+        self.assertTrue(w.apply_scale_edit())
+        self.assertEqual(w.export_metric_grid()['calibration']['geometry_engine_version'], 'restricted-ruler-v2')
+        self.assertTrue(src.samefile(w.session.geometry_revision_source))
+        with self.assertRaisesRegex(ValueError, 'new file'):
+            w.session.save_edited_as(src)
+        revised = self.project_folder / 'reviewed.sqlite'
+        w.session.save_edited_as(revised)
+        self.assertEqual(src.read_bytes(), original)
+        self.assertEqual(metadata(revised)['geometry_revision']['previous']['scale_calibration']['type'], 'projective_1d')
+        w.load_annotation(revised, metadata_override={}, auto_open_video=False)
+        self.assertEqual(w.export_metric_grid()['calibration']['geometry_engine_version'], 'restricted-ruler-v2')
+        self.assertTrue(src.samefile(w.session.geometry_revision_source))
+
+    def test_camera_review_shares_status_row(self):
+        from PySide6.QtCore import QPoint
+        w = self.window
+        w.command_mode_tabs.setCurrentWidget(w.camera_tab_widget)
+        w.command_mode_tabs.setFixedWidth(526)
+        w.show()
+        self.app.processEvents()
+        button, label = w.camera_review_button, w.camera_motion_status_label
+        first = button.mapTo(w.camera_tab_widget, button.rect().center())
+        second = label.mapTo(w.camera_tab_widget, label.rect().center())
+        self.assertLessEqual(abs(first.y() - second.y()), 1)
+        self.assertFalse(button.text().endswith(('…','...')))
+        self.assertLessEqual(button.width(), button.sizeHint().width() + 2)
+        self.assertGreater(button.mapTo(w.camera_tab_widget, QPoint()).x(), second.x())
+
+    def test_open_equivalent_legacy_scale_updates_display_without_a_button(self):
+        from core.annotation_store import ResultStore
+
+        w = self.window
+        src = self.project_folder / 'uniform.sqlite'
+        rows = pd.DataFrame({'frame':[1], 'track_id':[1], 'class':['bee'], 'x':[20.], 'y':[20.],
+                             'w':[5.], 'h':[5.], 'detected':[True], 'confidence':[95.]})
+        with ResultStore(src) as store:
+            store.save(rows, metadata_values=dict(scale_calibration=10., info_video=dict(size=[200, 300])))
+        original = src.read_bytes()
+        w.metric_grid_check.setChecked(True)
+        with patch.object(w, 'show_geometry_revision') as prompt:
+            w.load_annotation(src, metadata_override={}, auto_open_video=False)
+            prompt.assert_not_called()
+        self.assertEqual(w.session.geometry_revision['status'], 'equivalent')
+        self.assertTrue(w.session.geometry_revision['activated'])
+        self.assertEqual(w.export_metric_grid()['calibration']['geometry_engine_version'], 'uniform-v2')
+        self.assertTrue(w.session.is_geometry_revision_source(src))
+        w.apply_geometry_revision()
+        self.assertFalse(w.session.geometry_revision['activated'])
+        with patch.object(w, 'video_index_pending', return_value=True), patch.object(
+                w, 'defer_until_picture_index', return_value=True) as deferred:
+            w.activate_equivalent_geometry()
+            deferred.assert_called_once_with('activate_equivalent_geometry')
+        self.assertFalse(w.session.geometry_revision['activated'])
+        w.activate_equivalent_geometry()
+        w.activate_equivalent_geometry()
+        self.assertTrue(w.session.geometry_revision['activated'])
+        self.assertEqual(src.read_bytes(), original)
+
     def test_subpixel_camera_load_preview_and_snapshot_keep_fractional_keys(self):
         window = self.window
         payload = dict(enabled=True, model='translation', anchor_count=1, geometry_engine_version=CAMERA_ENGINE_V2,

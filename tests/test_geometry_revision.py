@@ -144,6 +144,40 @@ class ContractTests(unittest.TestCase):
 
 
 class MigrationTests(unittest.TestCase):
+    def test_saved_uniform_bars_inherit_the_old_isotropic_scale(self):
+        from core.geometry_revision import inspect_revision
+
+        line = dict(id='L1', points=[[10., 10.], [110., 10.]], reference_frame=2, placement_frame=2,
+                    lengths_cm=[dict(segment=0, cm=10.)])
+        old = dict(type='uniform', mean=10., lines=[line])
+        camera = dict(enabled=True, model='translation', keyframes={'1': [[0, 0]], '3': [[.8, 0]]})
+        report = inspect_revision(dict(scale_calibration=old, camera_anchor_keyframes=camera,
+                                       info_video=dict(size=[150, 100], fps=25, total_frames=3)))
+        self.assertEqual(report['status'], 'equivalent')
+        self.assertEqual(report['candidate']['camera_anchor_keyframes'], camera)
+        scale_v2 = report['candidate']['scale_calibration']
+        self.assertEqual(scale_v2['uniform_basis'], 'inherited_legacy_uniform')
+        self.assertEqual(scale_v2['lines'], old['lines'])
+        self.assertIn('camera_coordinates_changed', report['camera_review_issues'])
+        pts = np.array([[0., 0.], [20., 80.], [140., 35.]])
+        np.testing.assert_allclose(scale.pixels_to_metric(old, pts), scale.pixels_to_metric(scale_v2, pts))
+        variable = dict(old, type='projective_1d', lines=[dict(line, points=[[10,10], [60,10], [110,10]],
+                       lengths_cm=[dict(segment=0, cm=3.), dict(segment=1, cm=7.)])])
+        self.assertNotEqual(inspect_revision(dict(scale_calibration=variable, info_video=dict(size=[150, 100])))['status'], 'equivalent')
+
+    def test_automatic_camera_upgrade_requires_two_valid_projection_domains(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from core.geometry_revision import inspect_revision
+
+        old = SimpleNamespace(bounds=(1, 1), matrix=lambda frame: np.full((3, 3), np.nan))
+        new = SimpleNamespace(bounds=(1, 1), matrix=lambda frame: np.eye(3))
+        camera = dict(enabled=True, model='translation', keyframes={'1': [[2., 3.]]})
+        with patch('core.geometry_revision.saved_camera_motion', side_effect=[old, new]):
+            report = inspect_revision(dict(camera_anchor_keyframes=camera, info_video=dict(size=[100, 80])))
+        self.assertEqual(report['status'], 'legacy')
+        self.assertIn('unregistered_frame_1', report['issues'])
+
     def test_legacy_decisions(self):
         from core.geometry_revision import inspect_revision
         legacy = dict(scale_calibration=10., info_video=dict(width=100, height=80))
@@ -178,6 +212,7 @@ class MigrationTests(unittest.TestCase):
             revision = Path(report['revision'])
             with closing(sqlite3.connect(revision)) as db:
                 saved = json.loads(db.execute("SELECT value FROM metadata WHERE key='scale_calibration'").fetchone()[0])
+                self.assertTrue(json.loads(db.execute("SELECT value FROM metadata WHERE key='geometry_revision'").fetchone()[0])['activated'])
             self.assertEqual(saved['geometry_engine_version'], 'uniform-v2')
             self.assertEqual(migrate_copy(source, dest, apply=True)['revision'], str(revision))
             revision.unlink()  # simulate interruption after publishing the backup

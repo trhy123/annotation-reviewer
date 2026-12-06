@@ -306,7 +306,28 @@ class OperationsScaleMixin:
         x0, y0, x1, y1 = rect
         return rect, [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
 
-    def review_ruler_scale(self, options=None):
+    def suggested_legacy_ruler_grid(self, scale):
+        if (scale.get('type') != 'projective_1d' or scale.get('geometry_engine_version')
+                or scale.get('space', 'source') != 'source' or len(scale.get('lines', [])) != 1):
+            return None
+        line, = scale['lines']
+        if self.camera_motion_enable_check.isChecked() and not line.get('reference_frame'):
+            return None
+        try:
+            line, = self.scale_lines_at_reference([line], strict=True)
+            direction = np.subtract(line['points'][-1], line['points'][0])
+            ruler = fit_ruler_line(line, positive_direction_px=direction)
+            ux, uy = ruler['unit_px']
+            a, b, c = ruler['coeff']
+            fit = restricted_ruler_calibration(ruler, cross_direction_px=(uy, -ux),
+                cross_scale_px_per_cm=a - b*c, cross_scale_reference_px=line['points'][0],
+                pixel_corners=self.scale_review_rectangle()[1])
+        except (ValueError, ArithmeticError):
+            return None
+        fit['cross_scale_basis'] = 'Assume equal along-ruler and perpendicular scales at the first tick.'
+        return fit
+
+    def review_ruler_scale(self, options=None, *, suggested=None):
         if not self.scale_edit_active or self.scale_pending_space != 'source':
             return
         title = 'Review ruler'
@@ -316,16 +337,30 @@ class OperationsScaleMixin:
         if options is None:
             rect, _ = self.scale_review_rectangle()
             first = self.scale_pending_bars[0]['points'][0]
+            selected = self.scale_model_combo.currentData()
+            single_model = selected in ('ruler_1d', 'restricted')
+            fields = [] if single_model else [('mode', 'Model', ('Along measured ruler', 'Restricted plane'))]
+            fields += [('direction', 'Along-ruler positive direction', ('First to last tick', 'Last to first tick')),
+                       ('sigma', 'Click uncertainty (px)', 1.)]
+            if selected != 'ruler_1d':
+                angle, cross_scale, basis = '', '', ''
+                if suggested:
+                    x, y = suggested['cross_direction_px']
+                    angle = format(math.degrees(math.atan2(y, x)), '.12g')
+                    cross_scale = format(suggested['cross_scale_px_per_cm'], '.12g')
+                    basis = tr(suggested['cross_scale_basis'])
+                fields += [('angle', 'Cross-axis angle from image right (degrees toward down)', angle),
+                           ('scale', 'Cross-axis px/cm', cross_scale), ('reference', 'Cross-scale reference x, y', ', '.join(map(str, first))),
+                           ('basis', 'Cross-scale evidence or assumption', basis),
+                           ('roi', 'Measurement rectangle left, top, right, bottom', ', '.join(map(str, rect)))]
+            if single_model:
+                title = 'Ruler-based 2D' if selected == 'restricted' else 'Ruler 1D'
             options = self.scale_review_options(title,
+                'Choose the positive direction along the measured ruler.' if selected == 'ruler_1d' else
                 'A restricted plane requires a cross-axis direction and px/cm at a stated reference. '
-                'Its distances depend on that assumption. The rectangle uses Scale reference pixels.',
-                [('mode', 'Model', ('Along measured ruler', 'Restricted plane')),
-                 ('direction', 'Along-ruler positive direction', ('First to last tick', 'Last to first tick')),
-                 ('sigma', 'Click uncertainty (px)', 1.),
-                 ('angle', 'Cross-axis angle from image right (degrees toward down)', ''),
-                 ('scale', 'Cross-axis px/cm', ''), ('reference', 'Cross-scale reference x, y', ', '.join(map(str, first))),
-                 ('basis', 'Cross-scale evidence or assumption', ''),
-                 ('roi', 'Measurement rectangle left, top, right, bottom', ', '.join(map(str, rect)))])
+                'Its distances depend on that assumption. The rectangle uses Scale reference pixels.', fields)
+            if options is not None and single_model:
+                options['mode'] = int(selected == 'restricted')
         if options is None:
             return
         try:
@@ -349,6 +384,7 @@ class OperationsScaleMixin:
             return
         self.scale_pending_bars = [line]
         self.preview_reviewed_scale(calibration)
+        return calibration
 
     def review_planar_scale(self, *, interactive=False):
         if not self.scale_edit_active or self.scale_pending_space != 'source':
@@ -420,6 +456,7 @@ class OperationsScaleMixin:
         self.scale_pending_bars = lines
         self.preview_reviewed_scale(revised)
         self.statusBar().showMessage(tr('Exploratory fixed field ready. Apply to save this Scale revision.'), 5000)
+        return revised
 
     def preview_reviewed_scale(self, calibration):
         calibration['camera_geometry_fingerprint'] = self.scale_camera_fingerprint()
@@ -499,12 +536,14 @@ class OperationsScaleMixin:
             "Scale metric: Abs {v0} | 1D proj. {v1} | Affine {v2}/3{v3} | Homography {v4}/5{v5} | Selected: {v6}",
             v0='✓' if absolute else '✗', v1=one_d, v2=ar, v3='', v4=hr, v5='', v6=tr(typ),
         )
+        summary = tr('Scale metric: {v0}', v0=tr(typ))
         if typ in ('projective_1d', 'local_field') and not calibration.get('geometry_engine_version'):
-            metric += ' · Legacy'
+            summary = tr('Scale metric: {v0} (legacy)', v0=tr(typ))
         if self.scale_edit_active:
             obs = self.geometry_observation((0, 0))
-            metric += f" · F{obs['frame']} · {obs['source_observation_pts']} µs · Ref {self.scale_reference_frame()}"
-        self.scale_metric_status_label.setText(metric)
+            summary = tr('{v0} · F{v1} · {v2} µs · Ref {v3}', v0=summary, v1=obs['frame'],
+                         v2=obs['source_observation_pts'], v3=self.scale_reference_frame())
+        self.scale_metric_status_label.setText(summary)
         n_lines = safe_int(diag.get("line_count"), 0) or 0
         n_lengths = safe_int(diag.get("length_count"), 0) or 0
         n_angles = safe_int(diag.get("angle_count"), 0) or 0
@@ -537,10 +576,11 @@ class OperationsScaleMixin:
             need = "none required; adding another direction/position would improve numerical conditioning"
         else:
             need = "none; metric definition complete"
-        self.scale_need_label.setText(
-            tr('Inputs: {v0} lines · {v1} lengths · {v2} angles | Need: {v3}', v0=(n_lines), v1=(n_lengths), v2=(n_angles), v3=tr(need))
-        )
+        self.scale_need_label.setText(tr('Next: {v0}', v0=tr(need)))
         details = [
+            summary, metric,
+            tr('Inputs: {v0} lines · {v1} lengths · {v2} angles | Need: {v3}',
+               v0=n_lines, v1=n_lengths, v2=n_angles, v3=tr(need)),
             help_message('operations.scale.diagnostic', v0=typ),
             help_message('operations.scale.diagnostic_2', v0=n_lines),
             help_message('operations.scale.diagnostic_3', v0=n_lengths),
@@ -622,7 +662,7 @@ class OperationsScaleMixin:
         if self.scale_pending_space == "source":
             self.scale_pending_bars = self.scale_lines_at_reference(self.scale_pending_bars)
         self._excluded_scale_ids = {bar['id'] for bar in baseline.get('excluded_lines', [])} if isinstance(baseline, dict) else set()
-        self.scale_exclude_btn.setText(tr('Exclude or restore selected ruler') + ' · ' + ', '.join(sorted(self._excluded_scale_ids)))
+        self.update_scale_exclusion_tip()
         self.scale_model_combo.setCurrentIndex(0)
         self.scale_model_combo.setEnabled(self.scale_pending_space == 'source')
         self.scale_exclude_btn.setEnabled(self.scale_pending_space == 'source')
@@ -637,6 +677,7 @@ class OperationsScaleMixin:
         self.scale_selected_lines = []
         self.scale_text_user_dirty = False
         self.scale_edit_active = True
+        self.geometry_revision_button.setEnabled(False)
         self.close_scale_segment_editor()
         if hasattr(self, "point_scale_edit"):
             self.point_scale_edit.setReadOnly(False)
@@ -655,6 +696,8 @@ class OperationsScaleMixin:
         self.statusBar().showMessage(tr("Scale calibration edit mode: Apply commits all changes as one History operation."))
 
     def finish_scale_edit_ui(self) -> None:
+        report = getattr(self.session, 'geometry_revision', None)
+        self.geometry_revision_button.setEnabled(bool(report and report.get('status') != 'current'))
         self.scale_model_combo.setEnabled(False)
         self.scale_exclude_btn.setEnabled(False)
         self.close_scale_segment_editor()
@@ -677,7 +720,7 @@ class OperationsScaleMixin:
         if hasattr(self, "apply_point_scale_btn"):
             self.apply_point_scale_btn.blockSignals(True)
             self.apply_point_scale_btn.setChecked(False)
-            self.apply_point_scale_btn.setText(tr("Changes"))
+            self.apply_point_scale_btn.setText(tr("Edit"))
             self.apply_point_scale_btn.blockSignals(False)
         if hasattr(self, "add_scale_bar_btn"):
             self.add_scale_bar_btn.setEnabled(False)
@@ -693,6 +736,12 @@ class OperationsScaleMixin:
     def scale_model_changed(self):
         self._scale_reviewed_calibration = None
 
+    def update_scale_exclusion_tip(self):
+        tip = tr('Exclude or restore selected ruler')
+        if self._excluded_scale_ids:
+            tip = tr('{v0} · {v1}', v0=tip, v1=', '.join(sorted(self._excluded_scale_ids)))
+        set_help(self.scale_exclude_btn, tip)
+
     def toggle_scale_exclusion(self):
         selected = set(self.scale_selected_lines)
         if self.scale_selected_point is not None:
@@ -700,7 +749,7 @@ class OperationsScaleMixin:
         for index in selected:
             self._excluded_scale_ids.symmetric_difference_update({self.scale_pending_bars[index]['id']})
         self.scale_model_changed()
-        self.scale_exclude_btn.setText(tr('Exclude or restore selected ruler') + ' · ' + ', '.join(sorted(self._excluded_scale_ids)))
+        self.update_scale_exclusion_tip()
 
     def selected_scale_fit(self):
         mode = self.scale_model_combo.currentData()
@@ -716,8 +765,7 @@ class OperationsScaleMixin:
                 raise ValueError(tr('The local field folds or is invalid in the source image.'))
             return field
         if mode == 'restricted':
-            self.review_ruler_scale()
-            return self._scale_reviewed_calibration[1] if self._scale_reviewed_calibration else None
+            return self.review_ruler_scale()
         if mode in ('uniform', 'ruler_1d') or mode == 'auto' and len(lines) == 1:
             if len(lines) != 1:
                 raise ValueError(tr('Use one measured ruler for this model.'))
@@ -835,6 +883,18 @@ class OperationsScaleMixin:
             preview_override=f"Scale calibration: {calibration_display_text(new_payload)} px/cm.",
         )
         if applied:
+            report = getattr(self.session, 'geometry_revision', None)
+            if (report and report.get('previous') and report.get('status') != 'current'
+                    and self.session.annotation_path and isinstance(new_payload, dict)
+                    and new_payload.get('geometry_engine_version')):
+                # Only the review the user actually applied becomes active. The automatic
+                # preflight may also have proposed a different, unconfirmed Camera.
+                report = dict(report, status='review', activated=True,
+                              candidate=dict(scale_calibration=new_payload, camera_anchor_keyframes=self.compact_camera_state()))
+                report.setdefault('source', str(self.session.annotation_path.resolve()))
+                self.session.geometry_revision = self.session.metadata['geometry_revision'] = report
+                self.session.geometry_revision_source = report['source']
+                self.geometry_revision_button.setEnabled(True)
             self.finish_scale_edit_ui()
         return bool(applied)
 

@@ -131,7 +131,7 @@ At minimum, check background stability, agreement between target boxes and image
 
 ## 10.11 Reviewed models, time and recovery
 
-New Camera revisions preserve fractional pixels. Auto always reviews the allowed model families. The selector sets a complexity ceiling. **Camera review settings** sets the measurement rectangle, click uncertainty and allowable ROI disagreement. Use widely separated, stationary anchors. Verify a proposed rotation or perspective change on independent points. Keep common observations when replacing anchors.
+New Camera revisions preserve fractional pixels. Auto always reviews the allowed model families. The selector sets a complexity ceiling. **Review**, on the status row, opens **Camera review settings** for the measurement rectangle, click uncertainty and allowable ROI disagreement. Use widely separated, stationary anchors. Verify a proposed rotation or perspective change on independent points. Keep common observations when replacing anchors.
 
 At 30° of pure rotation the midpoint is 15° for equal time steps. VFR interpolation uses presentation time (PTS). When timing is unavailable, check the recorded time source. A ruler created at frame 500 and edited at 520 retains a separate observation time for each tick. Camera keys and the common reference frame serve different roles.
 

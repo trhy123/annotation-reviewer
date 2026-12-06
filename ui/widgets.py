@@ -71,6 +71,14 @@ class QPushButton(_LocalizedWidget, _QtWidgets.QPushButton):
     _initial_text = ('setText', 'text')
 
 
+class CompactTextButton(QPushButton):
+    """Size a panel action to its translated label while keeping the native height."""
+    def sizeHint(self):
+        hint = super().sizeHint()
+        hint.setWidth(min(hint.width(), max(42, self.fontMetrics().horizontalAdvance(self.text()) + 20)))
+        return hint
+
+
 def paint_check_indicator(painter, rect, state, *, enabled):
     """Use the application accent, independent of table selection or window focus."""
     palette = _QtWidgets.QApplication.palette()

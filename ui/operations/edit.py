@@ -46,7 +46,7 @@ import pandas as pd
 from ui.tables import ToggleSelectionTable
 from ui.type_settings import show_event_types
 from media.mpv import PlaybackState
-from ui.widgets import ContentSizedTabs, CyclicTriStateCheckBox, QComboBox, QLineEdit
+from ui.widgets import CompactTextButton, ContentSizedTabs, CyclicTriStateCheckBox, QComboBox, QLineEdit
 
 
 class EventTable(ToggleSelectionTable):
@@ -181,7 +181,6 @@ class OperationsEditMixin:
         shared_layout.addLayout(grid)
 
         layout.addWidget(shared)
-        layout.addSpacing(12)
         self.edit_tabs = ContentSizedTabs()
         self.edit_tabs.setMaximumHeight(160)
         self.edit_tabs.currentChanged.connect(self.edit_page_changed)
@@ -417,13 +416,13 @@ class OperationsEditMixin:
         self.point_scale_edit.setValidator(QDoubleValidator(0.001, 1000000000.0, 12, self.point_scale_edit))
         self.point_scale_edit.setReadOnly(True)
         self.point_scale_edit.textEdited.connect(self.scale_text_edited)
-        self.add_scale_bar_btn = QPushButton(tr("Add bar"))
+        self.add_scale_bar_btn = CompactTextButton(tr("Add bar"))
         self.add_scale_bar_btn.setEnabled(False)
         self.add_scale_bar_btn.clicked.connect(self.add_scale_bar)
-        self.pin_scale_bar_btn = QPushButton(tr("Pin bar"))
+        self.pin_scale_bar_btn = CompactTextButton(tr("Pin bar"))
         self.pin_scale_bar_btn.setEnabled(False)
         self.pin_scale_bar_btn.clicked.connect(self.pin_scale_bar)
-        self.apply_point_scale_btn = QPushButton(tr("Changes"))
+        self.apply_point_scale_btn = CompactTextButton(tr("Edit"))
         self.apply_point_scale_btn.setCheckable(True)
         self.apply_point_scale_btn.clicked.connect(self.apply_point_scale)
         self.scale_condition_label = QLabel(tr("Condition: —"))
@@ -432,26 +431,17 @@ class OperationsEditMixin:
         self.scale_metric_status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.scale_need_label = QLabel(tr("Inputs: 0 lines · 0 lengths · 0 angles | Need: add an absolute length"))
         self.scale_need_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.review_planar_scale_btn = QPushButton(tr('Review 2D fit'))
+        self.review_planar_scale_btn = CompactTextButton(tr('2D fit'))
+        set_help(self.review_planar_scale_btn, tr('Review 2D fit'))
         self.review_planar_scale_btn.setEnabled(False)
         self.review_planar_scale_btn.clicked.connect(lambda: self.review_planar_scale(interactive=True))
-        self.review_fixed_field_btn = QPushButton(tr('Exploratory fixed field'))
+        self.review_fixed_field_btn = CompactTextButton(tr('Local field'))
         self.review_fixed_field_btn.setEnabled(False)
         self.review_fixed_field_btn.clicked.connect(lambda: self.review_fixed_scale_field(interactive=True))
-        self.review_ruler_btn = QPushButton(tr('Review ruler'))
+        self.review_ruler_btn = CompactTextButton(tr('Ruler'))
+        set_help(self.review_ruler_btn, tr('Review ruler'))
         self.review_ruler_btn.setEnabled(False)
         self.review_ruler_btn.clicked.connect(lambda: self.review_ruler_scale())
-        scl.addWidget(QLabel(tr("Scale (px/cm):")), 0, 0, alignment=Qt.AlignRight)
-        scl.addWidget(self.point_scale_edit, 0, 1)
-        scl.addWidget(self.add_scale_bar_btn, 0, 2)
-        scl.addWidget(self.pin_scale_bar_btn, 0, 3)
-        scl.addWidget(self.apply_point_scale_btn, 0, 4)
-        scl.addWidget(self.scale_condition_label, 0, 5)
-        scl.addWidget(self.scale_metric_status_label, 1, 0, 1, 6)
-        scl.addWidget(self.scale_need_label, 2, 0, 1, 6)
-        scl.addWidget(self.review_planar_scale_btn, 3, 0, 1, 2)
-        scl.addWidget(self.review_fixed_field_btn, 3, 2, 1, 3)
-        scl.addWidget(self.review_ruler_btn, 3, 5)
         self.scale_model_combo = QComboBox()
         for key, label in [('auto', 'Auto'), ('uniform', 'Uniform'), ('ruler_1d', 'Ruler 1D'),
                            ('restricted', 'Ruler-based 2D'), ('affine', 'Affine'),
@@ -459,22 +449,43 @@ class OperationsEditMixin:
             self.scale_model_combo.addItem(tr(label), key)
         self.scale_model_combo.setEnabled(False)
         self.scale_model_combo.currentIndexChanged.connect(self.scale_model_changed)
-        self.scale_exclude_btn = QPushButton(tr('Exclude or restore selected ruler'))
+        self.scale_exclude_btn = CompactTextButton(tr('Exclude/restore'))
+        set_help(self.scale_exclude_btn, tr('Exclude or restore selected ruler'))
         self.scale_exclude_btn.clicked.connect(self.toggle_scale_exclusion)
         self.scale_exclude_btn.setEnabled(False)
         self.scale_model_combo.setToolTip(tr('Local field approximates local distances. It does not establish a physical plane.'))
         self.review_fixed_field_btn.setToolTip(self.scale_model_combo.toolTip())
-        scl.addWidget(self.scale_model_combo, 4, 0, 1, 2)
-        scl.addWidget(self.scale_exclude_btn, 4, 2, 1, 4)
-        self.geometry_revision_button = QPushButton(tr('Geometry revision'))
+        self.geometry_revision_button = CompactTextButton(tr('Revision'))
+        set_help(self.geometry_revision_button, tr('Geometry revision'))
         self.geometry_revision_button.setEnabled(False)
         self.geometry_revision_button.clicked.connect(self.show_geometry_revision)
-        scl.addWidget(self.geometry_revision_button, 5, 0, 1, 2)
-        scl.setColumnStretch(5, 1)
+        self.point_scale_edit.setFixedWidth(self.point_scale_edit.fontMetrics().horizontalAdvance('000.00–000.00') + 12)
+        for row, controls in enumerate((
+            (QLabel('px/cm'), self.point_scale_edit, self.apply_point_scale_btn,
+             self.add_scale_bar_btn, self.pin_scale_bar_btn, self.scale_exclude_btn),
+            (self.scale_model_combo, self.review_ruler_btn, self.review_planar_scale_btn,
+             self.review_fixed_field_btn, self.geometry_revision_button),
+        )):
+            actions = QHBoxLayout()
+            actions.setSpacing(4)
+            for control in controls:
+                control.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+                actions.addWidget(control)
+            actions.addStretch(1)
+            scl.addLayout(actions, row, 0, 1, 3)
+        details = CompactTextButton(tr('Details'))
+        details.clicked.connect(lambda: QMessageBox.information(self, tr('Scale diagnostics'), self.scale_need_label.toolTip()))
+        scl.addWidget(self.scale_metric_status_label, 2, 0)
+        scl.addWidget(self.scale_condition_label, 2, 1)
+        scl.addWidget(details, 2, 2, alignment=Qt.AlignLeft)
+        scl.addWidget(self.scale_need_label, 3, 0, 1, 3)
+        self.scale_metric_status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.scale_need_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        scl.setColumnStretch(0, 1)
+        scl.setAlignment(Qt.AlignTop)
         self.scale_tab_widget = scale_page
         self.edit_tabs.addTab(scale_page, tr("Scale"))
 
-        self.point_scale_edit.setMinimumWidth(95)
         self.edit_tabs.addTab(self.build_markers_panel(), tr("Markers"))
 
         events = QWidget()

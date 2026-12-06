@@ -2233,6 +2233,8 @@ class AnnotationSession:
         csv_out = Path(csv_out)
         if csv_out.suffix.lower() != '.csv':
             raise ValueError('Legacy CSV export requires a .csv destination.')
+        if self.is_geometry_revision_source(csv_out):
+            raise ValueError('Choose a new file for the geometry revision.')
         excluded = set(INTERNAL_COLUMNS) | OBSOLETE_BIND_SOURCE_COLUMNS | {
             'camera_motion_active', 'import_source_csv', 'annotation_reviewer_metadata',
         } | set(REGISTERED_COLUMNS)
@@ -2360,6 +2362,15 @@ class AnnotationSession:
         return (set(getattr(self, '_verification_fields', ())) | verification_field_names(values.get('verify_types'))
                 | nonstandard_point_fields(values) | nonstandard_point_fields({'info_points': self.working_info_points}))
 
+    def is_geometry_revision_source(self, path: str | Path) -> bool:
+        revision = self.metadata.get('geometry_revision')
+        source = revision.get('source') if isinstance(revision, dict) else None
+        if not source:
+            return False
+        target, original = Path(path), Path(source)
+        return (target.resolve() == original.resolve()
+                or (target.is_file() and original.is_file() and target.samefile(original)))
+
     def save_edited_as(
         self,
         csv_out: str | Path,
@@ -2373,6 +2384,8 @@ class AnnotationSession:
         csv_out = Path(csv_out)
         if csv_out.suffix.lower() not in SQLITE_SUFFIXES:
             csv_out = csv_out.with_suffix(".sqlite")
+        if self.is_geometry_revision_source(csv_out):
+            raise ValueError('Choose a new file for the geometry revision.')
         current_path = self.last_saved_path
         if current_path is None and self.annotation_path and self.annotation_path.suffix.lower() in SQLITE_SUFFIXES:
             current_path = self.annotation_path
