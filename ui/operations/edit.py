@@ -459,7 +459,7 @@ class OperationsEditMixin:
         set_help(self.geometry_revision_button, tr('Geometry revision'))
         self.geometry_revision_button.setEnabled(False)
         self.geometry_revision_button.clicked.connect(self.show_geometry_revision)
-        self.point_scale_edit.setFixedWidth(self.point_scale_edit.fontMetrics().horizontalAdvance('000.00–000.00') + 12)
+        self.point_scale_edit.setFixedWidth(self.point_scale_edit.fontMetrics().horizontalAdvance('[000.000, 000.000]') + 16)
         for row, controls in enumerate((
             (QLabel('px/cm'), self.point_scale_edit, self.apply_point_scale_btn,
              self.add_scale_bar_btn, self.pin_scale_bar_btn, self.scale_exclude_btn),

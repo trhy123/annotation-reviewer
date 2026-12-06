@@ -2063,15 +2063,10 @@ class OperationsCameraMixin:
         self.camera_motion_clear_all_btn.setEnabled(bool(frames or self.camera_motion_by_frame))
         if hasattr(self, "camera_motion_status_label"):
             if frames:
-                model_labels = {
-                    "auto": "automatic",
-                    "translation": "translation",
-                    "similarity": "similarity",
-                    "affine": "affine",
-                    "perspective": "perspective homography",
-                }
-                model = model_labels.get(self.camera_motion_model_name(), self.camera_motion_model_name())
-                self.camera_motion_status_label.setText(tr('{v0} keyframe(s), {v1} anchor(s); {v2} vectors are interpolated from frame {v3}.', v0=(len(frames)), v1=(int(self.camera_anchor_count)), v2=(model), v3=(frames[0])))
+                self.camera_motion_status_label.setText(tr(
+                    '{v0} keyframes · {v1} anchors · {v2} from F{v3}',
+                    v0=len(frames), v1=int(self.camera_anchor_count),
+                    v2=tr(self.camera_motion_model_name().capitalize()), v3=frames[0]))
             elif self.camera_motion_by_frame:
                 self.camera_motion_status_label.setText(tr('{v0} frame motion vector(s) loaded/estimated; no anchor keyframes.', v0=(len(self.camera_motion_by_frame))))
             else:

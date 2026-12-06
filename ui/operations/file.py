@@ -1632,10 +1632,14 @@ class OperationsFileMixin:
         dialog.setEscapeButton(keep)
 
         def finished(_result):
-            if getattr(self.session, 'geometry_revision', None) is not report:
-                return
             clicked = dialog.clickedButton()
             if clicked is keep or clicked is None:
+                return
+            # Applying a scale can pump Qt events. Let the message box finish closing first.
+            QTimer.singleShot(0, self, lambda: apply_choice(clicked))
+
+        def apply_choice(clicked):
+            if getattr(self.session, 'geometry_revision', None) is not report:
                 return
             if clicked is edit or clicked is use_grid:
                 self.command_mode_tabs.setCurrentWidget(self.edit_tab_widget)

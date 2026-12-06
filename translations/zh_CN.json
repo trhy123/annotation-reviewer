@@ -3127,7 +3127,7 @@
     "{v0} is already finalized and has no newer edits.": "{v0} 已定稿，且无更新的修改。",
     "{v0} is not set.": "未设置 {v0}。",
     "{v0} issue(s) for {v1}.": "{v1} 有 {v0} 项问题。",
-    "{v0} keyframe(s), {v1} anchor(s); {v2} vectors are interpolated from frame {v3}.": "{v0} 个关键帧，{v1} 个锚点；从第 {v3} 帧插值出 {v2} 个向量。",
+    "{v0} keyframes · {v1} anchors · {v2} from F{v3}": "{v0} 个关键帧 · {v1} 个锚点 · {v2} · 起始帧 {v3}",
     "{v0} must be numeric.": "{v0} 必须为数字。",
     "{v0} passed the binding audit and is finalized.": "{v0} 已通过关联审计并定稿。",
     "{v0} passed the binding audit and is now finalized.": "{v0} 已通过关联审计，现已定稿。",

@@ -328,6 +328,8 @@ class GeometryGuiTests(unittest.TestCase):
                     w.command_mode_tabs.setFixedWidth(width)
                     self.app.processEvents()
                     page = w.scale_tab_widget
+                    field = w.point_scale_edit
+                    self.assertGreaterEqual(field.width(), field.fontMetrics().horizontalAdvance('[44.589, 49.875]') + 12)
                     for index in range(w.edit_tabs.count()):
                         layout = w.edit_tabs.widget(index).layout()
                         if isinstance(layout, QGridLayout):
@@ -386,6 +388,8 @@ class GeometryGuiTests(unittest.TestCase):
                         basis='Independent transverse reference', roi='0,0,200,300')
         with patch.object(w, 'scale_review_options', return_value=settings) as options:
             review.click()
+            options.assert_not_called()
+            self.app.processEvents()
         self.assertEqual(options.call_args.args[0], 'Ruler-based 2D')
         self.assertTrue(w.scale_edit_active)
         self.assertEqual(w.scale_pending_calibration()['geometry_engine_version'], 'restricted-ruler-v2')
@@ -406,6 +410,7 @@ class GeometryGuiTests(unittest.TestCase):
 
     def test_camera_review_shares_status_row(self):
         from PySide6.QtCore import QPoint
+        from app import i18n
         w = self.window
         w.command_mode_tabs.setCurrentWidget(w.camera_tab_widget)
         w.command_mode_tabs.setFixedWidth(526)
@@ -418,6 +423,17 @@ class GeometryGuiTests(unittest.TestCase):
         self.assertFalse(button.text().endswith(('…','...')))
         self.assertLessEqual(button.width(), button.sizeHint().width() + 2)
         self.assertGreater(button.mapTo(w.camera_tab_widget, QPoint()).x(), second.x())
+        self.addCleanup(i18n.install, self.app, 'en')
+        w.camera_motion_keyframes = {n: [(1., 2.)] * 6 for n in range(1234, 1433)}
+        w.camera_anchor_count = 6
+        for lang in ('en', 'zh_CN'):
+            i18n.install(self.app, lang)
+            with patch.object(w, 'camera_motion_model_name', return_value='perspective'):
+                w.update_camera_motion_table()
+            self.app.processEvents()
+            self.assertIn('1234', label.text())
+            self.assertIn(i18n.tr('Perspective'), label.text())
+            self.assertLessEqual(label.fontMetrics().horizontalAdvance(label.text()), label.width())
 
     def test_open_equivalent_legacy_scale_updates_display_without_a_button(self):
         from core.annotation_store import ResultStore
