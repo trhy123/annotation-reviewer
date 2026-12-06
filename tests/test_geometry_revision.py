@@ -82,6 +82,18 @@ class CameraRevisionTests(unittest.TestCase):
 
 
 class ContractTests(unittest.TestCase):
+    def test_pixel_analysis_origin_and_native_positions_are_distinct(self):
+        import pandas as pd
+        from core.annotation_geometry import registered_annotation_rows
+        from examples.analysis_example.utils.readers import normalize_rows
+        from pathlib import Path
+        raw = pd.DataFrame(dict(frame=[1], track_id=[1], x=[35.], y=[57.]))
+        meta = dict(info_points=dict(axis_origin=dict(x=30., y=50., frame=1)))
+        columns, meta['metric_coordinate_contract'] = registered_annotation_rows(raw, meta)
+        analyzed = normalize_rows(raw.assign(**columns), meta, 'test', Path('pixel.csv'))
+        self.assertEqual(analyzed[['x','y']].values.tolist(), [[5.,7.]])
+        self.assertEqual(analyzed[['registered_x_px','registered_y_px']].values.tolist(), [[35.,57.]])
+
     def test_origin_markers_and_quality(self):
         from core.annotation_geometry import registered_annotation_rows
         from examples.analysis_example.utils.readers import normalize_rows
@@ -130,6 +142,33 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(report['status'], 'legacy')
             self.assertIn('missing_scale_observations', report['issues'])
 
+    def test_batch_revision_backups_and_retry(self):
+        import json
+        import sqlite3
+        import tempfile
+        from contextlib import closing
+        from pathlib import Path
+        from core.geometry_revision import migrate_copy
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / 'case.sqlite'
+            dest = Path(temp) / 'revisions'
+            with closing(sqlite3.connect(source)) as db:
+                db.executescript("PRAGMA application_id=0x41524755; PRAGMA user_version=1; CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE reviewed_detections(frame INTEGER,_row_order INTEGER)")
+                db.executemany('INSERT INTO metadata VALUES (?,?)', [(k,json.dumps(v)) for k,v in dict(columns=['frame'],scale_calibration=10.,info_video=dict(size=[100,80])).items()])
+                db.commit()
+            original = source.read_bytes()
+            self.assertEqual(migrate_copy(source, dest)['status'], 'equivalent')
+            self.assertFalse(dest.exists())
+            report = migrate_copy(source, dest, apply=True)
+            revision = Path(report['revision'])
+            with closing(sqlite3.connect(revision)) as db:
+                saved = json.loads(db.execute("SELECT value FROM metadata WHERE key='scale_calibration'").fetchone()[0])
+            self.assertEqual(saved['geometry_engine_version'], 'uniform-v2')
+            self.assertEqual(migrate_copy(source, dest, apply=True)['revision'], str(revision))
+            revision.unlink()  # simulate interruption after publishing the backup
+            self.assertEqual(migrate_copy(source, dest, apply=True)['revision'], str(revision))
+            self.assertEqual(source.read_bytes(), original)
+
     def test_camera_change_preserves_original(self):
         from core.geometry_revision import inspect_revision
         camera = dict(enabled=True, model='translation', keyframes={'1': [[0, 0]], '3': [[.8, 0]]})
@@ -156,3 +195,32 @@ class DocumentationTests(unittest.TestCase):
         translations = json.loads((root / 'translations/zh_CN.json').read_text('utf8'))[1]
         for label in ('Camera review settings', 'Geometry revision', 'Ruler 1D', 'Ruler-based 2D', 'Local field'):
             self.assertTrue(translations.get(label), label)
+
+
+class ViewportTests(unittest.TestCase):
+    def test_hud_pan_zoom_and_ruler(self):
+        from rendering.hud_renderer import viewport_scale_bar
+        plane = dict(type='homography', matrix_px_to_cm=[[.1,0,0],[0,.1,0],[.001,0,1]], mean=10.)
+        first = viewport_scale_bar(plane,(0,0,300,300),1.)
+        second = viewport_scale_bar(plane,(350,0,650,300),1.)
+        for start, end, cm in (first, second):
+            physical = scale.pixels_to_metric(plane,np.array([start,end]))
+            self.assertAlmostEqual(np.linalg.norm(physical[1]-physical[0]),cm,places=5)
+        self.assertFalse(np.allclose(first[1]-first[0],second[1]-second[0]))
+        ruler = scale.ruler_line_calibration(dict(points=[[20,20],[20,220]],length_cm=20),positive_direction_px=[0,1])
+        start,end,cm = viewport_scale_bar(ruler,(0,0,100,230),2.)
+        self.assertEqual(start[0],end[0])
+        self.assertAlmostEqual(np.linalg.norm(end-start)/10,cm)
+        self.assertIsNone(viewport_scale_bar(ruler,(30,0,120,230),1.))
+
+    def test_adaptive_grid_detects_curves_and_holes(self):
+        def project(p):
+            result = np.column_stack([p[:,0], 50*np.sin(p[:,0]/100*np.pi)])
+            result[(p[:,0]>45)&(p[:,0]<55)] = np.nan
+            return result
+        runs=scale.adaptive_grid_segments([np.array([[0.,0.],[100.,0.]])],project,.25)
+        self.assertEqual(len(runs),2)
+        for run in runs:
+            r=np.asarray(run)
+            self.assertGreater(len(r),2)
+            self.assertTrue(np.all(r[:,0]<=45) or np.all(r[:,0]>=55))

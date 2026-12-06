@@ -355,3 +355,5 @@ Use **Save As → Registered metric CSV** and keep the matching metadata JSON. T
 Raw x/y are source pixels. Use registered pixels for pixel-only work. In `cm_along_ruler` mode use `ruler_s_cm`, signed displacement, absolute step distance, velocity and reversal columns. Check `ruler_datum` for the projected Origin or first-tick fallback. Area and Voronoi need two-dimensional data. In 2D use registered x/y in cm and verify `metric_status`. Extrapolated values remain available for explicit sensitivity checks.
 
 Keep `metric_quality` alongside each observation. Conditional, local and legacy models carry different assumptions. Break tracks at unregistered frames. Check `geometry_time_us` and the timeline before computing rates. With a copy of the source project run `python -m core.geometry_revision --out revisions sample.sqlite` for a dry run. Add `--apply` to create separate backups and equivalent revisions. Review any differences before combining results.
+
+For pixel analysis, origin_relative_x_px and origin_relative_y_px use Origin as zero. registered_x_px and registered_y_px retain stabilized image positions for overlays.

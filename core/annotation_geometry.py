@@ -14,7 +14,8 @@ from core.scale_calibration import (calibration_measurement_domain, calibration_
 REGISTERED_COLUMNS = ('registered_x_px', 'registered_y_px', 'registered_x_cm', 'registered_y_cm',
                       'registered_ruler_s_cm', 'metric_status', 'metric_contract_id', 'coordinate_dimension',
                       'coordinate_unit', 'metric_quality', 'camera_frame_status', 'transform_source',
-                      'geometry_time_us', 'coordinate_space', 'scale_model', 'scale_version', 'camera_version')
+                      'geometry_time_us', 'coordinate_space', 'scale_model', 'scale_version', 'camera_version',
+                      'origin_relative_x_px', 'origin_relative_y_px')
 
 
 def geometry_fingerprint(value):
@@ -114,7 +115,7 @@ def registered_annotation_rows(rows, metadata):
     dimension, unit, space = '2d', 'cm', 'registered_origin'
     if calibration is None or evidence['quality'] == 'observations_only':
         dimension, unit, space = 'pixel', 'px', 'registered_origin'
-        status[mapped] = 'valid_pixel'
+        status[mapped] = 'valid_pixel' if np.isfinite(origin).all() else 'unregistered_origin'
         if calibration is None:
             evidence['quality'] = 'pixel_only'
     elif evidence['quality'] == 'longitudinal_only':
@@ -170,7 +171,7 @@ def registered_annotation_rows(rows, metadata):
         time_us[valid] = np.rint((frames[valid] - 1) * 1e6 / fps)
     tags, counts = np.unique(status, return_counts=True)
     contract = dict(version=3, unit=unit, coordinate_unit=unit, coordinate_dimension=dimension, space=space,
-                    pixel_columns_space='camera_stabilized_reference', markers=markers, ruler_datum=datum,
+                    pixel_columns_space='camera_stabilized_reference', analysis_pixel_space='origin_relative', markers=markers, ruler_datum=datum,
                     camera_engine=motion.key, camera_evidence_sha256=camera_hash, scale=evidence,
                     timeline=dict(timeline, timestamp_source='pts' if times else 'fps_derived' if fps > 0 else 'frame_index'),
                     geometry_reference_frame=motion.bounds[0] if motion.bounds else 1,
@@ -184,7 +185,7 @@ def registered_annotation_rows(rows, metadata):
                     source_save_revision=metadata.get('save_revision'), qc=dict(zip(tags.tolist(), counts.tolist())))
     contract['id'] = geometry_fingerprint(contract)
     values = (*stable.T, *coordinates.T, ruler, status, contract['id'], dimension, unit, evidence['quality'],
-              camera_status, camera_status, time_us, space, evidence['model'], evidence['version'], motion.key)
+              camera_status, camera_status, time_us, space, evidence['model'], evidence['version'], motion.key, *(native - origin).T)
     return dict(zip(REGISTERED_COLUMNS, values, strict=True)), contract
 
 

@@ -6,7 +6,7 @@
 
 Scale establishes a metric relationship between image pixels and real-world centimeters. A plane viewed approximately head-on can use a uniform px/cm value; oblique views, perspective variation, or spatially varying scale require multiple length segments and, where applicable, real-world angle constraints.
 
-Scale is separate from the experimental origin and Camera stabilization: Scale determines distance measurement; Hive/Axis determines the reference origin for display or experimental coordinates; Camera uses background anchors to remove camera motion between frames. Configuring one does not automatically configure the other two.
+Origin defines the coordinate origin. Hive follows Origin by default and can be placed independently. Scale supplies the metric. Camera registers frames to a common background reference.
 
 Calibration objects should lie in the same, or approximately the same, measurement plane as the target motion. Planar calibration cannot eliminate parallax when a target leaves the plane. Without known real-world lengths, drawn lines provide geometric directions only, not centimeter units.
 
@@ -44,7 +44,7 @@ For example, if a known 5 cm length occupies 150 px in the image, the scale is 3
 4. Position the other endpoint in the same way. Zooming in helps with precise point placement.
 5. Right-click a segment to add an intermediate point representing measurable subdivisions.
 
-Place a bar at any frame, before or after adding Camera anchors. The application records source-image coordinates, a coordinate reference frame, and the actual placement/edit frame. Multiple bars are mapped to the first bar’s reference frame for calibration, normally without rebasing to video frame 1. To rebase a single bar to frame 1, use **Changes → Pin bar → Apply**. Its actual placement frame is retained and appears in the **Condition** tooltip.
+For example, create a bar at frame 17 and move only its left endpoint at frame 20. Its created_frame stays at 17, and placement_frame and last_edited_frame become 20. The left and right source_observation_frame values are 20 and 17. Each point retains its own PTS or labeled FPS-derived time and is registered to the saved ruler reference. Legacy bars without this evidence retain their saved coordinates.
 
 Calibration bars use straight-line geometry. Intermediate points subdivide a line; do not treat a curved object contour as a single straight ruler. After moving endpoints, check that intermediate points and segments still correspond to the real markers.
 

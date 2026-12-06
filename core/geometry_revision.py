@@ -5,6 +5,8 @@ import argparse
 import hashlib
 import json
 import sqlite3
+import os
+import tempfile
 from contextlib import closing
 from pathlib import Path
 
@@ -105,43 +107,49 @@ def inspect_revision(metadata):
 def migrate_copy(path, directory, *, apply=False):
     from examples.analysis_example.utils.readers import _metadata_sqlite
     path, directory = Path(path).resolve(), Path(directory).resolve()
-    _, metadata = _metadata_sqlite(path)
+    _, metadata = _metadata_sqlite(path, metadata_only=True)
     report = inspect_revision(metadata)
-    with path.open('rb') as file:
-        digest = hashlib.file_digest(file, 'sha256').hexdigest()
-    report.update(source=str(path), sha256=digest)
+    with path.open('rb') as stream:
+        source_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    report.update(source=str(path), sha256=source_digest)
     if not apply or report['status'] != 'equivalent':
         return report
     directory.mkdir(parents=True, exist_ok=True)
-    base = directory / (path.stem + '-' + digest[:16])
-    backup, result = Path(str(base) + '.original.sqlite'), Path(str(base) + '.revision.sqlite')
-    report.update(backup=str(backup), revision=str(result))
-    if result.exists():
-        with closing(sqlite3.connect(result.as_uri() + '?mode=ro', uri=True)) as db:
-            row = db.execute("SELECT value FROM metadata WHERE key='geometry_revision'").fetchone()
-        if row and json.loads(row[0]).get('sha256') == digest:
+    # Use one SQLite snapshot for the backup, revision and content identity, including WAL.
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        snapshot = Path(tmp) / 'original.sqlite'
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as src, closing(sqlite3.connect(snapshot)) as db:
+            src.backup(db)
+        _, metadata = _metadata_sqlite(snapshot, metadata_only=True)
+        with snapshot.open('rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        report = dict(inspect_revision(metadata), source=str(path), sha256=source_digest, snapshot_sha256=digest)
+        if report['status'] != 'equivalent':
             return report
-        raise FileExistsError(result)
-    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as src:
-        src.execute('BEGIN')
-        src.execute('SELECT count(*) FROM metadata').fetchone()
-        for dest in (backup, result):
-            staging = dest.with_suffix('.partial')
-            staging.touch(exist_ok=False)
-            try:
-                with closing(sqlite3.connect(staging)) as db:
-                    src.backup(db)
-                    if dest == result:
-                        updates = dict(report['candidate'], geometry_revision=report)
-                        db.executemany('INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)',
-                                       [(k, json.dumps(v, allow_nan=False)) for k, v in updates.items() if v is not None])
-                        db.commit()
-                if dest.exists():
-                    raise FileExistsError(dest)
-                staging.rename(dest)
-            finally:
-                staging.unlink(missing_ok=True)
-    return report
+        base = directory / (path.stem + '-' + digest[:16])
+        backup, result = Path(str(base) + '.original.sqlite'), Path(str(base) + '.revision.sqlite')
+        report.update(backup=str(backup), revision=str(result))
+        try:
+            os.link(snapshot, backup)
+        except FileExistsError:
+            with backup.open('rb') as stream:
+                if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
+                    raise ValueError('Existing backup differs from the source snapshot')
+        staging = Path(tmp) / 'revision.sqlite'
+        with closing(sqlite3.connect(snapshot)) as src, closing(sqlite3.connect(staging)) as db:
+            src.backup(db)
+            updates = dict(report['candidate'], geometry_revision=report)
+            db.executemany('INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)',
+                           [(k, json.dumps(v, allow_nan=False)) for k,v in updates.items() if v is not None])
+            db.commit()
+        try:
+            os.link(staging, result)
+        except FileExistsError:
+            with closing(sqlite3.connect(result.as_uri() + '?mode=ro', uri=True)) as db:
+                row = db.execute("SELECT value FROM metadata WHERE key='geometry_revision'").fetchone()
+            if not row or json.loads(row[0]).get('snapshot_sha256') != digest:
+                raise FileExistsError(result)
+        return report
 
 
 if __name__ == '__main__':

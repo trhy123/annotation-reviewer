@@ -27,7 +27,7 @@ def _json_load(value):
         return value
 
 
-def _metadata_sqlite(path: Path):
+def _metadata_sqlite(path: Path, *, metadata_only=False):
     uri = path.resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as con:
         con.execute("PRAGMA query_only=ON")
@@ -48,6 +48,8 @@ def _metadata_sqlite(path: Path):
         actual = {r[1] for r in con.execute("PRAGMA table_info(reviewed_detections)")}
         if not isinstance(columns, list) or not columns or any(c not in actual for c in columns):
             raise ValueError("Annotation Reviewer metadata.columns is absent or inconsistent with the table.")
+        if metadata_only:
+            return None, meta
         selected = [c for c in columns if c not in INTERNAL_COLUMNS]
         order = "frame," if "frame" in selected else ""
         q = lambda s: '"' + str(s).replace('"', '""') + '"'
@@ -182,7 +184,9 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
         out['ruler_s_cm'] = pd.to_numeric(out['registered_ruler_s_cm'], errors='coerce').where(out.metric_status.eq('valid_1d'))
         out[['x', 'y']] = np.nan
     elif registered and not physical:
-        out[['x', 'y']] = out[['registered_x_px', 'registered_y_px']].to_numpy()
+        pixel_columns = (['origin_relative_x_px', 'origin_relative_y_px']
+                         if basis.get('analysis_pixel_space') == 'origin_relative' else ['registered_x_px', 'registered_y_px'])
+        out[['x', 'y']] = out[pixel_columns].to_numpy()
     if fps is None:
         fps = metadata.get("fps") or (video.get("fps") if isinstance(video, dict) else None)
     if frame_origin is None:
