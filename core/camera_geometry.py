@@ -12,7 +12,11 @@ import numpy as np
 CAMERA_MODE_MIN_POINTS = {"translation": 1, "similarity": 2, "affine": 3, "perspective": 4}
 CAMERA_ENGINE_V1 = 'reviewer-integer-v1'
 CAMERA_ENGINE_V2 = 'reviewer-float-v2'
-CAMERA_REVIEW_POLICY = 'roi-reviewed-auto-v1'
+LEGACY_REVIEW_POLICY = 'roi-reviewed-auto-v1'
+CAMERA_REVIEW_POLICY = 'roi-reviewed-auto-v2'
+MAX_RECOVERY_FRAMES = 2
+MAX_RECOVERY_US = 150_000
+MAX_HOLD_FRAMES = 1
 
 
 def camera_geometry_fingerprint(payload):
@@ -27,14 +31,25 @@ def camera_geometry_fingerprint(payload):
 def normalize_camera_review(value):
     if value is None:
         return None
-    if not isinstance(value, dict) or value.get('policy') != CAMERA_REVIEW_POLICY:
+    if not isinstance(value, dict) or value.get('policy') not in (LEGACY_REVIEW_POLICY, CAMERA_REVIEW_POLICY):
         raise ValueError('Unsupported saved Camera review policy')
     roi = np.asarray(value.get('roi_px'), dtype=float).reshape(-1, 2)
     tolerances = np.asarray([value.get('observation_sigma_px'), value.get('max_disagreement_px')], dtype=float)
     if (len(roi) < 3 or not np.isfinite(roi).all() or np.any(np.ptp(roi, axis=0) <= 0)
             or not (np.isfinite(tolerances) & (tolerances > 0)).all()):
         raise ValueError('Invalid Camera review ROI or tolerances')
-    return dict(policy=CAMERA_REVIEW_POLICY, roi_px=roi.tolist(), observation_sigma_px=float(tolerances[0]),
+    extra = {}
+    if value['policy'] == CAMERA_REVIEW_POLICY:
+        timeline = value.get('timeline', {})
+        times = list(map(int, timeline.get('pts_us', [])))
+        if any(a >= b for a, b in zip(times, times[1:])):
+            raise ValueError('Camera timestamps must increase strictly')
+        fps = float(timeline.get('fps') or 0.)
+        if not math.isfinite(fps) or fps < 0:
+            raise ValueError('Invalid Camera frame rate')
+        extra['timeline'] = dict(timeline, pts_us=times, fps=fps)
+        extra['empty_frames'] = sorted(set(map(int, value.get('empty_frames', []))))
+    return dict(policy=value['policy'], **extra, roi_px=roi.tolist(), observation_sigma_px=float(tolerances[0]),
                 max_disagreement_px=float(tolerances[1]))
 
 
@@ -314,12 +329,19 @@ def camera_anchor_references(samples, mode="auto", threshold=1.0, *, floating=Fa
                 observed.append(interpolate_camera_points([start], keys, points, floating=floating)[0])
         entering = [slot for slot, (keys, _) in enumerate(samples) if keys and keys[0] == start]
         positions = [samples[slot][1][0] for slot in entering]
+        if known and review and review['policy'] == CAMERA_REVIEW_POLICY:
+            # Connect groups through actual shared observations only.
+            pairs = [(ref, values[keys.index(start)]) for ref, (keys, values) in zip(references, samples)
+                     if ref is not None and start in keys]
+            if not pairs or len(pairs) == 1 and mode != 'translation':
+                continue
+            known, observed = zip(*pairs)
         if known:
             if review is not None:
                 decision = _camera_review(known, observed, mode, review)
                 if not decision['eligible']:
                     continue
-                model = decision['eligible'][0 if mode == 'auto' else -1]
+                model = decision['eligible'][0 if mode == 'auto' or review['policy'] == CAMERA_REVIEW_POLICY else -1]
                 transform = decision['candidates'][model]['matrix']
             else:
                 transform = camera_motion_from_anchors(observed, known, threshold=threshold, mode=mode,
@@ -372,6 +394,33 @@ def expanded_motion_bounds(inverses, width, height, *, include_reference=True, w
     return left, top, right, bottom
 
 
+def interpolate_camera_pose(left, right, weight, roi):
+    """Interpolate translation, polar rotation, log stretch and projective depth."""
+    def decompose(matrix):
+        matrix = matrix / matrix[2, 2]
+        t, p = matrix[:2, 2], matrix[2, :2]
+        jac = matrix[:2, :2] - np.outer(t, p)
+        u, scale, vt = np.linalg.svd(jac)
+        rot = u @ vt
+        if np.linalg.det(rot) <= 0 or scale.min() <= 1e-9:
+            raise ValueError('Camera orientation is degenerate')
+        return t, p, math.atan2(rot[1, 0], rot[0, 0]), (vt.T * np.log(scale)) @ vt
+
+    ta, pa, a, sa = decompose(left)
+    tb, pb, b, sb = decompose(right)
+    angle = a + weight * math.remainder(b - a, math.tau)
+    c, s = math.cos(angle), math.sin(angle)
+    values, axes = np.linalg.eigh(sa + weight * (sb - sa))
+    stretch = (axes * np.exp(values)) @ axes.T
+    t, p = ta + weight * (tb - ta), pa + weight * (pb - pa)
+    matrix = np.eye(3)
+    matrix[:2, 2], matrix[2, :2] = t, p
+    matrix[:2, :2] = np.array([[c, -s], [s, c]]) @ stretch + np.outer(t, p)
+    if not projection_domain_mask([matrix, np.linalg.inv(matrix)], roi).all():
+        raise ValueError('Unstable Camera projection')
+    return matrix
+
+
 class TrailCameraMotion:
     """Camera transforms shared by trail compilation, picking and rendering."""
 
@@ -383,6 +432,8 @@ class TrailCameraMotion:
         self.mode = mode
         self.floating = floating
         self.review = normalize_camera_review(review)
+        self.frame_policy = self.review is not None and self.review['policy'] == CAMERA_REVIEW_POLICY
+        self._quality = {}
         self._reviews = {}
         self._review_matrices = {}
         references = camera_anchor_references(self.samples, mode, threshold, floating=floating, connected_only=floating,
@@ -393,6 +444,16 @@ class TrailCameraMotion:
         ) if self.samples else None)
 
     def _review_frame(self, frame, *, selected_model=None):
+        if self.frame_policy:
+            points = np.array([values[keys.index(frame)] if frame in keys else (np.nan, np.nan)
+                               for keys, values in self.samples])
+            valid = np.isfinite(points).all(axis=1) & np.isfinite(self.reference).all(axis=1)
+            if not valid.any():
+                return dict(status='missing_connected_reference', candidates={}, eligible=[])
+            decision = _camera_review(self.reference[valid], points[valid], self.mode, self.review)
+            decision['eligible'] = [name for name in decision['eligible']
+                                    if name == 'translation' or decision['candidates'][name]['has_redundant_anchors']]
+            return decision
         points = np.array([interpolate_available_camera_points([frame], keys, values, floating=True)[0]
                            for keys, values in self.samples])
         valid = np.isfinite(points).all(axis=1) & np.isfinite(self.reference).all(axis=1)
@@ -408,6 +469,19 @@ class TrailCameraMotion:
     def reviewed_model(self):
         if not hasattr(self, '_reviewed_model'):
             keyframes = sorted({frame for frames, _ in self.samples for frame in frames})
+            if self.frame_policy:
+                models = list(CAMERA_MODE_MIN_POINTS)
+                votes = {name: [] for name in models}
+                for frame in keyframes:
+                    decision = self.review_for_frame(frame)
+                    for name in decision['eligible']:
+                        votes[name].append(frame)
+                # Require independent improvement on frames a simpler model cannot explain.
+                chosen = max(models, key=lambda name: len(votes[name]))
+                self._reviewed_model = chosen if votes[chosen] else None
+                self._supports = votes[chosen]
+                self._keys = sorted(set(keyframes) | set(self.review['empty_frames']))
+                return self._reviewed_model
             check_frames = sorted(set(keyframes) | {(a + b) // 2 for a, b in zip(keyframes, keyframes[1:])})
             common = set(CAMERA_MODE_MIN_POINTS)
             has_eligible_frame = False
@@ -422,8 +496,82 @@ class TrailCameraMotion:
             self._reviewed_model = ordered[0 if self.mode == 'auto' else -1] if ordered else None
         return self._reviewed_model
 
+    def time_us(self, frame):
+        timeline = self.review['timeline']
+        times = timeline['pts_us']
+        if times:
+            return times[frame - 1] if 1 <= frame <= len(times) else None
+        return round((frame - 1) * 1e6 / timeline['fps']) if timeline['fps'] else None
+
+    def frame_quality(self, frame):
+        frame = int(frame)
+        if self.frame_policy:
+            self.reviewed_frame_matrix(frame)
+            return dict(self._quality[frame])
+        if not self.samples and not self.legacy_motion:
+            return dict(status='camera_disabled')
+        return dict(status='legacy' if np.isfinite(self.matrix(frame)).all() else 'unregistered')
+
+    def _resolve_pose(self, frame, model):
+        from bisect import bisect_left, bisect_right
+
+        failed = np.full((3, 3), np.nan), None
+        qc = self._quality[frame] = dict(status='source_fallback')
+        if not model:
+            return failed
+        def candidate(index):
+            return self.review_for_frame(index)['candidates'][model]
+
+        i = bisect_left(self._supports, frame)
+        if i < len(self._supports) and self._supports[i] == frame:
+            fit = candidate(frame)
+            qc.update(status='observed' if all(fit['inliers']) else 'reestimated', inliers=fit['inliers'])
+            return fit['matrix'], model
+        roi = np.asarray(self.review['roi_px'])
+        if i == 0 or i == len(self._supports):
+            if len(self._supports) < 2 or self.bounds[0] <= frame <= self.bounds[1]:
+                return failed
+            edge, near = self._supports[:2] if not i else self._supports[-2:][::-1]
+            if abs(edge - frame) > MAX_HOLD_FRAMES:
+                return failed
+            t0, t1 = self.time_us(edge), self.time_us(frame)
+            if t0 is None or t1 is None or abs(t1 - t0) > MAX_RECOVERY_US:
+                return failed
+            matrix = candidate(edge)['matrix']
+            delta = transform_points_homography(roi, matrix) - transform_points_homography(roi, candidate(near)['matrix'])
+            if np.linalg.norm(delta, axis=1).max() > self.review['observation_sigma_px']:
+                return failed
+            qc.update(status='bounded_hold', support=[edge, near], span_us=abs(t1 - t0))
+            return matrix, model
+        left, right = self._supports[i-1:i+1]
+        missing = bisect_right(self._keys, left) < bisect_left(self._keys, right)
+        start, end, now = map(self.time_us, (left, right, frame))
+        span = None if start is None or end is None else end - start
+        if missing and (right - left - 1 > MAX_RECOVERY_FRAMES or span is None or span > MAX_RECOVERY_US):
+            return failed
+        if self.review['timeline']['pts_us'] and (span is None or now is None):
+            return failed
+        a, b = candidate(left)['matrix'], candidate(right)['matrix']
+        delta = transform_points_homography(roi, a) - transform_points_homography(roi, b)
+        if np.linalg.norm(delta, axis=1).max() > np.linalg.norm(np.ptp(roi, axis=0)):
+            return failed
+        weight = ((now - start) / span if self.review['timeline']['pts_us']
+                  else (frame - left) / (right - left))
+        try:
+            matrix = interpolate_camera_pose(a, b, weight, roi)
+        except (ValueError, np.linalg.LinAlgError):
+            return failed
+        qc.update(status='interpolated_short_gap' if missing else 'interpolated',
+                  support=[left, right], span_us=span, weight=weight)
+        return matrix, model
+
     def reviewed_frame_matrix(self, frame):
         model = self.reviewed_model()
+        if self.frame_policy:
+            frame = int(frame)
+            if frame not in self._review_matrices:
+                self._review_matrices[frame] = self._resolve_pose(frame, model)
+            return self._review_matrices[frame]
         if model is None:
             return np.full((3, 3), np.nan), None
         frame = int(np.clip(frame, *self.bounds))
@@ -435,7 +583,7 @@ class TrailCameraMotion:
 
     def matrices(self, frames):
         if self.samples:
-            if self.review is not None and len(self.samples) > 1:
+            if self.review is not None and (self.frame_policy or len(self.samples) > 1):
                 return np.asarray([self.reviewed_frame_matrix(frame)[0] for frame in frames], dtype=float).reshape(-1, 3, 3)
             if self.bounds is not None:
                 frames = np.clip(frames, *self.bounds)
@@ -548,6 +696,8 @@ def saved_camera_motion(payload, *, engine_version=None):
     if not any(frames for frames, _ in samples) and payload:
         raise ValueError('Camera compensation is enabled without anchor evidence')
     review = normalize_camera_review(payload.get('review'))
+    if review and review['policy'] == CAMERA_REVIEW_POLICY:
+        review['empty_frames'] = [frame for frame, slots in observations if not any(p is not None for p in slots[:count])]
     if review is not None and version != CAMERA_ENGINE_V2:
         raise ValueError('Camera review requires subpixel geometry')
     return TrailCameraMotion(version, samples, {}, threshold, mode, floating=version == CAMERA_ENGINE_V2, review=review)

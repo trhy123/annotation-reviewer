@@ -62,7 +62,7 @@ class SavedCameraTests(unittest.TestCase):
         from workers.csv_save import expand_camera_motion_for_save
 
         ref = np.array([[10., 10.], [90., 10.], [90., 90.], [10., 90.], [50., 50.], [30., 60.]])
-        review = dict(policy=CAMERA_REVIEW_POLICY, roi_px=[[0, 0], [100, 0], [100, 100], [0, 100]],
+        review = dict(policy='roi-reviewed-auto-v1', roi_px=[[0, 0], [100, 0], [100, 100], [0, 100]],
                       observation_sigma_px=.3, max_disagreement_px=1.)
         delta = [.35, 1.3]
         angle = np.array([[1.02, -.06], [.06, 1.02]])
@@ -314,7 +314,8 @@ class GeometryGuiTests(unittest.TestCase):
         payload = dict(enabled=True, model='translation', anchor_count=1, geometry_engine_version=CAMERA_ENGINE_V2,
                        keyframes={'1': [[20.17, 10.2]], '5': [[21.05, 10.2]]})
         window.load_camera_motion_from_working_df(compact_override=payload)
-        self.assertTrue(window.camera_subpixel_check.isChecked())
+        self.assertFalse(hasattr(window, 'camera_subpixel_check'))
+        self.assertFalse(hasattr(window, 'camera_review_check'))
         self.assertAlmostEqual(window.camera_motion_matrix_for_frame(3)[0, 2], .44)
         self.assertEqual(window.compact_camera_state()['keyframes'], payload['keyframes'])
         saved = window.camera_state_snapshot(include_session_df=False)
