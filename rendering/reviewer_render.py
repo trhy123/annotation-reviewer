@@ -318,14 +318,21 @@ def _manual_status_label(status: str) -> str:
     return value[:12]
 
 
-def dataframe_to_frame_details(df: pd.DataFrame, frame_id: int | None = None) -> dict[int, dict[str, Any]]:
+def dataframe_to_frame_details(df: pd.DataFrame, frame_id: int | None = None, *, frame_ranges=None) -> dict[int, dict[str, Any]]:
     if df is None or df.empty:
         return {}
-    work = df.copy()
+    work = df
     if frame_id is not None:
-        work = work[pd.to_numeric(work["frame"], errors="coerce").eq(int(frame_id))].copy()
+        work = work.loc[pd.to_numeric(work["frame"], errors="coerce").eq(int(frame_id))]
+    elif frame_ranges is not None:
+        frames = pd.to_numeric(work["frame"], errors="coerce").round()
+        selected = np.zeros(len(work), dtype=bool)
+        for first, last in frame_ranges:
+            selected |= frames.between(first, last).to_numpy(dtype=bool, na_value=False)
+        work = work.loc[selected]
     frame_details: dict[int, dict[str, Any]] = {}
-    for _, row in work.iterrows():
+    for values in work.itertuples(index=False, name=None):
+        row = dict(zip(work.columns, values))
         fid = safe_int(row.get("frame"), None)
         if fid is None:
             continue
@@ -349,7 +356,7 @@ def dataframe_to_frame_details(df: pd.DataFrame, frame_id: int | None = None) ->
                 "dx": dx,
                 "dy": dy,
             }
-        analysis_keep = safe_int(row.get("analysis_keep"), 1) if "analysis_keep" in row.index else 1
+        analysis_keep = safe_int(row.get("analysis_keep"), 1)
         if analysis_keep != 1:
             continue
         item = {
@@ -357,8 +364,8 @@ def dataframe_to_frame_details(df: pd.DataFrame, frame_id: int | None = None) ->
             "row_index": safe_int(row.get("_source_row_index"), -1) or -1,
             "frame": int(fid),
             "track_id": safe_int(row.get("track_id"), -1),
-            "raw_track_id": safe_int(row.get("raw_track_id"), -1) if "raw_track_id" in row.index else -1,
-            "det_row_id": safe_int(row.get("det_row_id"), None) if "det_row_id" in row.index else None,
+            "raw_track_id": safe_int(row.get("raw_track_id"), -1),
+            "det_row_id": safe_int(row.get("det_row_id"), None),
             "class": _text_value(row.get("class")),
             "detected": safe_int(row.get("detected"), 0) or 0,
             "source": _text_value(row.get("source")) or "detect",
@@ -375,14 +382,14 @@ def dataframe_to_frame_details(df: pd.DataFrame, frame_id: int | None = None) ->
             "manual_match_status": _text_value(row.get("manual_match_status")),
             "position_source": _text_value(row.get("position_source")),
             "analysis_keep": analysis_keep,
-            "x": int(round(safe_float(row.get("x"), 0.0))),
-            "y": int(round(safe_float(row.get("y"), 0.0))),
-            "w": int(round(safe_float(row.get("w"), 0.0))),
-            "h": int(round(safe_float(row.get("h"), 0.0))),
-            "x1": int(round(safe_float(row.get("x1"), 0.0))) if "x1" in row.index else 0,
-            "y1": int(round(safe_float(row.get("y1"), 0.0))) if "y1" in row.index else 0,
-            "x2": int(round(safe_float(row.get("x2"), 0.0))) if "x2" in row.index else 0,
-            "y2": int(round(safe_float(row.get("y2"), 0.0))) if "y2" in row.index else 0,
+            "x": safe_float(row.get("x"), 0.0),
+            "y": safe_float(row.get("y"), 0.0),
+            "w": safe_float(row.get("w"), 0.0),
+            "h": safe_float(row.get("h"), 0.0),
+            "x1": round(safe_float(row.get("x1"), 0.0)),
+            "y1": round(safe_float(row.get("y1"), 0.0)),
+            "x2": round(safe_float(row.get("x2"), 0.0)),
+            "y2": round(safe_float(row.get("y2"), 0.0)),
         }
         details["data"].append(item)
 
@@ -454,7 +461,7 @@ def render_annotated_frame(
     red_thresh = med_bee_area * float(area_threshold_mult) if med_bee_area > 0 else 0.0
 
     for item in details.get("data", []):
-        x, y, w, h = int(item.get("x", 0)), int(item.get("y", 0)), int(item.get("w", 0)), int(item.get("h", 0))
+        x, y, w, h = (round(safe_float(item.get(key), 0.0)) for key in ("x", "y", "w", "h"))
         stable_id = int(item.get("track_id", -1))
         confidence = item.get("confidence", np.nan)
         source_text = str(item.get("source", "")).strip().lower()
@@ -3477,7 +3484,7 @@ def export_annotated_video(
     frame_details_all = (
         {}
         if retained_gl_export
-        else dataframe_to_frame_details(df, None)
+        else dataframe_to_frame_details(df, frame_ranges=selected_ranges)
     )
     try:
         expanded_canvas = prepare_expanded_camera_canvas(display_options, width, height, total_frames)

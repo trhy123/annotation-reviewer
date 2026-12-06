@@ -16,6 +16,15 @@ import test_edit_interaction_followup as fixtures
 
 
 class ExportCropHudTests(unittest.TestCase):
+    def test_cpu_export_prepares_only_selected_frames_and_retains_subpixels(self):
+        from rendering.reviewer_render import dataframe_to_frame_details
+
+        rows = pd.DataFrame(dict(frame=[1, 2, 3, 4], x=[20.1, 21.2, 22.3, 23.4],
+                                 y=[31.7, 30.4, 32.1, 33.6], track_id=[1, 1, 1, 1]))
+        details = dataframe_to_frame_details(rows, frame_ranges=[(1, 1), (3, 4)])
+        self.assertEqual(list(details), [1, 3, 4])
+        self.assertEqual((details[3]['data'][0]['x'], details[3]['data'][0]['y']), (22.3, 32.1))
+
     setUpClass = fixtures.EditInteractionFollowupTests.__dict__['setUpClass']
     setUp = fixtures.EditInteractionFollowupTests.setUp
 
