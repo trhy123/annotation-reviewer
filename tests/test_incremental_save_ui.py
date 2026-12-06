@@ -350,6 +350,8 @@ class SaveButtonsTests(unittest.TestCase):
             project = root / 'scale.sqlite'
             with ResultStore(project) as store:
                 store.save(rows(), metadata_values={'scale_calibration': 12})
+            original = project.read_bytes()
+            revision = root / 'scale-revision.sqlite'
             with SettingsRoundtripTests.window(self, root / 'settings.ini') as window, \
                  patch.object(window, 'configured_boutlist_path', return_value=None), \
                  patch.object(window, 'prompt_update_boutlist_fields'), \
@@ -366,13 +368,16 @@ class SaveButtonsTests(unittest.TestCase):
                 window.point_scale_edit.setText('16.25')
                 window.scale_text_edited('16.25')
                 self.assertTrue(window.apply_scale_edit())
-                window.save_current_annotations()
+                with patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(revision), '')) as choose:
+                    window.save_current_annotations()
+                    choose.assert_called_once()
                 self.wait_for_save(window)
-                saved = load_annotations(project)[1]
+                self.assertEqual(project.read_bytes(), original)
+                saved = load_annotations(revision)[1]
                 self.assertEqual(saved['scale_calibration']['geometry_engine_version'], 'uniform-v2')
                 self.assertEqual(saved['scale_calibration']['mean'], 16.25)
                 self.assertEqual(saved['info_points']['scale_px_per_cm'], 16.25)
-                window.load_annotation(project, auto_open_video=False)
+                window.load_annotation(revision, auto_open_video=False)
                 self.assertEqual(window.point_scale_edit.text(), '16.25')
                 window.undo()
                 self.assertEqual(window.point_scale_edit.text(), '12')
