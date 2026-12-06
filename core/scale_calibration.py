@@ -1564,7 +1564,7 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
     for model, required in (('affine', 3), ('homography', 5)):
         seed = initial if model == 'affine' else np.r_[fits.get('affine', {}).get('params', initial), 0., 0.]
         jacobian = _finite_difference_jacobian(seed, model, lengths, cons, normalized) * weights[:, None]
-        rank, _, _ = _rank_condition(jacobian, required)
+        rank, design_condition, _ = _rank_condition(jacobian, required)
         fitted = None
         if rank < required:
             candidates[model] = _candidate_report(None, rank, required, length_rel_tol, angle_deg_tol)
@@ -1576,6 +1576,10 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
             fitted.update(_constraint_fit_summary(matrix, lengths_native, cons, lines))
             report = _candidate_report(fitted, fitted['rank'], required, length_rel_tol, angle_deg_tol,
                                        check_convergence=True)
+            report['design_condition'] = float(design_condition)
+            if any(_condition_label(cond, required, required) in {'Poor', 'Degenerate'}
+                   for cond in (design_condition, fitted['condition'])):
+                report['rejection_reasons'].append('ill_conditioned')
             report.update(objective=objective, matrix_px_to_cm=matrix.tolist(),
                           domain_valid=bool(_same_projection_branch(matrix, support, center).all()))
             if not report['domain_valid']:
@@ -1654,7 +1658,10 @@ def fit_ruler_line(line, *, positive_direction_px, click_sigma_px=1.):
     if 1 + c * s[-1] <= 1e-9 or a - b * c <= 0 or np.any(np.diff(q) <= 0):
         raise ValueError('The fitted ruler is not monotonic over the observed interval')
     residual = q - (a * s + b) / (1 + c * s)
-    off_line = points - points[0] - q[:, None] * np.asarray(fit['unit_px'])
+    clicks = np.asarray(line['points'], dtype=float)
+    if clicks.shape != points.shape or not np.isfinite(clicks).all():
+        raise ValueError('Invalid ruler observation')
+    off_line = clicks - points[0] - q[:, None] * np.asarray(fit['unit_px'])
     if np.max(np.hypot(residual, np.linalg.norm(off_line, axis=1))) > 3 * click_sigma_px:
         raise ValueError('Ruler observations exceed the declared click uncertainty')
     return dict(fit, positive_direction_px=positive.tolist(), axis_sign=float(np.sign(direction)),
@@ -2045,7 +2052,9 @@ def fixed_local_field(value, *, anchor_px, domain_px, softening_px=None):
     cal = _DerivedCalibration(native, geometry_engine_version=FIXED_LOCAL_FIELD,
                               field_anchor_px=anchor.tolist(), field_domain_px=rect.tolist(),
                               field_softening_px=softening)
-    x, y = np.meshgrid(np.linspace(rect[0], rect[2], 9), np.linspace(rect[1], rect[3], 9))
+    # Resolve features at the softening scale. Also check each queried point below.
+    nx, ny = np.clip(np.ceil(extent / softening).astype(int) + 1, 33, 129)
+    x, y = np.meshgrid(np.linspace(rect[0], rect[2], nx), np.linspace(rect[1], rect[3], ny))
     determinant = np.linalg.det(_field_jacobian(cal, np.column_stack((x.ravel(), y.ravel()))))
     valid = bool(np.isfinite(determinant).all() and (determinant > 1e-12).all())
     cal['field_domain_review'] = 'sampled_no_fold' if valid else 'fold_or_invalid_derivative'
@@ -2157,7 +2166,12 @@ def pixels_to_metric(value: Any, xy: np.ndarray, *, origin_px: tuple[float, floa
             return np.full(pts.shape, np.nan)
         absolute = _local_field_integral(cal, np.vstack((origin_px, pts)), cal['field_anchor_px'], 64, chunk_size)
         mapped = absolute[1:] - absolute[0]
-        mapped[~_field_domain_mask(cal, pts)] = np.nan
+        inside = _field_domain_mask(cal, pts)
+        mapped[~inside] = np.nan
+        if inside.any():
+            jac = _field_jacobian(cal, np.vstack((origin_px, pts[inside])))
+            regular = np.isfinite(jac).all(axis=(1, 2)) & (np.linalg.det(jac) > 1e-12)
+            mapped[np.flatnonzero(inside)[~(regular[0] & regular[1:])]] = np.nan
         return mapped
     return _local_field_integral(cal, pts, origin_px, samples, chunk_size)
 
