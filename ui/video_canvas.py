@@ -49,9 +49,9 @@ from rendering.frame_state import CompositeFrameState
 
 class _VideoCanvasMixin:
     mouseVideoMoved = Signal(int, int)
-    mouseVideoClicked = Signal(int, int, bool, bool)
+    mouseVideoClicked = Signal(float, float, bool, bool)
     mouseVideoDoubleClicked = Signal(int, int)
-    mouseVideoRightClicked = Signal(int, int, bool, bool)
+    mouseVideoRightClicked = Signal(float, float, bool, bool)
     confirmRequested = Signal()
     wheelFrame = Signal(int)
     boxDrawn = Signal(dict)
@@ -1472,7 +1472,8 @@ class _VideoCanvasMixin:
 
     def draw_marker_symbol(self, painter: QPainter, item: dict[str, Any], rect: QRectF, selected: bool) -> None:
         cls = str(item.get("class", "")).strip().lower()
-        center = rect.center()
+        projected = item.get('projected_center_px')
+        center = self.video_to_widget_float(*projected) if projected is not None else rect.center()
         merge_original = (safe_int(item.get("merge_original_preview"), 0) == 1)
         merge_final = bool(
             (safe_int(item.get("merge_final_preview"), 0) == 1)
@@ -2534,12 +2535,12 @@ class _VideoCanvasMixin:
             event.accept()
             return
         if event.button() == Qt.MouseButton.RightButton:
-            coord = self.widget_to_video(pos, allow_outside=True)
-            if coord is not None:
+            try:
+                coord = self.widget_to_source_float(event.position(), allow_outside=True)
                 ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
                 shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
                 self.mouseVideoRightClicked.emit(coord[0], coord[1], ctrl, shift)
-            else:
+            except ValueError:
                 self.confirmRequested.emit()
             event.accept()
             return
@@ -2589,7 +2590,7 @@ class _VideoCanvasMixin:
             else:
                 ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
                 shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
-                self.mouseVideoClicked.emit(coord[0], coord[1], ctrl, shift)
+                self.mouseVideoClicked.emit(*self.widget_to_source_float(event.position(), allow_outside=True), ctrl, shift)
         super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802

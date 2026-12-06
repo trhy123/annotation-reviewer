@@ -972,6 +972,7 @@ class CameraVideoTests(unittest.TestCase):
                 w.render_mode_combo.setCurrentText('cpu_frames')
                 w.settings.setValue('decoder/backend','opencv')
                 w.load_video(video,auto_open_csv=False)
+                self.pump(lambda: not w.video_index_pending())
                 w.session.base_df=pd.DataFrame([dict(frame=f,track_id=42,x=120.,y=100.,w=10.,h=10.,detected=True,confidence=1.,**{'class':'bee'}) for f in (1,12)])
                 w.session.original_columns=list(w.session.base_df)
                 w.session.rebuild()

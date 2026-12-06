@@ -17,14 +17,15 @@ def expand_camera_motion_for_save(
     frames: Iterable[int],
     keyframes: dict[int, list[tuple[int, int] | None]],
     anchor_count: int,
-    *, mode: str = "auto", threshold: float = 1.0, geometry_engine_version=CAMERA_ENGINE_V1,
+    *, mode: str = "auto", threshold: float = 1.0, geometry_engine_version=CAMERA_ENGINE_V1, review=None,
 ) -> dict[int, tuple[float, float]]:
     """Expand compact Camera anchors off the GUI thread for CSV export."""
     count = max(1, int(anchor_count))
     ordered_frames = sorted({int(frame) for frame in frames})
     if geometry_engine_version == CAMERA_ENGINE_V2 and keyframes:
         motion = saved_camera_motion(dict(keyframes=keyframes, anchor_count=count, model=mode,
-                                          threshold=threshold, geometry_engine_version=geometry_engine_version))
+                                          threshold=threshold, geometry_engine_version=geometry_engine_version,
+                                          review=review))
         return dict(zip(ordered_frames, map(tuple, motion.matrices(ordered_frames)[:, :2, 2])))
     samples: list[tuple[list[int], list[tuple[int, int]]]] = []
     for slot in range(count):
@@ -158,7 +159,7 @@ class CsvSaveWorker(QObject):
                     keyframes,
                     int(self.camera_payload.get("anchor_count", 1)),
                     mode=self.camera_payload.get("model", "auto"), threshold=self.camera_payload.get("threshold", 1),
-                    geometry_engine_version=geometry_version,
+                    geometry_engine_version=geometry_version, review=self.camera_payload.get('review'),
                 )
             # Keep this vectorized.  Python lambdas here held the GIL once per
             # CSV row and could freeze the GUI even though save runs on a

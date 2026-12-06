@@ -1323,9 +1323,33 @@ class SelectionMixin:
             lab.isolate(lab.inspect(x, y))
 
     @browse_selection
-    def handle_canvas_click(self, x: int, y: int, ctrl: bool, shift: bool) -> None:
+    def projected_point_hit(self, source_x, source_y):
+        canvas = self.canvas
+        output = self.camera_canvas_transform_point(canvas.video_to_display_matrix, source_x, source_y)
+        if output is None:
+            return []
+        cursor = canvas.video_to_widget_float(*output)
+        closest = None
+        radius = max(4., canvas.overlay_point_size / 2.)
+        for item in canvas.overlay_items:
+            center = item.get('projected_center_px')
+            uid = item.get('_review_uid') or item.get('row_uid')
+            if center is None or not uid:
+                continue
+            dx = canvas.video_to_widget_float(*center) - cursor
+            distance = math.hypot(dx.x(), dx.y())
+            if distance <= radius and (closest is None or distance < closest[0]):
+                closest = distance, uid, item.get('track_id')
+        if closest is None:
+            return []
+        _, uid, track = closest
+        row = self.session.row_by_uid(uid)
+        return [dict(uid=uid, track_id=track, center=(row['x'], row['y']))] if row is not None else []
+
+    def handle_canvas_click(self, source_x: float, source_y: float, ctrl: bool, shift: bool) -> None:
         if not self.require_video_index():
             return
+        x, y = round(source_x), round(source_y)
         lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             row = lab.inspect(x, y)
@@ -1344,10 +1368,10 @@ class SelectionMixin:
             return
         if self.pick_marker(x, y):
             return
-        if self.handle_scale_left_click(float(x), float(y), ctrl=bool(ctrl)):
+        if self.handle_scale_left_click(source_x, source_y, ctrl=bool(ctrl)):
             return
         if self.setting_camera_motion_anchor:
-            self.set_camera_motion_anchor_at(float(x), float(y))
+            self.set_camera_motion_anchor_at(source_x, source_y)
             return
         if (
             self.selected_camera_anchor_index is not None
@@ -1355,7 +1379,7 @@ class SelectionMixin:
             and hasattr(self, "command_mode_tabs")
             and self.command_mode_tabs.currentWidget() is self.camera_tab_widget
         ):
-            self.set_camera_motion_anchor_at(float(x), float(y))
+            self.set_camera_motion_anchor_at(source_x, source_y)
             return
         change_keys = self.active_change_keys()
         if change_keys and "x" in change_keys and "y" in change_keys:
@@ -1373,7 +1397,8 @@ class SelectionMixin:
         if manual_hit is not None:
             self.select_manual_point(manual_hit, ctrl=ctrl)
             return
-        hits = self.session.hit_test(self.current_frame, x, y)
+        hits = (self.projected_point_hit(source_x, source_y) if self.canvas.overlay_marker_mode == 'point'
+                and self.canvas.video_to_display_matrix is not None else self.session.hit_test(self.current_frame, x, y))
         if not hits:
             if not ctrl:
                 self.clear_selection()

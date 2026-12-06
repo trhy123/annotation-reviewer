@@ -1079,6 +1079,7 @@ class DataHistoryMixin(PendingChangesMixin):
             "camera_anchor_names": list(self.camera_anchor_labels()),
             "camera_motion_model": self.camera_motion_model_name(),
             "camera_geometry_version": self.camera_geometry_version(),
+            "camera_review_settings": copy.deepcopy(getattr(self, '_camera_review_settings', None)),
             "active_camera_anchor_index": int(self.active_camera_anchor_index),
             "selected_camera_anchor_index": self.selected_camera_anchor_index,
             "camera_controls": {
@@ -1117,6 +1118,7 @@ class DataHistoryMixin(PendingChangesMixin):
         self.camera_anchor_names = list(snapshot.get("camera_anchor_names", []))
         self.camera_motion_model = snapshot.get("camera_motion_model", "auto")
         self._camera_geometry_version = snapshot.get('camera_geometry_version', 'reviewer-integer-v1')
+        self._camera_review_settings = copy.deepcopy(snapshot.get('camera_review_settings'))
         self.active_camera_anchor_index = max(0, min(int(snapshot.get("active_camera_anchor_index", 0) or 0), int(self.camera_anchor_count) - 1))
         selected = snapshot.get("selected_camera_anchor_index")
         self.selected_camera_anchor_index = None if selected is None else max(0, min(int(selected), int(self.camera_anchor_count) - 1))

@@ -19,8 +19,8 @@ import time
 
 
 class TrailsMixin:
-    def trail_camera_motion(self):
-        if (not hasattr(self, 'camera_motion_enable_check') or not self.camera_motion_enable_check.isChecked()
+    def trail_camera_motion(self, *, include_inactive=False):
+        if (not hasattr(self, 'camera_motion_enable_check') or not (include_inactive or self.camera_motion_enable_check.isChecked())
                 or not (self.camera_motion_keyframes or self.camera_motion_by_frame)):
             return None
         from core.camera_geometry import CAMERA_ENGINE_V2, TrailCameraMotion
@@ -36,7 +36,8 @@ class TrailsMixin:
                 key, self._camera_anchor_samples_cache if self.camera_motion_keyframes else (),
                 self.camera_motion_by_frame if not self.camera_motion_keyframes else {},
                 self.camera_motion_threshold(), self.camera_motion_model_name(),
-                getattr(self, "_camera_fit_bounds", None), floating=self.camera_geometry_version() == CAMERA_ENGINE_V2)
+                getattr(self, "_camera_fit_bounds", None), floating=self.camera_geometry_version() == CAMERA_ENGINE_V2,
+                review=self.camera_review_options())
         return cached
 
     def reference_trail_points(self, points):

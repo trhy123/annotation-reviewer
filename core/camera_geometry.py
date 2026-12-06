@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from typing import Any
 
@@ -10,6 +12,30 @@ import numpy as np
 CAMERA_MODE_MIN_POINTS = {"translation": 1, "similarity": 2, "affine": 3, "perspective": 4}
 CAMERA_ENGINE_V1 = 'reviewer-integer-v1'
 CAMERA_ENGINE_V2 = 'reviewer-float-v2'
+CAMERA_REVIEW_POLICY = 'roi-reviewed-auto-v1'
+
+
+def camera_geometry_fingerprint(payload):
+    evidence = {key: payload[key] for key in ('keyframes', 'model', 'threshold', 'anchor_count',
+                 'geometry_engine_version', 'review') if key in payload}
+    enabled = payload.get('enabled', bool(evidence.get('keyframes')))
+    content = json.dumps(evidence if enabled and evidence.get('keyframes') else {},
+                         ensure_ascii=True, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    return hashlib.sha256(content.encode('ascii')).hexdigest()
+
+
+def normalize_camera_review(value):
+    if value is None:
+        return None
+    if not isinstance(value, dict) or value.get('policy') != CAMERA_REVIEW_POLICY:
+        raise ValueError('Unsupported saved Camera review policy')
+    roi = np.asarray(value.get('roi_px'), dtype=float).reshape(-1, 2)
+    tolerances = np.asarray([value.get('observation_sigma_px'), value.get('max_disagreement_px')], dtype=float)
+    if (len(roi) < 3 or not np.isfinite(roi).all() or np.any(np.ptp(roi, axis=0) <= 0)
+            or not (np.isfinite(tolerances) & (tolerances > 0)).all()):
+        raise ValueError('Invalid Camera review ROI or tolerances')
+    return dict(policy=CAMERA_REVIEW_POLICY, roi_px=roi.tolist(), observation_sigma_px=float(tolerances[0]),
+                max_disagreement_px=float(tolerances[1]))
 
 
 def interpolate_available_camera_points(frames, keys, points, *, floating=False):
@@ -81,14 +107,14 @@ def transform_trail_polylines(trails, matrix):
             for trail, start, end in zip(trails, [0, *ends[:-1]], ends)]
 
 
-def fit_camera_motion(ref, cur, mode, threshold, *, floating=False):
+def fit_camera_motion(ref, cur, mode, threshold, *, floating=False, review_fit=False):
     """Fit the requested model or the next supported, non-degenerate one."""
     modes = list(CAMERA_MODE_MIN_POINTS)
     maximum = modes.index(mode) if mode in modes else len(modes) - 1
     count = len(ref)
     deltas = cur - ref
     translation_only = (np.allclose(deltas, deltas[0], atol=1e-9, rtol=0.) if floating else np.all(deltas == deltas[0]))
-    if translation_only:
+    if translation_only and not review_fit:
         maximum = 0
     for model in reversed(modes[:maximum + 1]):
         if count < CAMERA_MODE_MIN_POINTS[model]:
@@ -101,7 +127,7 @@ def fit_camera_motion(ref, cur, mode, threshold, *, floating=False):
         matrix = np.eye(3, dtype=float)
         inliers = count
         if model == "perspective":
-            found, mask = cv2.findHomography(ref, cur, cv2.RANSAC if count > 4 else 0,
+            found, mask = cv2.findHomography(ref, cur, cv2.RANSAC if count > 4 and not review_fit else 0,
                                              max(1.0, threshold))
             if found is None or abs(found[2, 2]) <= 1e-9:
                 continue
@@ -132,7 +158,8 @@ def fit_camera_motion(ref, cur, mode, threshold, *, floating=False):
             return matrix, model, inliers
 
 
-def review_camera_models(reference, current, *, roi, mode='auto', observation_sigma_px, max_disagreement_px):
+def review_camera_models(reference, current, *, roi, mode='auto', observation_sigma_px, max_disagreement_px,
+                         selected_model=None):
     """Review training evidence and extrapolation separately under the saved model cap."""
     ref, cur, region = (np.asarray(points, dtype=float).reshape(-1, 2) for points in (reference, current, roi))
     if not len(ref) or len(ref) != len(cur) or len(region) < 3 or mode not in (*CAMERA_MODE_MIN_POINTS, 'auto'):
@@ -142,25 +169,96 @@ def review_camera_models(reference, current, *, roi, mode='auto', observation_si
         raise ValueError('Invalid Camera review points or tolerances')
     models = list(CAMERA_MODE_MIN_POINTS)
     models = models if mode == 'auto' else models[:models.index(mode) + 1]
-    candidates, projections = {}, []
+    if selected_model is not None:
+        models = [selected_model]
+    candidates, projections = {}, {}
+    probe = np.vstack((region, region.mean(axis=0)))
+    limit = 3 * observation_sigma_px
     for requested in models:
-        matrix, fitted, inliers = fit_camera_motion(ref, cur, requested, observation_sigma_px, floating=True)
-        if fitted != requested:
+        minimum = CAMERA_MODE_MIN_POINTS[requested]
+        if len(ref) < minimum:
             candidates[requested] = dict(status='unsupported_or_degenerate')
             continue
-        error = np.linalg.norm(transform_points_homography(ref, matrix) - cur, axis=1)
-        domain = bool(projection_domain_mask([matrix], np.vstack((region, ref)))[0])
-        compatible = bool(domain and np.isfinite(error).all() and np.max(error) <= 3 * observation_sigma_px)
+        # Permit one rejected anchor only when the proposed model has independent evidence left.
+        indices = np.arange(len(ref))
+        subsets = [indices]
+        if len(ref) >= minimum + 2:
+            subsets.extend(indices[indices != i] for i in indices)
+        best = None
+        for subset in subsets:
+            matrix, fitted, _ = fit_camera_motion(ref[subset], cur[subset], requested, observation_sigma_px,
+                                                   floating=True, review_fit=True)
+            if fitted != requested:
+                continue
+            error = np.linalg.norm(transform_points_homography(ref, matrix) - cur, axis=1)
+            valid = np.isfinite(error) & (error <= limit)
+            score = (int(valid.sum()), -float(np.median(error[valid])) if valid.any() else -math.inf)
+            if best is None or score > best[0]:
+                best = score, matrix, error, valid
+        if best is None:
+            candidates[requested] = dict(status='unsupported_or_degenerate')
+            continue
+        _, matrix, error, valid = best
+        inliers = int(valid.sum())
+        supported = inliers >= max(minimum, len(ref) - int(len(subsets) > 1))
+        backward = inverse_camera_matrices([matrix], strict=True)
+        domain = bool(projection_domain_mask([matrix], np.vstack((region, ref)))[0]
+                      and projection_domain_mask(backward, region)[0])
+        compatible = bool(domain and supported)
+        anchor_center = ref[valid].mean(axis=0) if inliers else np.zeros(2)
+        _, spread, axes = np.linalg.svd(ref[valid] - anchor_center, full_matrices=False)
+        required_axes = 0 if requested == 'translation' else 1 if requested == 'similarity' else 2
+        wide = len(spread) >= required_axes and all(s >= 4 * observation_sigma_px for s in spread[:required_axes])
+        roi_noise = 0.
+        if required_axes and wide:
+            delta = probe - anchor_center
+            leverage = (np.linalg.norm(delta, axis=1) / np.linalg.norm(spread) if required_axes == 1 else
+                        np.linalg.norm((delta @ axes.T) / spread, axis=1))
+            roi_noise = float(leverage.max() * observation_sigma_px)
+            wide = roi_noise <= max_disagreement_px
+        redundant = inliers > minimum
+        loo_error, loo_spread = 0., 0.
+        if compatible and wide and redundant and selected_model is None:
+            for i in indices[valid]:
+                keep = valid & (indices != i)
+                trial, fitted, _ = fit_camera_motion(ref[keep], cur[keep], requested, observation_sigma_px,
+                                                      floating=True, review_fit=True)
+                if fitted != requested or not projection_domain_mask([trial], probe)[0]:
+                    loo_error = math.inf
+                    break
+                loo_error = max(loo_error, float(np.linalg.norm(transform_points_homography(ref[i:i+1], trial)[0] - cur[i])))
+                loo_spread = max(loo_spread, float(np.max(np.linalg.norm(transform_points_homography(probe, trial)
+                                                                        - transform_points_homography(probe, matrix), axis=1))))
+        admissible = compatible and wide and (not redundant or loo_error <= limit and loo_spread <= max_disagreement_px)
         candidates[requested] = dict(status='compatible' if compatible else 'invalid_domain' if not domain else 'residual_exceeds_noise',
-                                     residuals_px=error.tolist(), inlier_count=inliers,
-                                     has_redundant_anchors=len(ref) > CAMERA_MODE_MIN_POINTS[requested])
+                                     residuals_px=error.tolist(), inlier_count=inliers, inliers=valid.tolist(),
+                                     has_redundant_anchors=redundant, has_spatial_support=wide, admissible=admissible,
+                                     holdout_max_px=loo_error, holdout_roi_spread_px=loo_spread,
+                                     roi_anchor_noise_px=roi_noise, matrix=matrix)
         if compatible:
-            projections.append(transform_points_homography(np.vstack((region, region.mean(axis=0))), matrix))
-    disagreement = max((float(np.max(np.linalg.norm(a - b, axis=1)))
-                        for i, a in enumerate(projections) for b in projections[:i]), default=0.)
+            projections[requested] = transform_points_homography(probe, matrix)
+    def difference(names):
+        values = [projections[name] for name in names]
+        return max((float(np.max(np.linalg.norm(a - b, axis=1)))
+                    for i, a in enumerate(values) for b in values[:i]), default=0.)
+    disagreement = difference(projections)
+    eligible = [name for name, data in candidates.items() if data.get('admissible')
+                and (name == 'translation' or data['has_redundant_anchors'] or mode != 'auto')]
+    if eligible:
+        coverage = max(candidates[name]['inlier_count'] for name in eligible)
+        eligible = [name for name in eligible if candidates[name]['inlier_count'] == coverage]
+    if mode == 'auto' and difference(eligible) > max_disagreement_px:
+        eligible = []
     return dict(candidates=candidates, max_roi_disagreement_px=disagreement,
+                eligible=eligible,
                 status='model_ambiguous' if disagreement > max_disagreement_px
                 else 'compatible_with_declared_noise' if projections else 'no_compatible_model')
+
+
+def _camera_review(ref, cur, mode, review, *, selected_model=None):
+    return review_camera_models(ref, cur, roi=review['roi_px'], mode=mode,
+        observation_sigma_px=review['observation_sigma_px'], max_disagreement_px=review['max_disagreement_px'],
+        selected_model=selected_model)
 
 
 def camera_motion_from_anchors(
@@ -190,8 +288,7 @@ def camera_motion_from_anchors(
     absolute_movement = float(np.max(np.linalg.norm(absolute_deltas, axis=1))) if len(absolute_deltas) else 0.0
     active = bool(movement > 0.0 and movement >= threshold)
     centroid_delta = np.mean(movement_deltas, axis=0) if len(movement_deltas) else np.array([0.0, 0.0])
-    dx = int(round(float(centroid_delta[0]))) if active else 0
-    dy = int(round(float(centroid_delta[1]))) if active else 0
+    dx, dy = (centroid_delta.tolist() if floating else np.rint(centroid_delta).astype(int).tolist()) if active else (0, 0)
     matrix, model, inliers = fit_camera_motion(ref, cur, mode, threshold, floating=floating)
     if absolute_movement == 0.0:
         model = "none"
@@ -206,7 +303,7 @@ def camera_motion_from_anchors(
         "homography": matrix.tolist(),
     }
 
-def camera_anchor_references(samples, mode="auto", threshold=1.0, *, floating=False, connected_only=False):
+def camera_anchor_references(samples, mode="auto", threshold=1.0, *, floating=False, connected_only=False, review=None):
     """Bring late-starting anchors into the established reference space when they overlap."""
     references = [None] * len(samples)
     for epoch, start in enumerate(sorted({keys[0] for keys, _ in samples if keys})):
@@ -218,8 +315,15 @@ def camera_anchor_references(samples, mode="auto", threshold=1.0, *, floating=Fa
         entering = [slot for slot, (keys, _) in enumerate(samples) if keys and keys[0] == start]
         positions = [samples[slot][1][0] for slot in entering]
         if known:
-            transform = camera_motion_from_anchors(observed, known, threshold=threshold, mode=mode,
-                                                   floating=floating)["homography"]
+            if review is not None:
+                decision = _camera_review(known, observed, mode, review)
+                if not decision['eligible']:
+                    continue
+                model = decision['eligible'][0 if mode == 'auto' else -1]
+                transform = decision['candidates'][model]['matrix']
+            else:
+                transform = camera_motion_from_anchors(observed, known, threshold=threshold, mode=mode,
+                                                       floating=floating)["homography"]
             projected = transform_points_homography(positions, np.linalg.inv(transform))
             positions = [tuple(value) if np.isfinite(value).all() else None if connected_only else point
                          for value, point in zip(projected, positions)]
@@ -271,21 +375,68 @@ def expanded_motion_bounds(inverses, width, height, *, include_reference=True, w
 class TrailCameraMotion:
     """Camera transforms shared by trail compilation, picking and rendering."""
 
-    def __init__(self, key, samples, legacy_motion, threshold, mode="auto", bounds=None, *, floating=False):
+    def __init__(self, key, samples, legacy_motion, threshold, mode="auto", bounds=None, *, floating=False, review=None):
         self.key = key
         self.samples = tuple((tuple(frames), tuple(points)) for frames, points in samples if frames)
         self.legacy_motion = legacy_motion
         self.threshold = threshold
         self.mode = mode
         self.floating = floating
-        references = camera_anchor_references(self.samples, mode, threshold, floating=floating, connected_only=floating)
+        self.review = normalize_camera_review(review)
+        self._reviews = {}
+        self._review_matrices = {}
+        references = camera_anchor_references(self.samples, mode, threshold, floating=floating, connected_only=floating,
+                                               review=self.review)
         self.reference = np.asarray([point if point is not None else (np.nan, np.nan) for point in references])
         self.bounds = bounds or ((
             min(keys[0] for keys, _ in self.samples), max(keys[-1] for keys, _ in self.samples)
         ) if self.samples else None)
 
+    def _review_frame(self, frame, *, selected_model=None):
+        points = np.array([interpolate_available_camera_points([frame], keys, values, floating=True)[0]
+                           for keys, values in self.samples])
+        valid = np.isfinite(points).all(axis=1) & np.isfinite(self.reference).all(axis=1)
+        return (_camera_review(self.reference[valid], points[valid], self.mode, self.review, selected_model=selected_model)
+                if valid.any() else dict(status='missing_connected_reference', candidates={}, eligible=[]))
+
+    def review_for_frame(self, frame):
+        frame = int(np.clip(frame, *self.bounds))
+        if frame not in self._reviews:
+            self._reviews[frame] = self._review_frame(frame)
+        return self._reviews[frame]
+
+    def reviewed_model(self):
+        if not hasattr(self, '_reviewed_model'):
+            keyframes = sorted({frame for frames, _ in self.samples for frame in frames})
+            check_frames = sorted(set(keyframes) | {(a + b) // 2 for a, b in zip(keyframes, keyframes[1:])})
+            common = set(CAMERA_MODE_MIN_POINTS)
+            has_eligible_frame = False
+            for frame in check_frames:
+                eligible = self.review_for_frame(frame)['eligible']
+                if eligible:
+                    has_eligible_frame = True
+                    common.intersection_update(eligible)
+                if not common:
+                    break
+            ordered = [model for model in CAMERA_MODE_MIN_POINTS if has_eligible_frame and model in common]
+            self._reviewed_model = ordered[0 if self.mode == 'auto' else -1] if ordered else None
+        return self._reviewed_model
+
+    def reviewed_frame_matrix(self, frame):
+        model = self.reviewed_model()
+        if model is None:
+            return np.full((3, 3), np.nan), None
+        frame = int(np.clip(frame, *self.bounds))
+        if frame not in self._review_matrices:
+            decision = self._reviews.get(frame) or self._review_frame(frame, selected_model=model)
+            self._review_matrices[frame] = ((decision['candidates'][model]['matrix'], model) if model in decision['eligible']
+                                            else (np.full((3, 3), np.nan), None))
+        return self._review_matrices[frame]
+
     def matrices(self, frames):
         if self.samples:
+            if self.review is not None and len(self.samples) > 1:
+                return np.asarray([self.reviewed_frame_matrix(frame)[0] for frame in frames], dtype=float).reshape(-1, 3, 3)
             if self.bounds is not None:
                 frames = np.clip(frames, *self.bounds)
             points = np.stack([interpolate_available_camera_points(frames, keys, values, floating=self.floating)
@@ -351,7 +502,12 @@ class TrailCameraMotion:
             selected = matrices[indexes[start:end]]
             projected = np.einsum('nij,nj->ni', selected[:, :, :2], points[start:end]) + selected[:, :, 2]
             scale = projected[:, 2]
-            result[start:end] = projected[:, :2] / np.where(abs(scale) > 1e-9, scale, np.nan)[:, None]
+            valid = np.abs(scale) > 1e-9
+            if self.review is not None:
+                center = np.mean(self.review['roi_px'], axis=0)
+                signs = np.sign(selected[:, 2, :2] @ center + selected[:, 2, 2])
+                valid &= scale * signs > 1e-9
+            result[start:end] = projected[:, :2] / np.where(valid, scale, np.nan)[:, None]
         return result
 
 
@@ -391,4 +547,7 @@ def saved_camera_motion(payload, *, engine_version=None):
             points.append(tuple(xy if version == CAMERA_ENGINE_V2 else np.rint(xy)))
     if not any(frames for frames, _ in samples) and payload:
         raise ValueError('Camera compensation is enabled without anchor evidence')
-    return TrailCameraMotion(version, samples, {}, threshold, mode, floating=version == CAMERA_ENGINE_V2)
+    review = normalize_camera_review(payload.get('review'))
+    if review is not None and version != CAMERA_ENGINE_V2:
+        raise ValueError('Camera review requires subpixel geometry')
+    return TrailCameraMotion(version, samples, {}, threshold, mode, floating=version == CAMERA_ENGINE_V2, review=review)

@@ -19,8 +19,10 @@ from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QWidget
 from bisect import bisect_left, bisect_right
 from core.camera_geometry import (
-    CAMERA_ENGINE_V1, CAMERA_ENGINE_V2, CAMERA_MODE_MIN_POINTS, camera_anchor_references, camera_motion_from_anchors,
+    CAMERA_ENGINE_V1, CAMERA_ENGINE_V2, CAMERA_MODE_MIN_POINTS, CAMERA_REVIEW_POLICY,
+    camera_anchor_references, camera_motion_from_anchors, normalize_camera_review,
     expanded_motion_bounds, interpolate_available_camera_points, interpolate_camera_points, inverse_camera_matrices,
+    projection_domain_mask,
     transform_points_homography, transform_trail_polylines, translation_matrices,
 )
 from core.reviewer_core import contiguous_ranges
@@ -170,7 +172,10 @@ class OperationsCameraMixin:
         layout.addWidget(self.camera_motion_table, 3, 0, 1, 7)
         self.camera_subpixel_check = QCheckBox(tr('Subpixel geometry (v2)'))
         self.camera_subpixel_check.toggled.connect(self.set_camera_subpixel_geometry)
-        layout.addWidget(self.camera_subpixel_check, 4, 0, 1, 7)
+        layout.addWidget(self.camera_subpixel_check, 4, 0, 1, 3)
+        self.camera_review_check = QCheckBox(tr('Review Camera models over the image'))
+        self.camera_review_check.toggled.connect(self.set_camera_model_review)
+        layout.addWidget(self.camera_review_check, 4, 3, 1, 4)
         layout.addWidget(self.camera_motion_status_label, 5, 0, 1, 7)
         layout.setColumnStretch(6, 1)
         for widget in [
@@ -227,7 +232,8 @@ class OperationsCameraMixin:
         self.camera_motion_by_frame = {}
         self.camera_anchor_names = []
         self.camera_motion_model = "auto"
-        self._camera_geometry_version = CAMERA_ENGINE_V1
+        self._camera_geometry_version = CAMERA_ENGINE_V2
+        self._camera_review_settings = {}
         self._camera_picture_refs = {}
         self._camera_timeline_base = {}
         self._camera_timeline_last = {}
@@ -378,11 +384,23 @@ class OperationsCameraMixin:
             if self.camera_motion_enable_check.isChecked():
                 motion = self.camera_motion_for_frame(self.current_frame)
                 model = motion.get('model', 'translation' if motion.get('active') else 'none')
-                detail = model.capitalize() if model in CAMERA_MODE_MIN_POINTS else 'No motion'
+                detail = (tr('Unresolved') if motion.get('camera_status') in {'review_unresolved', 'missing_connected_reference'}
+                          else model.capitalize() if model in CAMERA_MODE_MIN_POINTS else 'No motion')
             else:
                 detail = 'Off'
         combo.setResolution('Auto', detail)
         combo.setItemData(combo.findData('auto'), CAMERA_MODEL_TIPS['auto'], Qt.ItemDataRole.ToolTipRole)
+        if self.camera_review_options() is not None and self.camera_motion_enable_check.isChecked():
+            camera = self.trail_camera_motion()
+            if camera is not None and camera.samples:
+                review = camera.review_for_frame(self.current_frame)
+                model = camera.reviewed_frame_matrix(self.current_frame)[1]
+                lines = [tr('Used model') + ' ' + (model or tr('Unresolved')),
+                         f"{tr('ROI model disagreement')}: {review.get('max_roi_disagreement_px', math.nan):.2f} px"]
+                for name, candidate in review['candidates'].items():
+                    lines.append(f"{name} · {candidate['status']} · {candidate.get('inlier_count', 0)} "
+                                 + tr('inlier anchors') + (' ✓' if name in review['eligible'] else ''))
+                set_help(self.camera_review_check, '\n'.join(lines))
 
     def set_camera_motion_model_from_ui(self, _index: int) -> None:
         model = self.camera_motion_model_combo.currentData()
@@ -403,9 +421,32 @@ class OperationsCameraMixin:
             return
         self.push_camera_undo()
         self._camera_geometry_version = version
+        if not enabled:
+            self._camera_review_settings = None
         self.add_history_event('camera_geometry', tr('Camera geometry version changed'), kind='camera')
         self.recompute_camera_motion_from_keyframes(refresh=True)
         self.mark_camera_motion_modified('Camera geometry version changed')
+        self.sync_camera_motion_controls()
+
+    def camera_review_options(self):
+        review = getattr(self, '_camera_review_settings', None)
+        if review != {} or self.camera_geometry_version() != CAMERA_ENGINE_V2:
+            return review
+        width, height = self.session.annotation_view_size()
+        return dict(policy=CAMERA_REVIEW_POLICY, roi_px=[[0., 0.], [width, 0.], [width, height], [0., height]],
+                    observation_sigma_px=1., max_disagreement_px=2.)
+
+    def set_camera_model_review(self, enabled):
+        if enabled == (self.camera_review_options() is not None):
+            return
+        self.push_camera_undo()
+        self._camera_review_settings = {} if enabled else None
+        if enabled:
+            self._camera_geometry_version = CAMERA_ENGINE_V2
+        self.add_history_event('camera_model_review', tr('Camera model review changed'), kind='camera')
+        self.recompute_camera_motion_from_keyframes(refresh=True)
+        self.mark_camera_motion_modified('Camera model review changed')
+        self.sync_camera_motion_controls()
 
     def camera_geometry_point(self, x, y):
         if self.camera_geometry_version() == CAMERA_ENGINE_V2:
@@ -518,6 +559,9 @@ class OperationsCameraMixin:
             with QSignalBlocker(self.camera_subpixel_check):
                 self.camera_subpixel_check.setChecked(self.camera_geometry_version() == CAMERA_ENGINE_V2)
             self.camera_subpixel_check.setEnabled(enabled)
+            with QSignalBlocker(self.camera_review_check):
+                self.camera_review_check.setChecked(self.camera_review_options() is not None)
+            self.camera_review_check.setEnabled(enabled)
         self.camera_active_anchor_combo.setEnabled(enabled)
         if hasattr(self, "camera_motion_table"):
             self.camera_motion_table.setEnabled(True)
@@ -581,6 +625,8 @@ class OperationsCameraMixin:
             int(self.camera_motion_threshold()),
             self.camera_motion_model_name(),
             self.camera_geometry_version(),
+            id(getattr(self, '_camera_review_settings', None)),
+            self.session.annotation_view_size() if getattr(self, '_camera_review_settings', None) == {} else None,
         )
 
     def invalidate_camera_motion_interpolator(
@@ -619,7 +665,7 @@ class OperationsCameraMixin:
         self._camera_reference_points = camera_anchor_references(
             samples, self.camera_motion_model_name(), self.camera_motion_threshold(),
             floating=self.camera_geometry_version() == CAMERA_ENGINE_V2,
-            connected_only=self.camera_geometry_version() == CAMERA_ENGINE_V2)
+            connected_only=self.camera_geometry_version() == CAMERA_ENGINE_V2, review=self.camera_review_options())
         ranges = [(frames[0], frames[-1]) for frames, _ in samples if frames]
         self._camera_fit_bounds = ((min(a for a, _ in ranges), max(b for _, b in ranges))
                                    if ranges else None)
@@ -854,6 +900,7 @@ class OperationsCameraMixin:
         self.camera_anchor_names = []
         self.camera_motion_model = "auto"
         self._camera_geometry_version = CAMERA_ENGINE_V1
+        self._camera_review_settings = None
         compact_values = ([json.dumps(compact_override)] if compact_override is not None else
                           df[compact_keyframes_col].dropna().tolist() if compact_keyframes_col in df.columns else [])
         if compact_values:
@@ -872,6 +919,9 @@ class OperationsCameraMixin:
                     if version not in (CAMERA_ENGINE_V1, CAMERA_ENGINE_V2):
                         raise ValueError(f'Unsupported saved Camera geometry {version!r}')
                     self._camera_geometry_version = version
+                    self._camera_review_settings = normalize_camera_review(payload.get('review'))
+                    if self._camera_review_settings is not None and version != CAMERA_ENGINE_V2:
+                        raise ValueError('Camera review requires subpixel geometry')
                     for key, widget, convert in (
                         ('threshold', self.camera_motion_threshold_spin, safe_int),
                         ('hud_scale', self.camera_motion_hud_scale_spin, safe_float),
@@ -1607,8 +1657,16 @@ class OperationsCameraMixin:
             self.compile_camera_motion_interpolator()
         motion = dict(self.camera_motion_by_frame.get(frame_id, {}))
         if not motion and self.camera_motion_keyframes:
-            points, reference = self.camera_fit_points(frame_id)
-            if points and reference:
+            camera = self.trail_camera_motion(include_inactive=True) if self.camera_review_options() is not None else None
+            points, reference = self.camera_fit_points(frame_id) if camera is None else ((), ())
+            if camera is not None and camera.samples:
+                matrix, model = camera.reviewed_frame_matrix(frame_id)
+                dx, dy = matrix[:2, 2] if model else (0., 0.)
+                motion = dict(active=model is not None and not np.allclose(matrix, np.eye(3), atol=1e-9),
+                              dx=dx, dy=dy, homography=matrix.tolist(), model=model or 'none',
+                              camera_status='reviewed' if model else 'review_unresolved')
+                self.camera_motion_by_frame[frame_id] = dict(motion)
+            elif points and reference:
                 motion = self.camera_motion_for_points(points, reference, points)
                 motion.update(self.camera_hud_for_frame(int(frame_id)))
                 self.camera_motion_by_frame[int(frame_id)] = dict(motion)
@@ -1625,8 +1683,9 @@ class OperationsCameraMixin:
             dy = 0.0
         is_active = bool(motion.get("active", False)) and math.hypot(dx, dy) >= float(self.camera_motion_threshold())
         motion["active"] = is_active
-        motion["dx"] = int(round(dx)) if is_active else 0
-        motion["dy"] = int(round(dy)) if is_active else 0
+        floating = self.camera_geometry_version() == CAMERA_ENGINE_V2
+        motion["dx"] = (dx if floating else int(round(dx))) if is_active else 0
+        motion["dy"] = (dy if floating else int(round(dy))) if is_active else 0
         motion["scale"] = self.camera_motion_hud_scale()
         keyframes = self._camera_key_frames if self.camera_motion_keyframes else []
         if keyframes:
@@ -1652,7 +1711,7 @@ class OperationsCameraMixin:
 
     def camera_motion_matrix_for_frame(self, frame_id: int) -> np.ndarray:
         motion = self.camera_motion_for_frame(int(frame_id))
-        if motion.get('camera_status') == 'missing_connected_reference':
+        if motion.get('camera_status') in {'missing_connected_reference', 'review_unresolved'}:
             return np.full((3, 3), np.nan)
         raw_h = motion.get("homography")
         if raw_h is not None:
@@ -1738,6 +1797,10 @@ class OperationsCameraMixin:
             x, y = map(int, previous["offset"])
             min_x, min_y = min(min_x, -x), min(min_y, -y)
             max_x, max_y = max(max_x, previous["width"]-x), max(max_y, previous["height"]-y)
+        if ((max_x - min_x) * (max_y - min_y) > max(64 * 1024 * 1024, width * height)
+                or max(max_x - min_x, max_y - min_y) > max(32768, width, height)):
+            self.statusBar().showMessage(tr('Expanded Camera preview exceeds the pixel budget.'), 5000)
+            return None
         offset = translation_matrices([(-min_x, -min_y)])[0]
         preview = {
             "signature": signature, "width": max_x - min_x, "height": max_y - min_y,
@@ -1764,26 +1827,19 @@ class OperationsCameraMixin:
         w = safe_float(out.get("w"), math.nan)
         h = safe_float(out.get("h"), math.nan)
         point = self.camera_canvas_transform_point(matrix, x, y)
-        if point is not None:
-            out['projected_center_px'] = point
+        if point is None:
+            return dict(out, x=math.nan, y=math.nan, projected_center_px=None)
+        out['projected_center_px'] = point
         if math.isfinite(x) and math.isfinite(y) and math.isfinite(w) and math.isfinite(h) and w > 0 and h > 0:
-            points = [
-                self.camera_canvas_transform_point(matrix, x - w / 2.0, y - h / 2.0),
-                self.camera_canvas_transform_point(matrix, x + w / 2.0, y - h / 2.0),
-                self.camera_canvas_transform_point(matrix, x + w / 2.0, y + h / 2.0),
-                self.camera_canvas_transform_point(matrix, x - w / 2.0, y + h / 2.0),
-            ]
-            valid = [p for p in points if p is not None]
-            if valid:
-                xs = [p[0] for p in valid]
-                ys = [p[1] for p in valid]
-                out["x"] = (min(xs) + max(xs)) / 2.0
-                out["y"] = (min(ys) + max(ys)) / 2.0
-                out["w"] = max(xs) - min(xs)
-                out["h"] = max(ys) - min(ys)
-                return out
-        if point is not None:
-            out["x"], out["y"] = point
+            corners = [(x - w / 2, y - h / 2), (x + w / 2, y - h / 2),
+                       (x + w / 2, y + h / 2), (x - w / 2, y + h / 2)]
+            if not projection_domain_mask([matrix], corners)[0]:
+                return dict(out, x=math.nan, y=math.nan)
+            pixels = transform_points_homography(corners, matrix)
+            left, top = pixels.min(axis=0)
+            right, bottom = pixels.max(axis=0)
+            return dict(out, x=(left + right) / 2, y=(top + bottom) / 2, w=right - left, h=bottom - top)
+        out["x"], out["y"] = point
         return out
 
     def camera_hive_uses_canvas_coordinates(self) -> bool:
@@ -1870,7 +1926,7 @@ class OperationsCameraMixin:
             point = self.camera_canvas_transform_point(matrix, mapped.get("x"), mapped.get("y"))
             if point is not None:
                 mapped["x"], mapped["y"] = point
-            mapped_manual.append(mapped)
+                mapped_manual.append(mapped)
         def map_marker(marker: Any) -> Any:
             if isinstance(marker, list):
                 return [map_marker(item) for item in marker]
@@ -2288,6 +2344,9 @@ class OperationsCameraMixin:
         }
         if self.camera_geometry_version() != CAMERA_ENGINE_V1:
             payload['geometry_engine_version'] = self.camera_geometry_version()
+        review = self.camera_review_options()
+        if review is not None:
+            payload['review'] = review
         return payload
 
     def camera_save_payload(self) -> dict[str, Any]:
@@ -2307,6 +2366,7 @@ class OperationsCameraMixin:
             "model": compact_payload["model"],
             "threshold": compact_payload["threshold"],
             "geometry_engine_version": self.camera_geometry_version(),
+            "review": compact_payload.get('review'),
             "motion_by_frame": {},
             "anchor_count": int(self.camera_anchor_count),
             "keyframes": {
@@ -2348,6 +2408,9 @@ class OperationsCameraMixin:
             frame = safe_int(frame_value, None)
             if frame is None:
                 return {"active": False, "dx": 0, "dy": 0, "model": "none", "homography": np.eye(3, dtype=float).tolist()}
+            if self.camera_geometry_version() == CAMERA_ENGINE_V2:
+                matrix = self.camera_motion_matrix_for_frame(frame)
+                return dict(dx=matrix[0, 2], dy=matrix[1, 2])
             motion = dict(self.camera_motion_by_frame.get(int(frame), {}))
             if not motion:
                 motion = self.camera_motion_for_frame(int(frame))
@@ -2380,16 +2443,10 @@ class OperationsCameraMixin:
                 frame: frame_motion(frame)
                 for frame in unique_frames
             }
-            out["camera_motion_dx"] = frames.map(
-                lambda value: int(motion_by_frame.get(int(value), {}).get("dx", 0))
-                if pd.notna(value)
-                else 0
-            ).astype(int)
-            out["camera_motion_dy"] = frames.map(
-                lambda value: int(motion_by_frame.get(int(value), {}).get("dy", 0))
-                if pd.notna(value)
-                else 0
-            ).astype(int)
+            for axis in ('dx', 'dy'):
+                values = frames.map({frame: motion[axis] for frame, motion in motion_by_frame.items()})
+                out['camera_motion_' + axis] = (values.astype(float) if self.camera_geometry_version() == CAMERA_ENGINE_V2
+                                                else values.fillna(0).astype(int))
             if compact_keyframes:
                 out["camera_anchor_keyframes"] = ""
                 if len(out.index) > 0:
