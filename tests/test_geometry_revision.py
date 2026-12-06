@@ -138,3 +138,21 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(report['status'], 'review')
         self.assertGreater(report['max_camera_delta_px'], .1)
         self.assertNotIn('geometry_engine_version', camera)
+
+
+class DocumentationTests(unittest.TestCase):
+    def test_paired_geometry_topics(self):
+        import json
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        for chapter, keys in [('09', ['Ruler 1D', 'Ruler-based 2D', 'Local field', 'Geometry revision']),
+                              ('10', ['Camera review settings', 'bounded_hold', 'source_fallback', 'PTS']),
+                              ('11', ['${origin}', 'direction_px']),
+                              ('16', ['metric_quality', 'registered_origin', 'cm_along_ruler', 'geometry_time_us'])]:
+            for lang in ('en', 'zh'):
+                text = next((root / 'docs' / lang).glob(chapter + '*.md')).read_text('utf8')
+                for key in keys:
+                    self.assertIn(key, text, (chapter, lang, key))
+        translations = json.loads((root / 'translations/zh_CN.json').read_text('utf8'))[1]
+        for label in ('Camera review settings', 'Geometry revision', 'Ruler 1D', 'Ruler-based 2D', 'Local field'):
+            self.assertTrue(translations.get(label), label)

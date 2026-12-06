@@ -38,6 +38,9 @@ Click the `【`, `】`, or `↑` timeline marker to navigate to an analysis boun
 
 The default Hive value `${origin}` follows Origin's x, y, and placement frame. To restore this link after placing Hive separately, double-click the value and enter `${origin}`. Custom coordinates can use the same syntax with the destination's **Internal field** inside the braces. The editor reports unknown destinations and cycles. With Camera compensation enabled, a coordinate follows the same background location from frame to frame. In Fixed canvas, it stays fixed on that location in the stabilized background.
 
+
+Use **Direction** on an independent coordinate marker to enter the endpoint `direction_px` on its observation frame. Leave it blank for a position alone. Bearings use differences from the marker in the global Axis. Only Origin defines that Axis.
+
 If the project uses the verification field `left_censored`, use false when the actual onset was fully observed and true when the interaction had already begun. Judge this from the video. The first detection, entry direction, and distance from the image edge do not establish onset. Assess whether the starting conditions qualify as an undisturbed baseline separately.
 
 ### 11.3.1 Fields, Intervals, and Styles

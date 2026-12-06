@@ -95,7 +95,6 @@ Choose the compensation mode independently of the number of anchors. Three suita
 | Affine | 3 | Also allows shear and unequal scaling along the axes while keeping parallel lines parallel. Use non-collinear points. |
 | Perspective | 4 | Fits a planar homography and can compensate for keystone distortion as the viewpoint changes. Use well-distributed points on the same plane and avoid three collinear points in a four-point fit. |
 
-Auto selects a model based on the available points and their geometry. A specific mode falls back to a simpler fit for frames with too few points or a degenerate configuration. When a new anchor overlaps existing ones, its first position is mapped to their reference space. Review transitions between disjoint anchor spans, where the observations cannot determine the offset between spans.
 
 Use fixed, well-spaced features in the same plane. Models with more degrees of freedom depend on more accurate and well-distributed observations. Inspect different parts of the frame when the video contains changes in depth, rolling shutter, or a moving background.
 
@@ -128,3 +127,12 @@ Estimate rapidly generates candidate camera records from overall image displacem
 ## 10.10 Acceptance and Limitations
 
 At minimum, check background stability, agreement between target boxes and images, trajectory point selection positions, first and last keyframes, a short exported clip, and the Scale display. Camera adjusts coordinate registration only; it does not correct object identity errors or restore missing video images.
+
+
+## 10.11 Reviewed models, time and recovery
+
+New Camera revisions preserve fractional pixels. Auto always reviews the allowed model families. The selector sets a complexity ceiling. **Camera review settings** sets the measurement rectangle, click uncertainty and allowable ROI disagreement. Use widely separated, stationary anchors. Verify a proposed rotation or perspective change on independent points. Keep common observations when replacing anchors.
+
+At 30° of pure rotation the midpoint is 15° for equal time steps. VFR interpolation uses presentation time (PTS). When timing is unavailable, check the recorded time source. A ruler created at frame 500 and edited at 520 retains a separate observation time for each tick. Camera keys and the common reference frame serve different roles.
+
+Inspect `observed`, `reestimated` and `interpolated` frames separately. Recovery of one or two failed intermediate frames requires compatible support within 150 ms. A stable endpoint may support one `bounded_hold` frame. On `source_fallback` inspect the original picture, add anchors and restart continuous measurements after registration resumes. Historical revisions keep their saved policy until revised.

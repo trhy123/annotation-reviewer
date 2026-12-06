@@ -66,19 +66,19 @@ Hold Ctrl and select two lines to open angle editing. The on-canvas display show
 
 **Example: a rectangular calibration board.** If two sides are known to be perpendicular, represent each side as a line, record the actual side lengths, and add 90°. For two arbitrary wall scratches with an unknown real angle, leave the angle unconstrained.
 
-## 9.6 Five Calibration Models
+## 9.6 Calibration models and evidence
 
-### 9.6.1 Uniform: Constant Scale
+### 9.6.1 Uniform
 
-A single ratio describes all positions and directions. Distance in centimeters is approximately pixel distance divided by px/cm. This is suitable for approximately head-on views with limited scale variation. It cannot correct directional stretching or perspective convergence.
+Enter a global px/cm value only when the measurement plane has a constant isotropic scale. That entry declares the assumption. With a single measured segment, **Apply** asks whether both directions share this scale. Choose **No** for a one-dimensional result or cancel to keep editing.
 
-### 9.6.2 Projective 1D: Projective Scale Along One Direction
+### 9.6.2 Ruler 1D and Ruler-based 2D
 
-When a single line has sufficient segment length information, it can describe scale variation along that line. Equal real-world segments at different depths may have different image lengths. This model is supported by one-dimensional evidence only and does not establish a complete two-dimensional planar transformation.
+For a tilted ruler, enter each known interval. **Auto** fits a straight or projective longitudinal scale for three or more ticks. **Ruler 1D** also accepts two ticks. The result is valid along the observed interval within the click tolerance. To measure across the ruler, select **Review ruler → Restricted plane** and supply the transverse direction, px/cm at a reference point, justification and measurement rectangle. Ruler-based 2D depends on this extra evidence. Keep the 1D result if the assumption is unjustified.
 
-### 9.6.3 Local field: Local Scale Field
+### 9.6.3 Local field
 
-Multiple lines provide local scales at different positions; when two-dimensional constraints are insufficient, the application uses a local scale approximation. This helps describe spatial variation but is not equivalent to a two-dimensional affine/projective coordinate system with complete angular relationships. Interpret extrapolation far from calibration bars cautiously.
+Select **Local field** explicitly for a spatially varying approximation. **Exploratory fixed field** lets you specify the rectangle. A fixed integration anchor keeps pairwise distances independent of Origin. Fold checks and inverse residuals limit the usable region. Evaluate distances on independent controls before interpreting area or angle.
 
 ### 9.6.4 Affine: Two-Dimensional Affine Metric
 
@@ -115,13 +115,13 @@ When opening a Boutlist or using Sync from, a simple `scale_px_per_cm` value can
 
 For variable calibration, dividing all pixel distances by the summary scale in subsequent analysis loses local and directional corrections. Confirm that the analysis program reads the complete model. The Scale tab only establishes and saves calibration; it cannot ensure that external analysis scripts use it automatically.
 
-## 9.9 Metric grid and Coordinate Origin
+## 9.9 Metric grid, Origin and conflicts
 
-Metric grid maps centimeter spacing back to the image for inspection. A Uniform grid is approximately evenly spaced; projective calibration may produce convergence or uneven spacing; a local field grid represents approximate measurement. Grid anchor selects the grid reference position, while the Axis/Hive origin does not change entered lengths or real-world angles.
+Origin defines the only Axis. Hive follows `${origin}` by default. A separate Hive leaves the grid origin in place. Grid lines are projected from physical space. Check several known distances at the edges and centre. Ruler 1D supports a directional scale bar only.
 
-Hive/Axis can be placed at any frame, before or after adding Camera anchors. It stores source-image coordinates and the actual placement frame. With Camera enabled, the origin is mapped from its placement frame to the current frame. Hover over the Hive value button to see `x, y (Frame=n)`. Older data without a placement frame shows `Frame=?`; placing the origin again at a known frame records it.
+With multiple references, **Auto** tests the simplest compatible plane on Apply. **Review 2D fit** exposes measurement bounds and tolerances. If two models disagree or a fit fails, check interval order, known angles and coverage. Select a suspect ruler and use **Exclude or restore selected ruler** to refit. Restore it to compare. Local field requires an explicit choice.
 
-Compare the grid with real markers not used for fitting. Visual regularity is not evidence of accuracy. If lines are too dense, increase physical spacing or reduce display density rather than changing real-world lengths to reduce the number of grid lines. Screen zoom and pan change the view, not the calibration values.
+**Geometry revision** shows historical evidence, missing observations and proposed changes. Save a revision to a new file. Restore the previous geometry to reproduce earlier measurements. Recheck the model whenever an anchor or the source video changes.
 
 ## 9.10 Camera and Fixed canvas
 

@@ -346,3 +346,12 @@ Use the file that matches the level of analysis. Each CSV has a header, and miss
 1. **Check trajectories by hand.** Verify formulas and boundary cases with straight motion, stationary positions, a return trip, missing frames, and a boundary crossing. After filling one internal missing frame in `demo_gap`, the observed duration is 0.7 s, the path length is 28 px, and mean speed is 40 px/s. An isolated position at the end helps locate the target and contributes no duration without an adjacent valid interval.
 2. **Verify with real clips.** Check that SQLite and CSV exports of the same annotations yield consistent frames, IDs, and coordinates. Include manual tracks, missing metadata, camera motion, and occlusions. Review clips near decision thresholds against the calculated classifications.
 3. **Reproduce the results.** Record input versions and exclusions, the actual timing basis and coordinate space, valid observations, repair and smoothing rules, metric denominators, statistical units, and code version. Rerun a representative sample from its manifest and configuration and compare the main results.
+
+
+## 16.7 Registered coordinates and reproducibility
+
+Use **Save As → Registered metric CSV** and keep the matching metadata JSON. The reader checks the snapshot and contract ID. SQLite uses the shared registration routines on demand. For historical data inspect the source version and retain the original files. Version 2 `registered_hive` uses Hive. Version 3 `registered_origin` uses Origin. Check `markers`, `axes`, ROI and the evidence fingerprints before combining projects.
+
+Raw x/y are source pixels. Use registered pixels for pixel-only work. In `cm_along_ruler` mode use `ruler_s_cm`, signed displacement, absolute step distance, velocity and reversal columns. Check `ruler_datum` for the projected Origin or first-tick fallback. Area and Voronoi need two-dimensional data. In 2D use registered x/y in cm and verify `metric_status`. Extrapolated values remain available for explicit sensitivity checks.
+
+Keep `metric_quality` alongside each observation. Conditional, local and legacy models carry different assumptions. Break tracks at unregistered frames. Check `geometry_time_us` and the timeline before computing rates. With a copy of the source project run `python -m core.geometry_revision --out revisions sample.sqlite` for a dry run. Add `--apply` to create separate backups and equivalent revisions. Review any differences before combining results.
