@@ -59,10 +59,18 @@ def _metadata_sqlite(path: Path):
     return df, meta
 
 
-def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None):
+def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None, registered=True):
     """Read an Annotation Reviewer result DB using a read-only SQLite connection."""
     path = Path(path)
     df, meta = _metadata_sqlite(path)
+    if registered and (meta.get('scale_calibration') or meta.get('camera_anchor_keyframes')):
+        import sys
+        root = str(Path(__file__).resolve().parents[3])
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from core.annotation_geometry import registered_annotation_rows
+        columns, meta['metric_coordinate_contract'] = registered_annotation_rows(df, meta)
+        df = df.assign(**columns)
     return normalize_rows(df, meta, source_format="annotation_reviewer_sqlite", source_path=path,
                           assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin)
 
@@ -112,11 +120,11 @@ def _coordinate_fingerprint(data):
 
 def _registered_coordinates(rows, basis, metadata):
     columns = {'metric_contract_id', 'metric_status', 'registered_x_cm', 'registered_y_cm', 'registered_ruler_s_cm'}
-    if not isinstance(basis, dict) or basis.get('version') != 2 or not columns <= set(rows.columns):
-        raise ValueError('Registered rows require a complete version 2 coordinate contract.')
+    if not isinstance(basis, dict) or basis.get('version') not in (2, 3) or not columns <= set(rows.columns):
+        raise ValueError('Registered rows require a complete version 2 or 3 coordinate contract.')
     evidence = basis.get('scale')
-    if (basis.get('unit') not in {'cm', 'cm_along_ruler', 'pixel_only'}
-            or basis.get('space') not in {'registered_hive', 'stable_image_origin', 'ruler_axis'}
+    if (basis.get('unit') not in {'cm', 'cm_along_ruler', 'pixel_only', 'px'}
+            or basis.get('space') not in {'registered_hive', 'registered_origin', 'stable_image_origin', 'ruler_axis'}
             or basis.get('position') != 'projected_source_box_center' or basis.get('smoothing') != 'none'
             or not isinstance(evidence, dict) or not evidence.get('quality') or not basis.get('axes')):
         raise ValueError('Unsupported registered coordinate definition.')
@@ -131,6 +139,13 @@ def _registered_coordinates(rows, basis, metadata):
             or basis['camera_evidence_sha256'] != _coordinate_fingerprint(
                 camera_evidence if enabled and camera_evidence.get('keyframes') else {})):
         raise ValueError('The Camera or Scale evidence has changed since registration.')
+    if basis['version'] == 3:
+        if basis['marker_evidence_sha256'] != _coordinate_fingerprint(metadata.get('info_points') or {}):
+            raise ValueError('The marker evidence has changed since registration.')
+        for column, expected in [('metric_quality', evidence['quality']), ('coordinate_unit', basis['unit']),
+                                 ('coordinate_dimension', basis['coordinate_dimension'])]:
+            if column not in rows or not rows[column].eq(expected).all():
+                raise ValueError('Row quality does not match the coordinate contract.')
     return basis['unit'] == 'cm'
 
 
@@ -155,13 +170,19 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
     out["y_raw"] = pd.to_numeric(out["y"], errors="coerce")
     video = metadata.get("info_video") or metadata.get("video_info") or {}
     basis = metadata.get('metric_coordinate_contract') or (video.get('metric_coordinate_contract') if isinstance(video, dict) else None)
-    registered = 'metric_contract_id' in out or isinstance(basis, dict) and basis.get('version') == 2
+    registered = 'metric_contract_id' in out or isinstance(basis, dict) and basis.get('version') in (2, 3)
     if not registered and len({"x_cm", "y_cm"} & set(out.columns)) == 1:
         raise ValueError("Physical coordinates must provide both x_cm and y_cm.")
     physical = _registered_coordinates(out, basis, metadata) if registered else False
     for axis in ('x', 'y'):
         out[axis] = (pd.to_numeric(out[f'registered_{axis}_cm'], errors='coerce').where(out['metric_status'].eq('valid'))
                      if physical else out[f'{axis}_raw'])
+    along = registered and basis['unit'] == 'cm_along_ruler'
+    if along:
+        out['ruler_s_cm'] = pd.to_numeric(out['registered_ruler_s_cm'], errors='coerce').where(out.metric_status.eq('valid_1d'))
+        out[['x', 'y']] = np.nan
+    elif registered and not physical:
+        out[['x', 'y']] = out[['registered_x_px', 'registered_y_px']].to_numpy()
     if fps is None:
         fps = metadata.get("fps") or (video.get("fps") if isinstance(video, dict) else None)
     if frame_origin is None:
@@ -170,7 +191,10 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
         frame_origin = 1
     rate = pd.to_numeric(fps, errors="coerce") if fps is not None else np.nan
     origin = pd.to_numeric(frame_origin, errors="coerce") if frame_origin is not None else np.nan
-    if "time_s" in out:
+    if registered and 'geometry_time_us' in out and out.geometry_time_us.notna().any():
+        out['time_s'] = out.geometry_time_us / 1e6
+        time_basis = basis['timeline']['timestamp_source']
+    elif "time_s" in out:
         out["time_s"] = pd.to_numeric(out["time_s"], errors="coerce")
         time_basis = "time_s_column"
     elif "timestamp_s" in out:
@@ -189,11 +213,26 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
     xy = out[["x", "y"]].to_numpy(float, na_value=np.nan)
     out["point_valid"] = (np.isfinite(frame) & (frame >= 1) & (frame == np.floor(frame))
                           & np.isfinite(xy).all(axis=1) & out["track_id"].notna())
-    out["coordinate_unit"] = "cm" if physical else "pixel"
+    out['coordinate_unit'] = basis['unit'] if registered else 'pixel'
+    if registered:
+        out['metric_quality'] = basis['scale']['quality']
+    if along:
+        out = out.sort_values(['track_id', 'frame'], kind='stable')
+        out['point_valid'] = np.isfinite(out.ruler_s_cm) & out.track_id.notna()
+        tracks = out.groupby('track_id')
+        step = tracks.ruler_s_cm.diff().where(tracks.frame.diff().eq(1))
+        dt = tracks.time_s.diff()
+        out['ruler_displacement_cm'] = step
+        out['ruler_distance_cm'] = step.abs()
+        out['ruler_velocity_cm_s'] = step / dt.where(dt > 0)
+        out['ruler_speed_cm_s'] = out.ruler_velocity_cm_s.abs()
+        out['ruler_direction'] = np.sign(step)
+        out['ruler_reversal'] = (out.ruler_direction * tracks.ruler_direction.shift()).lt(0)
+
     out.attrs["metadata"] = metadata
     out.attrs["time_basis"] = time_basis
     out.attrs["calibration"] = metadata.get("scale_calibration", video.get("scale_calibration") if isinstance(video, dict) else None)
-    out.attrs["camera_motion_applied"] = bool(metadata.get("camera_motion_applied") is True or physical)
+    out.attrs["camera_motion_applied"] = bool(metadata.get("camera_motion_applied") is True or registered)
     if registered:
         out.attrs['metric_quality'] = basis['scale']['quality']
     return out.sort_values(["track_id", "frame"], kind="stable").reset_index(drop=True)

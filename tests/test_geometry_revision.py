@@ -79,3 +79,38 @@ class CameraRevisionTests(unittest.TestCase):
         self.assertTrue(np.isnan(motion.matrix(2)).all())
         motion = saved_camera_motion(camera_data({1: [[0, 0]], 5: [None, [50, 50]]}))
         self.assertTrue(np.isnan(motion.matrix(5)).all())
+
+
+class ContractTests(unittest.TestCase):
+    def test_origin_markers_and_quality(self):
+        from core.annotation_geometry import registered_annotation_rows
+        from examples.analysis_example.utils.readers import normalize_rows
+        from pathlib import Path
+        rows = pd.DataFrame(dict(frame=[1, 2, 3], x=[20., 40., 50.], y=[10., 10., 10.], track_id=[1]*3))
+        markers = dict(axis_origin=dict(x=10, y=10, frame=1), hive_x_px=25, hive_y_px=10, hive_reference_frame=1,
+                       markers=dict(feed=dict(x=40, y=10, frame=1, direction_px=[40, 30]), other='${origin}'))
+        meta = dict(info_points=markers, scale_calibration=10., fps=20)
+        data, contract = registered_annotation_rows(rows, meta)
+        self.assertEqual(contract['space'], 'registered_origin')
+        np.testing.assert_allclose(data['registered_x_cm'], [1, 3, 4])
+        self.assertEqual(contract['markers']['hive']['position_cm'], [1.5, 0.])
+        self.assertEqual(contract['markers']['feed']['direction_deg'], 90)
+        self.assertEqual(contract['markers']['other']['position_cm'], [0., 0.])
+        self.assertIn('metric_quality', data)
+        line = dict(points=[[0., 10.], [100., 10.]], length_cm=10.)
+        meta['scale_calibration'] = scale.calibration_to_json_value(scale.ruler_line_calibration(line, positive_direction_px=[1, 0]))
+        data, meta['metric_coordinate_contract'] = registered_annotation_rows(rows, meta)
+        result = normalize_rows(rows.assign(**data), meta, 'test', Path('x'))
+        np.testing.assert_allclose(result.ruler_s_cm, [1., 3., 4.])
+        np.testing.assert_allclose(result.ruler_velocity_cm_s.iloc[1:], [40., 20.])
+        self.assertTrue(result.x.isna().all())
+
+    def test_pixel_only_and_fallback_keep_raw(self):
+        from core.annotation_geometry import registered_annotation_rows
+        camera = camera_data({1: [[0, 0]], 2: [], 3: [], 4: [], 5: [[5, 0]]})
+        rows = pd.DataFrame(dict(frame=[1, 3, 5], x=[1, 4, 6], y=[2, 2, 2]))
+        data, contract = registered_annotation_rows(rows, dict(camera_anchor_keyframes=camera))
+        self.assertEqual(contract['coordinate_dimension'], 'pixel')
+        np.testing.assert_allclose(data['registered_x_px'], [1, np.nan, 1])
+        self.assertEqual(data['camera_frame_status'][1], 'source_fallback')
+        self.assertEqual(rows.x.tolist(), [1, 4, 6])

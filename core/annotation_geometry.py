@@ -12,7 +12,9 @@ from core.scale_calibration import (calibration_measurement_domain, calibration_
 
 
 REGISTERED_COLUMNS = ('registered_x_px', 'registered_y_px', 'registered_x_cm', 'registered_y_cm',
-                      'registered_ruler_s_cm', 'metric_status', 'metric_contract_id')
+                      'registered_ruler_s_cm', 'metric_status', 'metric_contract_id', 'coordinate_dimension',
+                      'coordinate_unit', 'metric_quality', 'camera_frame_status', 'transform_source',
+                      'geometry_time_us', 'coordinate_space', 'scale_model', 'scale_version', 'camera_version')
 
 
 def geometry_fingerprint(value):
@@ -20,82 +22,170 @@ def geometry_fingerprint(value):
     return hashlib.sha256(payload.encode('ascii')).hexdigest()
 
 
+def reference_markers(info):
+    """Resolve saved aliases without moving the axis when Hive is independent."""
+    from core.markers import reference_key
+
+    values = dict(info.get('markers') or {})
+    hive = values.get('hive')
+    if hive is None:
+        x, y = (info.get('hive_' + axis + '_px', info.get('nest_' + axis + '_px')) for axis in 'xy')
+        if x is not None and y is not None:
+            hive = dict(x=x, y=y, frame=info.get('hive_reference_frame'))
+    origin = values.get('origin') or info.get('axis_origin')
+    if not origin and isinstance(hive, dict):
+        origin, hive = hive, '${origin}'
+    values['origin'] = origin or dict(x=0., y=0., frame=1, basis='image_origin')
+    values['hive'] = hive or '${origin}'
+    resolved = {}
+    for key, value in values.items():
+        point = value
+        seen = {key}
+        while target := reference_key(point):
+            if target in seen:
+                raise ValueError('Circular marker reference')
+            seen.add(target)
+            point = values.get(target)
+        if isinstance(point, dict) and 'x' in point and 'y' in point:
+            resolved[key] = dict(observation=point, alias=value if isinstance(value, str) else None)
+    if 'origin' not in resolved:
+        raise ValueError('Unresolved Origin')
+    return resolved
+
+
 def registered_annotation_rows(rows, metadata):
-    """Register original centres and return per-row QC in the saved Scale reference."""
+    """Map source centres once. Raw observations are authoritative in both file formats."""
+    from core.scale_calibration import ruler_axis_positions
+
     camera = metadata.get('camera_anchor_keyframes') or {}
     calibration = normalize_calibration(metadata.get('scale_calibration'), metadata.get('scale_px_per_cm'))
-    if calibration is None or isinstance(calibration, dict) and calibration.get('space') == 'camera_canvas':
+    cal = calibration if isinstance(calibration, dict) else {}
+    if cal.get('space') == 'camera_canvas':
         raise ValueError('Saved Scale has no usable source-image reference')
-    scale_evidence = calibration_metric_evidence(calibration)
+    evidence = calibration_metric_evidence(calibration)
     camera_hash = camera_geometry_fingerprint(camera)
-    expected_camera = scale_evidence['assumptions'].get('camera_geometry_fingerprint')
-    if expected_camera and expected_camera != camera_hash:
+    expected = evidence['assumptions'].get('camera_geometry_fingerprint')
+    if expected and expected != camera_hash:
         raise ValueError('Scale depends on earlier Camera anchors. Review and apply the calibration before exporting.')
-    if not camera:
-        for column in ('camera_motion_dx', 'camera_motion_dy'):
-            if column in rows and pd.to_numeric(rows[column], errors='coerce').fillna(0).ne(0).any():
-                raise ValueError('Legacy Camera displacement lacks a reference-space contract')
     motion = saved_camera_motion(camera)
-    lines = calibration.get('lines', ()) if isinstance(calibration, dict) else ()
-    ruler_frames = {line['reference_frame'] for line in lines if 'reference_frame' in line}
-    if motion.samples and len(ruler_frames) > 1:
+    video = metadata.get('info_video') or {}
+    timeline = (motion.review or {}).get('timeline') or metadata.get('geometry_timeline') or {}
+    fps = float(timeline.get('fps') or video.get('fps') or metadata.get('fps') or 0.)
+    times = timeline.get('pts_us') or []
+    roi_frames = {line['reference_frame'] for line in cal.get('lines', ()) if 'reference_frame' in line}
+    if motion.samples and len(roi_frames) > 1:
         raise ValueError('Scale evidence spans incompatible reference frames')
-    reference = next(iter(ruler_frames), None)
+    reference = next(iter(roi_frames), None)
     stable_to_scale = motion.matrix(reference) if reference is not None else np.eye(3)
-    markers = metadata.get('info_points') or {}
-    hive = np.asarray([markers.get('hive_x_px'), markers.get('hive_y_px')], dtype=float)
-    has_hive = np.isfinite(hive).all()
-    origin_frame = markers.get('hive_reference_frame')
-    if has_hive and motion.samples and origin_frame is None:
-        raise ValueError('Camera is enabled but the Hive marker has no source frame')
-    if has_hive and origin_frame is not None:
-        hive = motion.to_reference([int(origin_frame)], hive.reshape(1, 2))[0]
-    origin = transform_points_homography([hive if has_hive else np.zeros(2)], stable_to_scale)[0]
+    info = metadata.get('info_points') or {}
+    markers = reference_markers(info)
 
+    def marker_native(point, xy):
+        frame = point.get('source_observation_frame', point.get('frame'))
+        if motion.samples and not frame and point.get('basis') != 'image_origin':
+            raise ValueError('Camera is enabled but the reference marker has no source frame')
+        stable = motion.to_reference([int(frame or 1)], np.asarray([xy], dtype=float))
+        return transform_points_homography(stable, stable_to_scale)[0]
+
+    for marker in markers.values():
+        point = marker['observation']
+        marker['native'] = marker_native(point, [point['x'], point['y']])
+    origin = markers['origin']['native']
     frames = pd.to_numeric(rows['frame'], errors='coerce').to_numpy(float)
     xy = rows[['x', 'y']].apply(pd.to_numeric, errors='coerce').to_numpy(dtype=float)
-    has_pixel = np.isfinite(xy).all(axis=1)
-    valid = has_pixel & np.isfinite(frames) & (frames >= 1) & (frames == np.floor(frames))
+    valid = np.isfinite(xy).all(axis=1) & np.isfinite(frames) & (frames >= 1) & (frames == np.floor(frames))
     stable = np.full(xy.shape, np.nan)
     stable[valid] = motion.to_reference(frames[valid].astype(int), xy[valid])
+    legacy = not camera and any(col in rows and pd.to_numeric(rows[col], errors='coerce').fillna(0).ne(0).any()
+                                for col in ('camera_motion_dx', 'camera_motion_dy'))
+    if legacy:
+        if metadata.get('legacy_displacement_space') == 'reference_to_source_px':
+            stable -= rows[['camera_motion_dx', 'camera_motion_dy']].to_numpy(float)
+        else:
+            stable[:] = np.nan
     native = transform_points_homography(stable, stable_to_scale)
-    inside = calibration_measurement_domain(calibration, native)
-    status = np.full(len(rows), 'invalid_source_point', dtype=object)
-    status[valid] = 'invalid_camera_projection'
     mapped = valid & np.isfinite(native).all(axis=1)
-    status[mapped] = 'outside_measurement_domain'
-    eligible = mapped & inside
-    status[eligible] = 'invalid_scale_projection'
+    status = np.full(len(rows), 'invalid_source_point', dtype=object)
+    status[valid] = 'camera_unregistered'
+    status[mapped] = 'invalid_scale_projection'
     coordinates = np.full(xy.shape, np.nan)
-    coordinates[eligible] = pixels_to_metric(calibration, native[eligible], origin_px=tuple(origin))
-    status[np.isfinite(coordinates).all(axis=1)] = 'valid'
     ruler = np.full(len(rows), np.nan)
-    unit = 'cm'
-    space = 'registered_hive' if has_hive else 'stable_image_origin'
-    if scale_evidence['quality'] == 'longitudinal_only':
-        from core.scale_calibration import ruler_axis_positions
-        ruler[eligible] = ruler_axis_positions(calibration, native[eligible])
-        status[eligible] = 'outside_ruler_support'
+    datum = None
+    dimension, unit, space = '2d', 'cm', 'registered_origin'
+    if calibration is None or evidence['quality'] == 'observations_only':
+        dimension, unit, space = 'pixel', 'px', 'registered_origin'
+        status[mapped] = 'valid_pixel'
+        if calibration is None:
+            evidence['quality'] = 'pixel_only'
+    elif evidence['quality'] == 'longitudinal_only':
+        dimension, unit, space = '1d', 'cm_along_ruler', 'ruler_axis'
+        fit = cal['ruler_fit']
+        direction = np.asarray(fit['unit_px'])
+        projected = fit['origin_px'] + direction * np.dot(origin - fit['origin_px'], direction)
+        shift = ruler_axis_positions(calibration, [projected])[0]
+        datum = dict(axis=direction.tolist(), first_tick_px=fit['origin_px'], sign=fit['axis_sign'],
+                     length_cm=fit['length_cm'], origin_s_cm=float(shift) if np.isfinite(shift) else None,
+                     basis='origin_projection' if np.isfinite(shift) else 'first_tick_outside_origin_support')
+        ruler[mapped] = ruler_axis_positions(calibration, native[mapped]) - (shift if np.isfinite(shift) else 0.)
+        status[mapped] = 'outside_ruler_support'
         status[np.isfinite(ruler)] = 'valid_1d'
-        unit = 'cm_along_ruler'
-        space = 'ruler_axis'
-    elif scale_evidence['quality'] == 'observations_only':
-        status[eligible] = 'no_accepted_scale'
-        unit = 'pixel_only'
-    axis = ('declared_plane_axes' if scale_evidence['quality'] in
-            {'conditional_plane', 'plane_constraints_compatible'} else
-            'along_ruler_from_first_tick' if unit == 'cm_along_ruler' else 'image_x_right_y_down')
+    else:
+        inside = calibration_measurement_domain(calibration, native)
+        coordinates[mapped] = pixels_to_metric(calibration, native[mapped], origin_px=tuple(origin))
+        if cal.get('measurement_roi_px') and 'matrix_px_to_cm' in cal:
+            # Compute only same-branch extrapolations. The declared support still gates analysis.
+            beyond = mapped & ~inside
+            from core.scale_calibration import _apply_matrix, _same_projection_branch
+            matrix = np.asarray(cal['matrix_px_to_cm'])
+            beyond &= _same_projection_branch(matrix, native, origin)
+            coordinates[beyond] = _apply_matrix(matrix, native[beyond]) - _apply_matrix(matrix, origin[None])[0]
+        finite = np.isfinite(coordinates).all(axis=1)
+        status[finite] = 'valid'
+        status[finite & ~inside] = 'extrapolated'
+    for marker in markers.values():
+        position = marker.pop('native')
+        marker['position_scale_px'] = position.tolist() if np.isfinite(position).all() else None
+        if dimension != '2d':
+            continue
+        metric = pixels_to_metric(calibration, position[None], origin_px=tuple(origin))[0]
+        marker['position_cm'] = metric.tolist() if np.isfinite(metric).all() else None
+        point = marker['observation']
+        if point.get('direction_px') is not None:
+            end = marker_native(point, point['direction_px'])
+            vector = pixels_to_metric(calibration, end[None], origin_px=tuple(origin))[0] - metric
+            if np.isfinite(vector).all() and np.linalg.norm(vector) > 1e-12:
+                marker['direction_deg'] = float(np.degrees(np.arctan2(vector[1], vector[0])))
+    keys = np.unique(frames[valid]).astype(int)
+    quality = {str(k): motion.frame_quality(k) for k in keys}
+    if legacy:
+        label = 'legacy_displacement' if metadata.get('legacy_displacement_space') == 'reference_to_source_px' else 'unregistered'
+        quality = {str(k): dict(status=label) for k in keys}
+    camera_status = np.full(len(rows), 'unregistered', dtype=object)
+    camera_status[valid] = [quality[str(int(k))]['status'] for k in frames[valid]]
+    time_us = np.full(len(rows), np.nan)
+    if times:
+        supported = valid & (frames <= len(times))
+        time_us[supported] = np.asarray(times)[frames[supported].astype(int) - 1]
+    elif np.isfinite(fps) and fps > 0:
+        time_us[valid] = np.rint((frames[valid] - 1) * 1e6 / fps)
     tags, counts = np.unique(status, return_counts=True)
-    contract = dict(version=2, unit=unit, space=space, pixel_columns_space='camera_stabilized_reference',
-                    camera_engine=motion.key, camera_evidence_sha256=camera_hash, scale=scale_evidence,
-                    camera_review=motion.review, camera_model=motion.reviewed_model() if motion.review and motion.samples else camera.get('model'),
+    contract = dict(version=3, unit=unit, coordinate_unit=unit, coordinate_dimension=dimension, space=space,
+                    pixel_columns_space='camera_stabilized_reference', markers=markers, ruler_datum=datum,
+                    camera_engine=motion.key, camera_evidence_sha256=camera_hash, scale=evidence,
+                    timeline=dict(timeline, timestamp_source='pts' if times else 'fps_derived' if fps > 0 else 'frame_index'),
+                    geometry_reference_frame=motion.bounds[0] if motion.bounds else 1,
+                    frame_quality=quality, camera_review=motion.review,
+                    camera_model=motion.reviewed_model() if motion.review and motion.samples else camera.get('model'),
                     scale_evidence_sha256=geometry_fingerprint(metadata.get('scale_calibration')),
-                    scale_reference_frame=reference, hive_reference_frame=origin_frame,
+                    marker_evidence_sha256=geometry_fingerprint(info), scale_reference_frame=reference,
                     origin_px_in_scale=origin.tolist() if np.isfinite(origin).all() else None,
-                    axes=axis, position='projected_source_box_center', smoothing='none',
+                    axes='declared_plane_axes' if cal.get('type') in ('homography', 'affine') else 'image_x_right_y_down',
+                    position='projected_source_box_center', smoothing='none',
                     source_save_revision=metadata.get('save_revision'), qc=dict(zip(tags.tolist(), counts.tolist())))
     contract['id'] = geometry_fingerprint(contract)
-    return dict(zip(REGISTERED_COLUMNS, (*stable.T, *coordinates.T, ruler, status, contract['id']))), contract
+    values = (*stable.T, *coordinates.T, ruler, status, contract['id'], dimension, unit, evidence['quality'],
+              camera_status, camera_status, time_us, space, evidence['model'], evidence['version'], motion.key)
+    return dict(zip(REGISTERED_COLUMNS, values, strict=True)), contract
 
 
 def registered_export_coordinates(rows, metadata):

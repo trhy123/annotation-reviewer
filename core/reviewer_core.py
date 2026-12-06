@@ -2248,6 +2248,13 @@ class AnnotationSession:
         self.update_saved_marker_metadata(values)
         values.pop('track_labels', None)
         if registered:
+            values.setdefault('info_video', self.video_info())
+            values.setdefault('camera_anchor_keyframes', self.metadata.get('camera_anchor_keyframes') or {})
+            if not values['camera_anchor_keyframes'] and 'camera_anchor_keyframes' in self.working_df:
+                raw = self.working_df['camera_anchor_keyframes'].dropna().astype(str).str.strip()
+                raw = raw[raw != '']
+                if len(raw):
+                    values['camera_anchor_keyframes'] = json.loads(raw.iloc[0])
             coordinates, contract = registered_annotation_rows(
                 export, dict(values, save_revision=self.metadata.get('save_revision')),
             )

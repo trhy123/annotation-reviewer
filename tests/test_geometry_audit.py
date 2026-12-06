@@ -113,7 +113,7 @@ class FixedCalibrationTests(unittest.TestCase):
                         info_points=dict(hive_x_px=100., hive_y_px=40., hive_reference_frame=2))
         physical, basis = registered_export_coordinates(rows, metadata)
         np.testing.assert_allclose(physical, [[2., 2.], [2., 2.]])
-        self.assertEqual(basis['space'], 'registered_hive')
+        self.assertEqual(basis['space'], 'registered_origin')
 
     def test_restricted_ruler_stores_cross_assumption_and_explicit_axis(self):
         line = dict(id='r', points=[[20., 30.], [20., 180.], [20., 245.]],

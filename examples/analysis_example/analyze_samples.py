@@ -37,6 +37,23 @@ def analyze_sample(task):
         raise ValueError("No annotation rows in the selected window.")
     time_basis = points.attrs["time_basis"]
     unit = points["coordinate_unit"].iloc[0]
+    if unit == 'cm_along_ruler':
+        # A sliced interval has no incoming step at its first sample.
+        first = points.groupby('track_id').cumcount().eq(0)
+        points.loc[first, ['ruler_distance_cm', 'ruler_velocity_cm_s', 'ruler_speed_cm_s',
+                           'ruler_direction', 'ruler_displacement_cm']] = np.nan
+        points.loc[first, 'ruler_reversal'] = False
+        summary = points.groupby('track_id').agg(distance_cm=('ruler_distance_cm', 'sum'),
+            displacement_cm=('ruler_displacement_cm', 'sum'), mean_speed_cm_s=('ruler_speed_cm_s', 'mean'),
+            reversals=('ruler_reversal', 'sum'), valid_samples=('point_valid', 'sum'))
+        with tempfile.TemporaryDirectory(prefix=f".{sample}-", dir=run_dir) as staged:
+            folder = Path(staged)
+            points.to_csv(folder / 'processed_trajectory.csv', index=False)
+            summary.assign(sample_id=sample, coordinate_unit=unit).to_csv(folder / 'individual_summary.csv')
+            write_manifest(folder / 'sample_manifest.json', inputs=[annotation], config=config, package_version=__version__,
+                           extra=dict(sample_id=sample, time_basis=time_basis, coordinate_unit=unit))
+            folder.rename(Path(run_dir) / sample)
+        return len(points)
     scale = config.get("fixed_px_per_cm")
     if scale is not None and unit == "pixel":
         if not math.isfinite(scale) or scale <= 0 or isinstance(points.attrs["calibration"], dict):
@@ -52,7 +69,7 @@ def analyze_sample(task):
     points = flag_outliers(points, max_speed=max_speed, max_gap_s=segment_gap)
     if config.get("exclude_isolated_outliers", False):
         points.loc[points.qc_outlier_reason.eq("isolated_excursion"), "point_valid"] = False
-    if config["max_gap_frames"] > 0:
+    if config["max_gap_frames"] > 0 and 'camera_frame_status' not in points:
         points = interpolate_short_gaps(points, max_gap_s=config["max_gap_s"],
                                         max_gap_frames=config["max_gap_frames"], max_speed=max_speed)
     points = assign_segments(points, max_gap_s=segment_gap)
