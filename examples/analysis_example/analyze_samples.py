@@ -39,19 +39,29 @@ def analyze_sample(task):
     unit = points["coordinate_unit"].iloc[0]
     if unit == 'cm_along_ruler':
         # A sliced interval has no incoming step at its first sample.
-        first = points.groupby('track_id').cumcount().eq(0)
+        identity = [name for name in ('class', 'track_id') if name in points]
+        first = points.groupby(identity).cumcount().eq(0)
         points.loc[first, ['ruler_distance_cm', 'ruler_velocity_cm_s', 'ruler_speed_cm_s',
                            'ruler_direction', 'ruler_displacement_cm']] = np.nan
         points.loc[first, 'ruler_reversal'] = False
-        summary = points.groupby('track_id').agg(distance_cm=('ruler_distance_cm', 'sum'),
-            displacement_cm=('ruler_displacement_cm', 'sum'), mean_speed_cm_s=('ruler_speed_cm_s', 'mean'),
-            reversals=('ruler_reversal', 'sum'), valid_samples=('point_valid', 'sum'))
+        tracks = points.groupby(identity)
+        dt = tracks.time_s.diff().where(points.ruler_speed_cm_s.notna())
+        points['timed_distance_cm'] = points.ruler_distance_cm.where(dt > 0)
+        points['valid_duration_s'] = dt.where(dt > 0)
+        summary = tracks[['ruler_distance_cm', 'ruler_displacement_cm', 'timed_distance_cm', 'valid_duration_s']].sum(min_count=1)
+        summary.rename(columns={'ruler_distance_cm': 'distance_cm', 'ruler_displacement_cm': 'displacement_cm'}, inplace=True)
+        summary['mean_speed_cm_s'] = summary.pop('timed_distance_cm') / summary.valid_duration_s
+        summary['reversals'] = tracks.ruler_reversal.sum()
+        summary['valid_samples'] = tracks.point_valid.sum()
         with tempfile.TemporaryDirectory(prefix=f".{sample}-", dir=run_dir) as staged:
             folder = Path(staged)
             points.to_csv(folder / 'processed_trajectory.csv', index=False)
             summary.assign(sample_id=sample, coordinate_unit=unit).to_csv(folder / 'individual_summary.csv')
-            write_manifest(folder / 'sample_manifest.json', inputs=[annotation], config=config, package_version=__version__,
-                           extra=dict(sample_id=sample, time_basis=time_basis, coordinate_unit=unit))
+            candidate = sidecar or Path(annotation).with_suffix('.metadata.json')
+            inputs = [annotation, candidate] if Path(candidate).is_file() else [annotation]
+            write_manifest(folder / 'sample_manifest.json', inputs=inputs, config=config, package_version=__version__,
+                           extra=dict(sample_id=sample, time_basis=time_basis, coordinate_unit=unit,
+                                      first_frame=start, last_frame=end))
             folder.rename(Path(run_dir) / sample)
         return len(points)
     scale = config.get("fixed_px_per_cm")

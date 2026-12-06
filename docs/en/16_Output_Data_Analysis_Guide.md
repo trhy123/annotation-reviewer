@@ -357,3 +357,5 @@ Raw x/y are source pixels. Use registered pixels for pixel-only work. In `cm_alo
 Keep `metric_quality` alongside each observation. Conditional, local and legacy models carry different assumptions. Break tracks at unregistered frames. Check `geometry_time_us` and the timeline before computing rates. With a copy of the source project run `python -m core.geometry_revision --out revisions sample.sqlite` for a dry run. Add `--apply` to create separate backups and equivalent revisions. Review any differences before combining results.
 
 For pixel analysis, origin_relative_x_px and origin_relative_y_px use Origin as zero. registered_x_px and registered_y_px retain stabilized image positions for overlays.
+
+The 1D summary groups by class and track ID. Mean speed uses total distance over valid timed steps divided by their total duration. For a track with no usable step the distance and mean speed are missing.
