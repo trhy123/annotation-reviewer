@@ -353,6 +353,7 @@ class RecoveryMixin:
             "camera_motion_model": self.camera_motion_model_name(),
             "camera_geometry_version": self.camera_geometry_version(),
             "camera_review_settings": copy.deepcopy(getattr(self, '_camera_review_settings', None)),
+            "camera_geometry_reference_frame": self.camera_geometry_reference_frame(),
             "active_camera_anchor_index": int(self.active_camera_anchor_index),
             "selected_camera_anchor_index": self.selected_camera_anchor_index,
             "id_color_overrides": copy.deepcopy(self.id_color_overrides),
@@ -623,6 +624,7 @@ class RecoveryMixin:
             self.camera_motion_model = payload.get("camera_motion_model", "auto")
             self._camera_geometry_version = payload.get('camera_geometry_version', 'reviewer-integer-v1')
             self._camera_review_settings = copy.deepcopy(payload.get('camera_review_settings'))
+            self._camera_geometry_reference_frame = payload.get('camera_geometry_reference_frame')
             self.active_camera_anchor_index = max(0, min(self.camera_anchor_count - 1, int(payload.get("active_camera_anchor_index", 0))))
             self.selected_camera_anchor_index = payload.get("selected_camera_anchor_index")
             self.id_color_overrides = copy.deepcopy(payload.get("id_color_overrides", {}))

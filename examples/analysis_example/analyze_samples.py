@@ -27,7 +27,8 @@ METRICS = ("valid_time_s", "path_length", "mean_speed", "active_time_s", "statio
 def analyze_sample(task):
     sample, annotation, sidecar, start, end, run_dir, config = task
     points = load_trajectory(annotation, sidecar, assume_cfr=config.get("assume_cfr", False),
-                             fps=config.get("fps"), frame_origin=config.get("frame_origin"))
+                             fps=config.get("fps"), frame_origin=config.get("frame_origin"),
+                             include_extrapolated=config.get("include_extrapolated", False))
     points["sample_id"] = sample
     if start is not None:
         points = points[points["frame"] >= start]
@@ -36,6 +37,7 @@ def analyze_sample(task):
     if points.empty:
         raise ValueError("No annotation rows in the selected window.")
     time_basis = points.attrs["time_basis"]
+    geometry_qc = (points.analysis_admission.value_counts().to_dict() if 'analysis_admission' in points else {})
     unit = points["coordinate_unit"].iloc[0]
     if unit == 'cm_along_ruler':
         # A sliced interval has no incoming step at its first sample.
@@ -61,7 +63,7 @@ def analyze_sample(task):
             inputs = [annotation, candidate] if Path(candidate).is_file() else [annotation]
             write_manifest(folder / 'sample_manifest.json', inputs=inputs, config=config, package_version=__version__,
                            extra=dict(sample_id=sample, time_basis=time_basis, coordinate_unit=unit,
-                                      first_frame=start, last_frame=end))
+                                      first_frame=start, last_frame=end, geometry_admission=geometry_qc))
             folder.rename(Path(run_dir) / sample)
         return len(points)
     scale = config.get("fixed_px_per_cm")
@@ -140,7 +142,8 @@ def analyze_sample(task):
                 folder / "zone_occupancy.csv", index=False)
         write_manifest(folder / "sample_manifest.json", inputs=inputs, config=config, package_version=__version__,
                        extra={"sample_id": sample, "time_basis": time_basis, "coordinate_unit": unit,
-                              "first_frame": start, "last_frame": end, "distance_columns": list(columns)})
+                              "first_frame": start, "last_frame": end, "distance_columns": list(columns),
+                              "geometry_admission": geometry_qc})
         folder.rename(Path(run_dir) / sample)
     return len(points)
 

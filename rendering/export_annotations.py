@@ -41,6 +41,7 @@ def draw_export_axes(painter, rect, scene, transform, options):
     axes, ticks = metric_axis_geometry(
         scene['calibration'] if width > 0 else None, scene['origin'], transform, rect,
         lambda scale: nice_tick_step_cm(scale, target_px=tick_min_spacing), tick_len,
+        scope=scene.get('scope', 'canvas'),
     )
     painter.setClipRect(rect)
     if width > 0:

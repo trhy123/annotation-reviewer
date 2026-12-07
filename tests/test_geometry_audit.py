@@ -103,7 +103,10 @@ class FixedCalibrationTests(unittest.TestCase):
         raw = dict(type='homography', _runtime_derived=True, matrix_px_to_cm=np.zeros((3, 3)).tolist())
         self.assertIsNone(normalize_calibration(raw))
         horizon = dict(type='homography', matrix_px_to_cm=[[1, 0, 0], [0, 1, 0], [-.02, 0, 1]])
-        self.assertEqual(grid_polylines(horizon, 100, 80), [])
+        lines = grid_polylines(horizon, 100, 80)
+        self.assertTrue(lines)
+        self.assertLess(np.vstack(lines)[:, 0].max(), 50.)
+        self.assertTrue(any(20 < p[0][0] < 35 for p in lines))
 
     def test_registered_export_cancels_camera_motion_and_respects_hive_frame(self):
         rows = pd.DataFrame({'frame': [1, 2], 'x': [100., 140.], 'y': [80., 80.]})
@@ -164,6 +167,34 @@ class FixedCalibrationTests(unittest.TestCase):
 
 
 class GridOutputTests(unittest.TestCase):
+    def test_conditional_plane_grid_extends_beyond_measurement_without_changing_export(self):
+        import pandas as pd
+        from core.annotation_geometry import registered_annotation_rows
+        from core.scale_calibration import fit_ruler_line, restricted_ruler_calibration
+
+        roi = [[0, 0], [200, 0], [200, 200], [0, 200]]
+        region = np.array([[-80, -30], [340, -30], [340, 300], [-80, 300]])
+        line = dict(points=[[100., 10.], [100., 160.], [100., 205.]],
+                    lengths_cm=[dict(segment=0, cm=15.), dict(segment=1, cm=5.)])
+        ruler = fit_ruler_line(line, positive_direction_px=(0., 1.))
+        fit = restricted_ruler_calibration(ruler, cross_direction_px=(1., 0.),
+                                           cross_scale_px_per_cm=10., cross_scale_reference_px=(100., 10.),
+                                           pixel_corners=roi)
+        fit = calibration_to_json_value(fit)
+        points = pd.DataFrame(dict(frame=[1, 1], x=[50., 280.], y=[40., 40.], track_id=[1, 2]))
+        meta = dict(scale_calibration=fit, info_points=dict(axis_origin=dict(x=100., y=-80.)))
+        _, before = registered_annotation_rows(points, meta)
+        full = grid_polylines(fit, 420, 330, origin_px=(100., -80.), pixel_corners=region)
+        self.assertLess(np.vstack(full)[:, 0].min(), -70.)
+        self.assertGreater(np.vstack(full)[:, 0].max(), 330.)
+        support = grid_polylines(fit, 420, 330, origin_px=(100., -80.), pixel_corners=region, scope='measurement')
+        self.assertTrue(((np.vstack(support) >= -1e-7) & (np.vstack(support) <= 200. + 1e-7)).all())
+        data, after = registered_annotation_rows(points, meta)
+        self.assertEqual(before, after)
+        self.assertEqual(list(data['metric_status']), ['valid', 'extrapolated'])
+        self.assertEqual(after['markers']['origin']['position_cm'], [0., 0.])
+        self.assertEqual(after['markers']['origin']['status'], 'extrapolated')
+
     def test_visible_grid_survives_cache_tile_crossing_the_calibration_horizon(self):
         from PySide6.QtCore import QRectF
         from rendering.metric_grid import MetricGridPathCache
@@ -183,7 +214,9 @@ class GridOutputTests(unittest.TestCase):
             cm = (px @ matrix[:2, :2].T) / (1 - .0048 * px[:, :1])
             axis = np.ptp(cm, axis=0).argmin()
             np.testing.assert_allclose(cm[:, axis] / 5., round(cm[0, axis] / 5.), atol=1e-10)
-        self.assertTrue(cache.path(grid, QRectF(140, 30, 90, 80), np.eye(3)).isEmpty())
+        partial = cache.path(grid, QRectF(140, 30, 90, 80), np.eye(3))
+        self.assertFalse(partial.isEmpty())
+        self.assertLess(partial.boundingRect().right(), 1 / .0048)
 
         from rendering.export_annotations import finish_export_frame
 

@@ -123,7 +123,7 @@ class OperationsScaleMixin:
         if lines:
             return int(lines[0].get('reference_frame', self.current_frame))
         if self.camera_motion_enable_check.isChecked() and self.camera_motion_keyframes:
-            return min(self.camera_motion_keyframes)
+            return self.camera_geometry_reference_frame() or 1
         return 1
 
     def scale_lines_at_reference(self, lines, *, strict=False):
@@ -1824,6 +1824,7 @@ class OperationsScaleMixin:
             calibration = None
 
         spacing = self.metric_grid_size_spin.value()
+        scope = self.metric_grid_scope_combo.currentData()
         samples = 9 if preview else 33
         return {
             'calibration': calibration,
@@ -1832,6 +1833,7 @@ class OperationsScaleMixin:
             'has_origin': origin is not None,
             'spacing': spacing,
             'samples': samples,
+            'scope': scope,
             'transform': transform,
             'reference_to_motion': reference_to_motion,
         }

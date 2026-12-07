@@ -312,21 +312,23 @@ class OperationsMarkersMixin:
         if key == 'origin' or not row or row['kind'] != 'coordinate' or not isinstance(value, dict):
             return
         text, accepted = QInputDialog.getText(self, tr('Direction'),
-            tr('Direction endpoint x, y on the marker frame. Leave empty to clear.'),
+            tr('Direction endpoint x, y on the current video frame. Leave empty to clear.'),
             text=', '.join(map(str, value.get('direction_px', []))))
         if not accepted:
             return
         revised = dict(value)
         revised.pop('direction_px', None)
+        revised.pop('direction_observation', None)
         if text.strip():
             try:
                 x, y = map(float, text.split(','))
-                if not math.isfinite(x+y) or (x, y) == (value['x'], value['y']):
+                if not math.isfinite(x+y):
                     raise ValueError
             except ValueError:
                 QMessageBox.warning(self, tr('Direction'), tr('Invalid marker'))
                 return
             revised['direction_px'] = [x, y]
+            revised['direction_observation'] = self.geometry_observation((x, y))
         self.apply_marker_value(row, revised)
 
     def pick_marker(self, x, y):

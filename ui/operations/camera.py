@@ -234,6 +234,7 @@ class OperationsCameraMixin:
         self.camera_motion_model = "auto"
         self._camera_geometry_version = CAMERA_ENGINE_V2
         self._camera_review_settings = {}
+        self._camera_geometry_reference_frame = None
         self._camera_picture_refs = {}
         self._camera_timeline_base = {}
         self._camera_timeline_last = {}
@@ -472,19 +473,25 @@ class OperationsCameraMixin:
             'Apply reviewed subpixel registration to this revision.',
             [('roi', 'Measurement rectangle left, top, right, bottom', ', '.join(map(str, rect))),
              ('sigma', 'Click uncertainty (px)', current.get('observation_sigma_px', 1.)),
-             ('limit', 'ROI disagreement (px)', current.get('max_disagreement_px', 2.))])
+             ('limit', 'ROI disagreement (px)', current.get('max_disagreement_px', 2.)),
+             ('reference_frame', 'Geometry reference keyframe', self.camera_geometry_reference_frame() or '')])
         if options is None:
             return
         try:
             revised = normalize_camera_review(dict(policy=CAMERA_REVIEW_POLICY,
                 roi_px=self.scale_review_rectangle(options['roi'])[1], observation_sigma_px=float(options['sigma']),
                 max_disagreement_px=float(options['limit']), timeline=self.geometry_timeline()))
+            reference = int(options['reference_frame']) if options.get('reference_frame') else None
+            if self.camera_motion_keyframes and not any(
+                    p is not None for p in self.camera_motion_keyframes.get(reference, ())):
+                raise ValueError('Choose a keyframe with saved Camera anchors.')
         except ValueError as exc:
             QMessageBox.warning(self, tr('Camera review settings'), str(exc))
             return
         self.push_camera_undo()
         self._camera_geometry_version = CAMERA_ENGINE_V2
         self._camera_review_settings = revised
+        self._camera_geometry_reference_frame = reference
         self.recompute_camera_motion_from_keyframes(refresh=True)
         self.mark_camera_motion_modified('Camera model review changed')
         self.sync_camera_motion_controls()
@@ -661,9 +668,22 @@ class OperationsCameraMixin:
             self.camera_motion_model_name(),
             self.camera_geometry_version(),
             id(getattr(self, '_camera_review_settings', None)),
+            self.camera_geometry_reference_frame(),
             id(getattr(self, 'video_pts_index', None)),
             self.session.annotation_view_size() if getattr(self, '_camera_review_settings', None) == {} else None,
         )
+
+    def camera_geometry_reference_frame(self):
+        frames = self.camera_motion_keyframes
+        if not frames:
+            return None
+        initial = next((k for k in sorted(frames) if any(p is not None for p in frames[k])), None)
+        review = getattr(self, '_camera_review_settings', None)
+        if review is not None and review.get('policy', CAMERA_REVIEW_POLICY) == CAMERA_REVIEW_POLICY:
+            if getattr(self, '_camera_geometry_reference_frame', None) is None:
+                self._camera_geometry_reference_frame = initial
+            return self._camera_geometry_reference_frame
+        return initial
 
     def invalidate_camera_motion_interpolator(
         self,
@@ -937,6 +957,7 @@ class OperationsCameraMixin:
         self.camera_motion_model = "auto"
         self._camera_geometry_version = CAMERA_ENGINE_V1
         self._camera_review_settings = None
+        self._camera_geometry_reference_frame = None
         compact_values = ([json.dumps(compact_override)] if compact_override is not None else
                           df[compact_keyframes_col].dropna().tolist() if compact_keyframes_col in df.columns else [])
         if compact_values:
@@ -956,6 +977,7 @@ class OperationsCameraMixin:
                         raise ValueError(f'Unsupported saved Camera geometry {version!r}')
                     self._camera_geometry_version = version
                     self._camera_review_settings = normalize_camera_review(payload.get('review'))
+                    self._camera_geometry_reference_frame = safe_int(payload.get('geometry_reference_frame'), None)
                     if self._camera_review_settings is not None and version != CAMERA_ENGINE_V2:
                         raise ValueError('Camera review requires subpixel geometry')
                     for key, widget, convert in (
@@ -1646,6 +1668,7 @@ class OperationsCameraMixin:
                                frames=ranges_to_text(contiguous_ranges(old_frames)), kind="camera")
         self.camera_motion_keyframes = {}
         self.camera_motion_by_frame = {}
+        self._camera_geometry_reference_frame = None
         self.invalidate_camera_motion_interpolator(invalidate_canvas=True)
         self.remove_camera_motion_columns_from_session()
         self.mark_camera_motion_modified("Camera motion cleared")
@@ -1742,8 +1765,7 @@ class OperationsCameraMixin:
 
     def camera_expanded_canvas_enabled(self) -> bool:
         return bool(
-            hasattr(self, "camera_canvas_expand_check")
-            and self.camera_canvas_expand_check.isChecked()
+            self.camera_canvas_mode() == 'fixed_canvas'
             and hasattr(self, "camera_motion_enable_check")
             and self.camera_motion_enable_check.isChecked()
             and (self.camera_motion_keyframes or self.camera_motion_by_frame)
@@ -2399,7 +2421,8 @@ class OperationsCameraMixin:
                 timeline = review['timeline']
                 times, fps = timeline['pts_us'], timeline['fps']
                 frames = sorted(map(int, compact_keyframes))
-                payload['geometry_reference_frame'] = next((k for k in frames if k not in review['empty_frames']), 1)
+                if (reference := self.camera_geometry_reference_frame()) is not None:
+                    payload['geometry_reference_frame'] = reference
                 payload['keyframe_pts'] = {str(k): (times[k-1] if 1 <= k <= len(times) else
                     round((k-1)*1e6/fps) if not times and fps else None) for k in frames}
         return payload
@@ -2422,6 +2445,7 @@ class OperationsCameraMixin:
             "threshold": compact_payload["threshold"],
             "geometry_engine_version": self.camera_geometry_version(),
             "review": compact_payload.get('review'),
+            "geometry_reference_frame": compact_payload.get('geometry_reference_frame'),
             "motion_by_frame": {},
             "anchor_count": int(self.camera_anchor_count),
             "keyframes": {

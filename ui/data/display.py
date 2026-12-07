@@ -15,7 +15,7 @@ from ui.widgets import QGroupBox
 from PySide6.QtWidgets import QHBoxLayout
 from ui.widgets import QLabel
 from PySide6.QtWidgets import QMessageBox
-from ui.widgets import QPushButton, QToolButton
+from ui.widgets import QPushButton, QRadioButton, QToolButton
 from PySide6.QtWidgets import QScrollArea
 from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QVBoxLayout
@@ -86,7 +86,8 @@ def display_settings_group(key):
     if key.startswith('display/hud_'): return 'HUD'
     if key.startswith('display/axis_'): return 'Axis'
     if key.startswith('display/metric_grid_'): return 'Metric grid'
-    if key.startswith('camera/') or key == 'display/camera_expanded_canvas': return 'Camera canvas'
+    if key.startswith('camera/') or key in ('display/camera_canvas_mode', 'display/camera_expanded_canvas'):
+        return 'Camera canvas'
     if key.startswith('decoder/') or key in ('playback/render_mode', 'playback/mpv_path', 'playback/libmpv_path'):
         return 'Decoder'
     if key.startswith('playback/'): return 'Playback'
@@ -313,6 +314,13 @@ class DataDisplayMixin:
         mg.addWidget(self.metric_grid_style_combo, 1, 3)
         mg.addWidget(QLabel(tr("Outline:")), 1, 4, alignment=Qt.AlignRight)
         mg.addWidget(self.metric_grid_outline_spin, 1, 5)
+        self.metric_grid_scope_combo = QComboBox()
+        for key, label in (('canvas', 'Entire canvas'), ('measurement', 'Measurement area'), ('evidence', 'Observation area')):
+            self.metric_grid_scope_combo.addItem(tr(label), key)
+        self.metric_grid_scope_combo.currentIndexChanged.connect(self.refresh_display)
+        set_help(self.metric_grid_scope_combo, tr('Display only. Changing grid coverage leaves the measurement area unchanged.'))
+        mg.addWidget(QLabel(tr('Grid coverage')), 2, 0, 1, 2)
+        mg.addWidget(self.metric_grid_scope_combo, 2, 2, 1, 4)
 
         self.before_start_color = QColor(255, 255, 0)
         self.before_end_color = QColor(140, 70, 0)
@@ -592,13 +600,16 @@ class DataDisplayMixin:
         canvas_layout.setContentsMargins(6, 5, 6, 5)
         canvas_layout.setHorizontalSpacing(5)
         canvas_layout.setVerticalSpacing(4)
-        self.camera_canvas_fixed_video_check = QCheckBox(tr("Fixed video"))
-        self.camera_canvas_fixed_video_check.setChecked(True)
+        self.camera_canvas_fixed_video_check = QRadioButton(tr("Fixed video"))
         set_help(self.camera_canvas_fixed_video_check, tr("Keep the video fixed in the viewer. Axis and grid follow camera motion."))
-        self.camera_canvas_fixed_video_check.clicked.connect(self.select_fixed_camera_video)
-        self.camera_canvas_expand_check = QCheckBox(tr("Fixed canvas"))
+        self.camera_canvas_expand_check = QRadioButton(tr("Fixed canvas"))
         set_help(self.camera_canvas_expand_check, help_message('data.display.camera_canvas_expand_check'))
-        self.camera_canvas_expand_check.stateChanged.connect(self.camera_canvas_expand_changed)
+        self._camera_canvas_buttons = QButtonGroup(canvas_group)
+        self._camera_canvas_buttons.addButton(self.camera_canvas_fixed_video_check, 0)
+        self._camera_canvas_buttons.addButton(self.camera_canvas_expand_check, 1)
+        self.camera_canvas_fixed_video_check.setChecked(True)
+        self._camera_canvas_buttons.idClicked.connect(lambda choice: self.set_camera_canvas_mode(
+            'fixed_canvas' if choice else 'fixed_video', force=True))
         canvas_layout.addWidget(self.camera_canvas_fixed_video_check, 0, 0)
         canvas_layout.addWidget(self.camera_canvas_expand_check, 0, 1)
         canvas_layout.setColumnStretch(2, 1)
@@ -1700,6 +1711,9 @@ class DataDisplayMixin:
             self.refresh_display()
 
     def set_widget_value_quietly(self, widget: QWidget, value: Any) -> None:
+        if widget is getattr(self, 'camera_canvas_expand_check', None):
+            self.set_camera_canvas_mode('fixed_canvas' if value else 'fixed_video', refresh=False)
+            return
         widget.blockSignals(True)
         try:
             if isinstance(widget, _I18nNativeQCheckBox):
@@ -1768,7 +1782,6 @@ class DataDisplayMixin:
                 (self.after_trail_frames_all_check, "display/trail_after_all_frames", False),
                 (self.after_trail_simple_check, "display/trail_after_simple", False),
                 (self.after_all_trail_btn, "display/trail_after_all_ids", False),
-                (self.camera_canvas_expand_check, "display/camera_expanded_canvas", False),
                 (self.auto_open_video_check, "paths/auto_open_video", True),
                 (self.selection_arrow_check, "display/selection_arrow", True),
                 (self.selection_arrow_always_check, "display/selection_arrow_always", False),
@@ -1786,6 +1799,12 @@ class DataDisplayMixin:
                 (self.trail_shader_check, "display/trail_shader", True),
                 (self.recovery_enabled_check, "recovery/enabled", True),
             ]
+            canvas_mode = str(s.value('display/camera_canvas_mode', ''))
+            if canvas_mode not in ('fixed_video', 'fixed_canvas'):
+                canvas_mode = 'fixed_canvas' if self.setting_bool('display/camera_expanded_canvas', False) else 'fixed_video'
+            self.set_camera_canvas_mode(canvas_mode, refresh=False)
+            self.metric_grid_scope_combo.setCurrentIndex(max(0, self.metric_grid_scope_combo.findData(
+                str(s.value('display/metric_grid_extent', 'canvas')))))
             bool_items += [(widget, 'display/hud_'+name, HUD_DEFAULTS[name].get('enabled', True))
                            for name, widget in self.hud_checks.items()]
             for widget, key, default in bool_items:
@@ -2068,6 +2087,7 @@ class DataDisplayMixin:
             "display/metric_grid_style": self.metric_grid_style_combo.currentText().strip().lower(),
             "display/metric_grid_size_cm": f"{float(self.metric_grid_size_spin.value()):.6f}",
             "display/metric_grid_outline_width": f"{float(self.metric_grid_outline_spin.value()):.3f}",
+            "display/metric_grid_extent": self.metric_grid_scope_combo.currentData(),
             "display/trail_before_enabled": int(self.trail_before_check.isChecked()),
             "display/trail_before_frame_ranges": self.before_trail_range_edit.text().strip(),
             "display/trail_before_far_at": str(self.trail_far_at('before') or ''),
@@ -2104,7 +2124,8 @@ class DataDisplayMixin:
             "display/trail_after_far_hsv_s": self.after_far_hsv_s_edit.text().strip() or "0",
             "display/trail_after_far_hsv_v": self.after_far_hsv_v_edit.text().strip() or "0",
             "display/trail_after_persistent_ids": "",
-            "display/camera_expanded_canvas": int(self.camera_canvas_expand_check.isChecked()),
+            "display/camera_canvas_mode": self.camera_canvas_mode(),
+            "display/camera_expanded_canvas": int(self.camera_canvas_mode() == 'fixed_canvas'),
             "camera/enabled": int(self.camera_motion_enable_check.isChecked()),
             "camera/show_anchor": self.camera_motion_marker_check.checkState().value,
             "camera/show_hud": int(self.camera_motion_hud_check.isChecked()),
@@ -2588,7 +2609,6 @@ class DataDisplayMixin:
     def sync_display_control_states(self) -> None:
         if not hasattr(self, "ids_check"):
             return
-        self.camera_canvas_fixed_video_check.setChecked(not self.camera_canvas_expand_check.isChecked())
         preview_legacy = self.preview_overlay_backend() == "cpu"
         self.set_widget_value_quietly(self.overlay_export_backend_combo,
             {'cpu': 'Qt raster', 'opengl': 'OpenGL'}.get(self.preview_overlay_backend(), 'Auto'))
@@ -2690,6 +2710,7 @@ class DataDisplayMixin:
                     self.metric_grid_style_combo,
                     self.metric_grid_size_spin,
                     self.metric_grid_outline_spin,
+                    self.metric_grid_scope_combo,
                 ],
                 grid_enabled,
             )
@@ -2702,7 +2723,7 @@ class DataDisplayMixin:
                 self.selection_arrow_always_check.setChecked(False)
                 self.selection_arrow_always_check.blockSignals(False)
 
-        expanded_canvas = bool(hasattr(self, "camera_canvas_expand_check") and self.camera_canvas_expand_check.isChecked())
+        expanded_canvas = self.camera_canvas_mode() == 'fixed_canvas'
         if hasattr(self, "render_mode_combo"):
             self.render_mode_combo.setEnabled(not expanded_canvas)
         render_mode = self.render_mode_combo.currentText().strip().lower() if hasattr(self, "render_mode_combo") else "cpu_frames"
@@ -2739,20 +2760,25 @@ class DataDisplayMixin:
         self.request_selection_indicator(self.current_frame)
         self.refresh_display()
 
-    def select_fixed_camera_video(self, checked):
-        if checked:
-            self.camera_canvas_expand_check.setChecked(False)
-        else:
-            self.camera_canvas_fixed_video_check.setChecked(True)
+    def camera_canvas_mode(self):
+        group = getattr(self, '_camera_canvas_buttons', None)
+        return 'fixed_canvas' if group is not None and group.checkedId() == 1 else 'fixed_video'
 
-    def camera_canvas_expand_changed(self, *_args) -> None:
-        self._camera_canvas_cache = None
+    def set_camera_canvas_mode(self, mode, *, refresh=True, force=False):
+        if mode not in ('fixed_video', 'fixed_canvas'):
+            raise ValueError('Unknown Camera canvas mode')
+        previous = self.camera_canvas_mode()
+        self._camera_canvas_buttons.button(int(mode == 'fixed_canvas')).setChecked(True)
+        if previous != mode or force:
+            self._camera_canvas_cache = None
+            self._camera_canvas_preview = None
+            if refresh:
+                self.camera_canvas_expand_changed()
+
+    def camera_canvas_expand_changed(self) -> None:
         if not hasattr(self, "canvas"):
             return
-        expanded = bool(
-            hasattr(self, "camera_canvas_expand_check")
-            and self.camera_canvas_expand_check.isChecked()
-        )
+        expanded = self.camera_canvas_mode() == 'fixed_canvas'
         current_mode = (
             self.render_mode_combo.currentText().strip().lower()
             if hasattr(self, "render_mode_combo")
@@ -2771,9 +2797,7 @@ class DataDisplayMixin:
                     QMessageBox.StandardButton.Yes,
                 )
                 if answer != QMessageBox.StandardButton.Yes:
-                    self.camera_canvas_expand_check.blockSignals(True)
-                    self.camera_canvas_expand_check.setChecked(False)
-                    self.camera_canvas_expand_check.blockSignals(False)
+                    self.set_camera_canvas_mode('fixed_video', refresh=False)
                     self.sync_display_control_states()
                     return
                 self._expanded_previous_renderer = current_mode

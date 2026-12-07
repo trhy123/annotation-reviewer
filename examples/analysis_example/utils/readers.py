@@ -61,7 +61,7 @@ def _metadata_sqlite(path: Path, *, metadata_only=False):
     return df, meta
 
 
-def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None, registered=True):
+def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None, registered=True, include_extrapolated=False):
     """Read an Annotation Reviewer result DB using a read-only SQLite connection."""
     path = Path(path)
     df, meta = _metadata_sqlite(path)
@@ -74,10 +74,11 @@ def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None, register
         columns, meta['metric_coordinate_contract'] = registered_annotation_rows(df, meta)
         df = df.assign(**columns)
     return normalize_rows(df, meta, source_format="annotation_reviewer_sqlite", source_path=path,
-                          assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin)
+                          assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin,
+                          include_extrapolated=include_extrapolated)
 
 
-def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_origin=None):
+def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_origin=None, include_extrapolated=False):
     """Read Reviewer CSV and optional <stem>.metadata.json sidecar."""
     path = Path(path)
     sidecar = Path(metadata_path) if metadata_path else path.with_suffix(".metadata.json")
@@ -112,7 +113,8 @@ def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_orig
     if isinstance(meta.get("info_video"), dict) and isinstance(meta.get("info_points"), dict):
         meta.setdefault("frame_numbering", "decoded_order_1_based")
     return normalize_rows(df, meta, source_format="annotation_reviewer_csv", source_path=path,
-                          assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin)
+                          assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin,
+                          include_extrapolated=include_extrapolated)
 
 
 def _coordinate_fingerprint(data):
@@ -136,6 +138,11 @@ def _registered_coordinates(rows, basis, metadata):
     camera = metadata.get('camera_anchor_keyframes') or {}
     camera_evidence = {key: camera[key] for key in ('enabled', 'keyframes', 'model', 'threshold', 'anchor_count',
                        'geometry_engine_version', 'review') if key in camera}
+    # Old contracts and the v1/v2 review policies used the earlier fingerprint.
+    if 'extrapolation_policy' in basis and (camera.get('review') or {}).get('policy') == 'roi-reviewed-auto-v3':
+        camera_evidence['geometry_reference_frame'] = camera.get('geometry_reference_frame') or min(
+            (int(k) for k, points in camera.get('keyframes', {}).items() if any(p is not None for p in points)),
+            default=1)
     enabled = camera_evidence.pop('enabled', bool(camera_evidence.get('keyframes')))
     if (basis['scale_evidence_sha256'] != _coordinate_fingerprint(metadata.get('scale_calibration'))
             or basis['camera_evidence_sha256'] != _coordinate_fingerprint(
@@ -151,7 +158,8 @@ def _registered_coordinates(rows, basis, metadata):
     return basis['unit'] == 'cm'
 
 
-def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False, fps=None, frame_origin=None):
+def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False, fps=None, frame_origin=None,
+                   include_extrapolated=False):
     """Return a canonical point table; retain original columns and metadata."""
     out = df.copy()
     required = {"frame", "track_id"}
@@ -176,8 +184,11 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
     if not registered and len({"x_cm", "y_cm"} & set(out.columns)) == 1:
         raise ValueError("Physical coordinates must provide both x_cm and y_cm.")
     physical = _registered_coordinates(out, basis, metadata) if registered else False
+    if physical:
+        statuses = ['valid', 'extrapolated'] if include_extrapolated else ['valid']
+        usable = out.metric_status.isin(statuses)
     for axis in ('x', 'y'):
-        out[axis] = (pd.to_numeric(out[f'registered_{axis}_cm'], errors='coerce').where(out['metric_status'].eq('valid'))
+        out[axis] = (pd.to_numeric(out[f'registered_{axis}_cm'], errors='coerce').where(usable)
                      if physical else out[f'{axis}_raw'])
     along = registered and basis['unit'] == 'cm_along_ruler'
     if along:
@@ -251,14 +262,26 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
     out.attrs["camera_motion_applied"] = bool(metadata.get("camera_motion_applied") is True or registered)
     if registered:
         out.attrs['metric_quality'] = basis['scale']['quality']
+        out['analysis_admission'] = np.where(out.point_valid, 'included', 'excluded')
+        extrapolated = out.metric_status.eq('extrapolated')
+        out.loc[extrapolated & out.point_valid, 'analysis_admission'] = 'included_extrapolated'
+        out.loc[extrapolated & ~out.point_valid, 'analysis_admission'] = 'excluded_extrapolated'
+        out.attrs['analysis_geometry_qc'] = dict(
+            include_extrapolated=bool(include_extrapolated),
+            included=int(out.point_valid.sum()), excluded=int((~out.point_valid).sum()),
+            included_extrapolated=int((extrapolated & out.point_valid).sum()),
+            excluded_extrapolated=int((extrapolated & ~out.point_valid).sum()))
     return out.sort_values(["track_id", "frame"], kind="stable").reset_index(drop=True)
 
 
-def load_trajectory(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_origin=None):
+def load_trajectory(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_origin=None,
+                    include_extrapolated=False):
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix in {".sqlite", ".sqlite3", ".db"}:
-        return read_sqlite(path, assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin)
+        return read_sqlite(path, assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin,
+                           include_extrapolated=include_extrapolated)
     if suffix == ".csv":
-        return read_csv(path, metadata_path, assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin)
+        return read_csv(path, metadata_path, assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin,
+                        include_extrapolated=include_extrapolated)
     raise ValueError(f"Unsupported trajectory format: {suffix}")

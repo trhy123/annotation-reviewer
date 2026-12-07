@@ -37,7 +37,7 @@ class TrailsMixin:
                 self.camera_motion_by_frame if not self.camera_motion_keyframes else {},
                 self.camera_motion_threshold(), self.camera_motion_model_name(),
                 getattr(self, "_camera_fit_bounds", None), floating=self.camera_geometry_version() == CAMERA_ENGINE_V2,
-                review=self.camera_review_options())
+                review=self.camera_review_options(), reference_frame=self.camera_geometry_reference_frame())
         return cached
 
     def reference_trail_points(self, points):

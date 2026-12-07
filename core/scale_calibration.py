@@ -1458,7 +1458,8 @@ def rebase_calibration(value: Any, input_to_scale_px: Any) -> dict[str, Any] | N
 def _calibration_view_parts(cal):
     native = _DerivedCalibration(cal)
     matrix = np.asarray(native.pop(_INPUT_TO_SCALE), dtype=float)
-    if native["type"] == "uniform" and not native.get("lines"):
+    if native["type"] == "uniform" and not (native.get("lines") or native.get("matrix_px_to_cm")
+                                            or native.get("measurement_roi_px")):
         native = native["mean"]
     return native, matrix
 
@@ -1478,6 +1479,25 @@ def planar_calibration_matrix(value):
     return np.asarray(matrix, dtype=float) if matrix is not None else None
 
 
+def planar_metric_points(value, points, origin_px):
+    """Project finite points on the calibrated branch, independently of measurement support."""
+    cal = normalize_calibration(value)
+    points = np.asarray(points, dtype=float).reshape(-1, 2)
+    matrix = planar_calibration_matrix(cal)
+    origin = np.asarray(origin_px, dtype=float).reshape(1, 2)
+    mapped = _apply_matrix(matrix, points) - _apply_matrix(matrix, origin)[0]
+    valid = _same_projection_branch(matrix, points, origin[0])
+    if isinstance(cal, dict) and cal.get('measurement_roi_px') is not None:
+        roi = _measurement_polygon(cal['measurement_roi_px'])
+        native, view = _calibration_view_parts(cal) if _INPUT_TO_SCALE in cal else (cal, np.eye(3))
+        native_matrix = planar_calibration_matrix(native)
+        valid &= _same_projection_branch(native_matrix, _apply_matrix(view, origin), roi.mean(axis=0))[0]
+    if isinstance(cal, dict) and _INPUT_TO_SCALE in cal:
+        valid &= _same_projection_branch(np.asarray(cal[_INPUT_TO_SCALE]), points, origin[0])
+    mapped[~valid] = np.nan
+    return mapped
+
+
 def calibration_measurement_domain(value, points):
     """Test the saved support in its definition frame. Legacy models lack a declared ROI."""
     cal = normalize_calibration(value)
@@ -1489,7 +1509,7 @@ def calibration_measurement_domain(value, points):
     if not isinstance(cal, dict):
         return valid if cal is not None else np.zeros(len(points), dtype=bool)
     if cal.get('geometry_engine_version') == FIXED_LOCAL_FIELD:
-        return valid & _field_domain_mask(cal, points)
+        valid &= _field_domain_mask(cal, points)
     roi = cal.get('measurement_roi_px')
     if roi is None:
         return valid
@@ -1528,9 +1548,42 @@ def calibration_metric_evidence(value):
     return dict(version=version, model=model, quality=quality,
                 fit_status=data.get('diagnostics', {}).get('fit_status', 'unreviewed'),
                 roi_px=data.get('measurement_roi_px'), field_domain_px=data.get('field_domain_px'),
+                observation_hull_px=calibration_observation_hull(cal),
                 assumptions={key: data[key] for key in ('positive_direction_px', 'cross_direction_px',
                     'cross_scale_px_per_cm', 'cross_scale_reference_px', 'cross_scale_basis', 'uniform_basis', 'field_anchor_px',
                     'camera_geometry_fingerprint') if key in data})
+
+
+def _uniform_plane_candidate(lengths, constraints, lines, weights, length_tol, angle_tol, click_sigma):
+    ratios = np.asarray([obs['px_per_cm'] for obs in lengths])
+    squared = np.square(weights[:len(lengths)])
+    cm_per_px = float(np.dot(ratios, squared) / np.dot(np.square(ratios), squared))
+    directions = np.asarray([obs['delta'] / obs['pixel_length'] for obs in lengths])
+    spatial = np.linalg.svd(directions, compute_uv=False)
+    independent = len(spatial) == 2 and spatial[-1] > max(
+        .05, 4 * click_sigma / max(obs['pixel_length'] for obs in lengths))
+    matrix = np.diag([cm_per_px, cm_per_px, 1.])
+    summary = _constraint_fit_summary(matrix, lengths, constraints, lines)
+    report = _candidate_report(dict(summary, converged=True, condition=1.), 1, 1, length_tol, angle_tol)
+    if not independent:
+        report['rejection_reasons'].append('insufficient_directional_evidence')
+    holdouts = []
+    for line_id in sorted({obs['line_id'] for obs in lengths}):
+        train = [i for i, obs in enumerate(lengths) if obs['line_id'] != line_id]
+        if not train:
+            continue
+        factor = float(np.dot(ratios[train], squared[train]) / np.dot(np.square(ratios[train]), squared[train]))
+        for obs in lengths:
+            if obs['line_id'] != line_id:
+                continue
+            predicted = obs['pixel_length'] * factor
+            holdouts.append(dict(line=line_id, segment=obs['segment'], expected_cm=obs['cm'],
+                                 predicted_cm=predicted, error_pct=abs(predicted / obs['cm'] - 1.) * 100.))
+    report.update(domain_valid=True, matrix_px_to_cm=matrix.tolist(), objective='observation_uncertainty',
+                  cv_length_predictions=holdouts, cv_n_holdouts=len(holdouts))
+    if holdouts:
+        report['cv_max_length_error_pct'] = max(entry['error_pct'] for entry in holdouts)
+    return report
 
 
 def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1.,
@@ -1567,7 +1620,8 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
         angle_sigma.append(math.hypot(angle_deg_tol, math.degrees(pixel_noise)) / 45.)
     weights = 1. / np.asarray(relative_sigma + angle_sigma)
     initial = _initial_affine_params(lengths)
-    fits, candidates = {}, {}
+    fits, candidates = {}, {'uniform': _uniform_plane_candidate(
+        lengths_native, cons, lines, weights, length_rel_tol, angle_deg_tol, click_sigma_px)}
     for model, required in (('affine', 3), ('homography', 5)):
         seed = initial if model == 'affine' else np.r_[fits.get('affine', {}).get('params', initial), 0., 0.]
         jacobian = _finite_difference_jacobian(seed, model, lengths, cons, normalized) * weights[:, None]
@@ -1599,6 +1653,12 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
         candidates[model] = dict(report, tried_objectives=[trial_report for _, trial_report, _ in trials])
         candidates[model].update(_cross_validate_matrix_lengths(model, lengths, cons, normalized, fitted['params'],
             weights=weighting, include_angles=True, support=(support - center) / span))
+    for name, report in candidates.items():
+        if name == 'uniform':
+            validated = report.get('cv_n_holdouts', 0) and report['cv_max_length_error_pct'] <= length_rel_tol * 100
+        else:
+            validated = (report.get('cv_n_holdouts', 0) > 0 or bool(report.get('cv_angle_predictions'))) and not report.get('cv_invalid_holdouts', 0)
+        report['validation_status'] = 'held_out' if validated else 'insufficient_validation'
     accepted = [model for model, report in candidates.items() if not report['rejection_reasons']]
     result = dict(calibration=None, candidates=candidates, status='no_compatible_plane',
                   assumptions=dict(click_sigma_px=click_sigma_px, length_rel_tol=length_rel_tol,
@@ -1608,8 +1668,10 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
         accepted = [name for name in accepted if name == requested]
     if not accepted:
         return result
-    if len(accepted) == 2:
-        m0, m1 = [fits[model]['matrix_px_to_cm'] for model in accepted]
+    if len(accepted) > 1 and 'uniform' in accepted and candidates['uniform']['validation_status'] == 'held_out':
+        accepted = ['uniform']
+    if len(accepted) > 1:
+        m0, m1 = [np.asarray(candidates[model]['matrix_px_to_cm']) for model in (accepted[0], accepted[-1])]
         a, b = [_apply_matrix(m, roi) for m in (m0, m1)]
         first, second = np.triu_indices(len(roi), 1)
         da = np.linalg.norm(a[first] - a[second], axis=1)
@@ -1638,6 +1700,11 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
     diag = calibration_diagnostics_from_parts(lines, cons, lengths_native, selected_type=model,
                                               affine_fit=fits.get('affine'), homography_fit=fits.get('homography'))
     diag.update({k: v for k, v in result.items() if k != 'calibration'}, fit_status=result['status'])
+    if model == 'uniform':
+        result['calibration'] = normalize_calibration(dict(type='uniform', lines=lines, constraints=cons,
+            mean=1. / candidates[model]['matrix_px_to_cm'][0][0], geometry_engine_version='uniform-v2',
+            uniform_basis='measured_multiple_directions', measurement_roi_px=roi.tolist(), diagnostics=diag))
+        return result
     result['calibration'] = normalize_calibration(dict(type=model, lines=lines, constraints=cons,
         matrix_px_to_cm=candidates[model]['matrix_px_to_cm'], geometry_engine_version='plane-v2',
         measurement_roi_px=roi.tolist(), diagnostics=diag))
@@ -2452,6 +2519,28 @@ def nice_tick_step_cm(px_per_cm: float, screen_scale: float = 1.0, target_px: fl
     return float(nice*base)
 
 
+def _clip_half_plane(polygon, distances):
+    clipped = []
+    for a, b, da, db in zip(polygon, np.roll(polygon, -1, axis=0), distances, np.roll(distances, -1)):
+        if da >= 0:
+            clipped.append(a)
+        if (da >= 0) != (db >= 0) and da != 0 and db != 0:
+            clipped.append(a + (b - a) * (da / (da - db)))
+    return np.asarray(clipped, dtype=float).reshape(-1, 2)
+
+
+def clip_projection_branch(polygon, matrix, origin):
+    """Retain the piece with the chosen sign, at a safe distance from its pole."""
+    row = np.asarray(matrix, dtype=float)[2]
+    reference = np.asarray(origin) @ row[:2] + row[2]
+    polygon = np.asarray(polygon, dtype=float).reshape(-1, 2)
+    if not math.isfinite(reference) or abs(reference) <= 1e-9 or not len(polygon):
+        return np.empty((0, 2))
+    distances = (polygon @ row[:2] + row[2]) * np.sign(reference)
+    threshold = 2e-9 * max(1., abs(reference))
+    return _clip_half_plane(polygon, distances - threshold)
+
+
 def _clip_grid_polygon(polygon, domain):
     """Intersect the visible polygon with the saved convex support."""
     edges = np.roll(domain, -1, axis=0) - domain
@@ -2461,15 +2550,19 @@ def _clip_grid_polygon(polygon, domain):
             break
         relative = polygon - origin
         distances = side * (edge[0] * relative[:, 1] - edge[1] * relative[:, 0])
-        clipped = []
-        for a, b, da, db in zip(polygon, np.roll(polygon, -1, axis=0),
-                                distances, np.roll(distances, -1)):
-            if da >= 0:
-                clipped.append(a)
-            if (da >= 0) != (db >= 0):
-                clipped.append(a + (b - a) * (da / (da - db)))
-        polygon = np.asarray(clipped)
+        polygon = _clip_half_plane(polygon, distances)
     return polygon
+
+
+def calibration_observation_hull(value):
+    """Convex extent of the points used in the fit. A ruler can have a line hull."""
+    import cv2
+
+    lines = calibration_lines(value)
+    points = [point for line in lines for point in line['points']]
+    if not points:
+        return []
+    return cv2.convexHull(np.asarray(points, dtype=np.float32)).reshape(-1, 2).tolist()
 
 
 def clip_calibration_roi(value, polygon):
@@ -2485,6 +2578,32 @@ def clip_calibration_roi(value, polygon):
             return np.empty((0, 2))
         roi = _apply_matrix(to_input, roi)
     return _clip_grid_polygon(polygon, roi)
+
+
+def grid_display_polygon(value, polygon, origin, scope='canvas'):
+    """Restrict display by math, and by scientific or observation support only on request."""
+    cal = normalize_calibration(value)
+    polygon = np.asarray(polygon, dtype=float).reshape(-1, 2)
+    if scope == 'measurement':
+        polygon = clip_calibration_roi(cal, polygon)
+    elif scope == 'evidence':
+        hull = calibration_observation_hull(cal)
+        if len(hull) < 3:
+            return np.empty((0, 2))
+        if isinstance(cal, dict) and _INPUT_TO_SCALE in cal:
+            inverse = np.linalg.inv(cal[_INPUT_TO_SCALE])
+            if not _same_projection_branch(inverse, np.asarray(hull), hull[0]).all():
+                return np.empty((0, 2))
+            hull = _apply_matrix(inverse, np.asarray(hull))
+        polygon = _clip_grid_polygon(polygon, np.asarray(hull))
+    if isinstance(cal, dict) and _INPUT_TO_SCALE in cal:
+        polygon = clip_projection_branch(polygon, cal[_INPUT_TO_SCALE], origin)
+    plane = planar_calibration_matrix(cal)
+    if plane is not None:
+        if not np.isfinite(planar_metric_points(cal, [origin], origin)).all():
+            return np.empty((0, 2))
+        polygon = clip_projection_branch(polygon, plane, origin)
+    return polygon
 
 
 def _planar_grid_segments(polygon, xs, ys):
@@ -2531,6 +2650,26 @@ def adaptive_grid_segments(lines, project, tolerance):
     return result
 
 
+def _bounded_planar_ticks(lower, upper, centre, step, limit):
+    """Use wider multiples near a pole without losing the ordinary grid farther away."""
+    lo, hi = math.ceil(lower / step), math.floor(upper / step)
+    if hi - lo < limit:
+        return np.arange(lo, hi + 1, dtype=float) * step
+    middle = round(centre / step)
+    radius = max(2, limit // 6)
+    extent = max(hi - middle, middle - lo)
+    shells = max(1, (extent // radius).bit_length())
+    per_shell = max(1, (limit - 2 * radius - 1) // (2 * shells))
+    levels = set(range(max(lo, middle - radius), min(hi, middle + radius) + 1))
+    for index in range(shells):
+        start, stop = radius << index, radius << (index + 1)
+        stride = 1 << max(0, (max(1, (stop - start + per_shell - 1) // per_shell) - 1).bit_length())
+        for a, b in ((middle - stop, middle - start - 1), (middle + start + 1, middle + stop)):
+            a, b = max(a, lo), min(b, hi)
+            levels.update(range(-(-a // stride) * stride, b + 1, stride))
+    return np.asarray(sorted(levels), dtype=float) * step
+
+
 def grid_polylines(
     value: Any,
     width_px: float,
@@ -2541,6 +2680,7 @@ def grid_polylines(
     samples: int = 33,
     max_lines: int = 300,
     pixel_corners: np.ndarray | None = None,
+    scope: str = 'canvas',
 ) -> list[list[list[float]]]:
     """Return a metric grid in calibration pixel space.
 
@@ -2560,23 +2700,16 @@ def grid_polylines(
         return []
     w, h = max(1.0, float(width_px)), max(1.0, float(height_px))
     ox, oy = float(origin_px[0]), float(origin_px[1])
-    lines_out: list[list[list[float]]] = []
-
     if pixel_corners is None:
         pixel_corners = np.array([[0., 0.], [w, 0.], [w, h], [0., h]])
     pixel_corners = np.asarray(pixel_corners, dtype=float)
     plane = planar_calibration_matrix(cal)
+    pixel_corners = grid_display_polygon(cal, pixel_corners, (ox, oy), scope)
+    if len(pixel_corners) < 3:
+        return []
     boundary_cal, boundary_origin = cal, (ox, oy)
     if isinstance(cal, dict):
         view_matrix = np.asarray(cal.get(_INPUT_TO_SCALE, np.eye(3)), dtype=float)
-        metric_matrix = np.asarray(cal.get("matrix_px_to_cm", np.eye(3)), dtype=float)
-        if cal.get('measurement_roi_px') is not None:
-            pixel_corners = clip_calibration_roi(cal, pixel_corners)
-            if len(pixel_corners) < 3:
-                return []
-        if not all(_same_projection_branch(matrix, pixel_corners, (ox, oy)).all()
-                   for matrix in (view_matrix, metric_matrix @ view_matrix)):
-            return []
         if cal.get('geometry_engine_version') == FIXED_LOCAL_FIELD:
             if _INPUT_TO_SCALE in cal:
                 boundary_cal, _ = _calibration_view_parts(cal)
@@ -2593,7 +2726,8 @@ def grid_polylines(
         # A non-uniform calibration can reach its extrema between two corners.
         t = np.linspace(0., 1., max(2, int(samples)))[:, None, None]
         boundary = pixel_corners + t * (np.roll(pixel_corners, -1, axis=0) - pixel_corners)
-    metric_boundary = pixels_to_metric(boundary_cal, boundary.reshape(-1, 2), origin_px=boundary_origin)
+    metric_boundary = (planar_metric_points(cal, boundary, (ox, oy)) if plane is not None
+                       else pixels_to_metric(boundary_cal, boundary.reshape(-1, 2), origin_px=boundary_origin))
     valid = metric_boundary[np.isfinite(metric_boundary).all(axis=1)]
     if len(valid) == 0 or (plane is not None and len(valid) != len(pixel_corners)):
         return []
@@ -2606,9 +2740,14 @@ def grid_polylines(
     ratio = span / max(1, max_lines - 2) / step
     if not math.isfinite(ratio):
         return []
-    step *= max(1, math.ceil(ratio))
-    xs = np.arange(math.ceil(xmin / step), math.floor(xmax / step) + 1, dtype=float) * step
-    ys = np.arange(math.ceil(ymin / step), math.floor(ymax / step) + 1, dtype=float) * step
+    if plane is not None and ratio > 1:
+        centre = planar_metric_points(cal, [pixel_corners.mean(axis=0)], (ox, oy))[0]
+        xs = _bounded_planar_ticks(xmin, xmax, centre[0], step, max(4, max_lines // 2))
+        ys = _bounded_planar_ticks(ymin, ymax, centre[1], step, max(4, max_lines // 2))
+    else:
+        step *= max(1, math.ceil(ratio))
+        xs = np.arange(math.ceil(xmin / step), math.floor(xmax / step) + 1, dtype=float) * step
+        ys = np.arange(math.ceil(ymin / step), math.floor(ymax / step) + 1, dtype=float) * step
 
     if plane is not None:
         metric_lines = list(_planar_grid_segments(valid, xs, ys))
@@ -2622,16 +2761,16 @@ def grid_polylines(
         return []
     if plane is None:
         return adaptive_grid_segments(metric_lines, lambda pts: metrics_to_pixel(cal, pts, origin_px=(ox, oy)), .45)
-    mapped = metrics_to_pixel(cal, np.vstack(metric_lines), origin_px=(ox, oy))
-    offset = 0
-    for metric_line in metric_lines:
-        block = mapped[offset:offset + len(metric_line)]
-        offset += len(metric_line)
-        finite = np.isfinite(block).all(axis=1)
-        for run in np.split(block, np.flatnonzero(finite[1:] != finite[:-1]) + 1):
-            if len(run) >= 2 and np.isfinite(run[0]).all():
-                lines_out.append(run.tolist())
-    return lines_out
+    try:
+        inverse = np.linalg.inv(plane)
+    except np.linalg.LinAlgError:
+        return []
+    metric_origin = _apply_matrix(plane, np.array([[ox, oy]]))[0]
+    target = np.vstack(metric_lines)
+    mapped = _apply_matrix(inverse, target + metric_origin)
+    round_trip = planar_metric_points(cal, mapped, (ox, oy))
+    checked = np.isfinite(mapped).all(axis=1) & np.isclose(round_trip, target, rtol=1e-6, atol=1e-7).all(axis=1)
+    return mapped.reshape(-1, 2, 2)[checked.reshape(-1, 2).all(axis=1)].tolist()
 
 # Backward compatibility for old caller constant; new lines intentionally have
 # no default real length.

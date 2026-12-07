@@ -71,6 +71,10 @@ class QPushButton(_LocalizedWidget, _QtWidgets.QPushButton):
     _initial_text = ('setText', 'text')
 
 
+class QRadioButton(_LocalizedWidget, _QtWidgets.QRadioButton):
+    _initial_text = ('setText', 'text')
+
+
 class CompactTextButton(QPushButton):
     """Size a panel action to its translated label while keeping the native height."""
     def sizeHint(self):

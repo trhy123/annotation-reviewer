@@ -286,7 +286,7 @@ class OperationsFileMixin:
             overlays.append("Anchor")
         if camera_enabled and checked("camera_motion_hud_check"):
             overlays.append("Anchor HUD")
-        if checked("camera_canvas_expand_check"):
+        if self.camera_canvas_mode() == 'fixed_canvas':
             overlays.append("Fixed canvas")
         overlay_text = join_text(", ", (tr(label) for label in overlays)) if overlays else tr("none")
         return tr(' OVERLAY: {v0};  EXPORT: {v1} ({v2}), CRF={v3}', v0=(overlay_text), v1=(encoder), v2=(preset), v3=(quality))

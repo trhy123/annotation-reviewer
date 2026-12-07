@@ -90,6 +90,7 @@ class AnnotationSaveWorker(CsvSaveWorker):
                             int(self.camera_payload.get('anchor_count', 1)),
                             mode=self.camera_payload.get("model", "auto"), threshold=self.camera_payload.get("threshold", 1),
                             geometry_engine_version=geometry_version, review=self.camera_payload.get('review'),
+                            geometry_reference_frame=self.camera_payload.get('geometry_reference_frame'),
                         )
                     for column, axis in (('camera_motion_dx', 0), ('camera_motion_dy', 1)):
                         offsets = frames.map({int(f): v[axis] for f, v in motion.items()})

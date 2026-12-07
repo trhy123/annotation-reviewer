@@ -8,7 +8,8 @@ import pandas as pd
 
 from core.camera_geometry import camera_geometry_fingerprint, saved_camera_motion, transform_points_homography
 from core.scale_calibration import (calibration_measurement_domain, calibration_metric_evidence,
-                                    normalize_calibration, pixels_to_metric)
+                                    normalize_calibration, pixels_to_metric, planar_calibration_matrix,
+                                    planar_metric_points)
 
 
 REGISTERED_COLUMNS = ('registered_x_px', 'registered_y_px', 'registered_x_cm', 'registered_y_cm',
@@ -44,13 +45,14 @@ def reference_markers(info):
         seen = {key}
         while target := reference_key(point):
             if target in seen:
-                raise ValueError('Circular marker reference')
+                point = None
+                break
             seen.add(target)
             point = values.get(target)
         if isinstance(point, dict) and 'x' in point and 'y' in point:
             resolved[key] = dict(observation=point, alias=value if isinstance(value, str) else None)
-    if 'origin' not in resolved:
-        raise ValueError('Unresolved Origin')
+        else:
+            resolved[key] = dict(observation=None, alias=value if isinstance(value, str) else None)
     return resolved
 
 
@@ -61,13 +63,14 @@ def registered_annotation_rows(rows, metadata):
     camera = metadata.get('camera_anchor_keyframes') or {}
     calibration = normalize_calibration(metadata.get('scale_calibration'), metadata.get('scale_px_per_cm'))
     cal = calibration if isinstance(calibration, dict) else {}
-    if cal.get('space') == 'camera_canvas':
-        raise ValueError('Saved Scale has no usable source-image reference')
     evidence = calibration_metric_evidence(calibration)
     camera_hash = camera_geometry_fingerprint(camera)
     expected = evidence['assumptions'].get('camera_geometry_fingerprint')
-    if expected and expected != camera_hash:
-        raise ValueError('Scale depends on earlier Camera anchors. Review and apply the calibration before exporting.')
+    scale_error = None
+    if cal.get('space') == 'camera_canvas':
+        scale_error = 'missing_source_scale_reference'
+    elif expected and expected != camera_hash:
+        scale_error = 'stale_scale_camera_binding'
     motion = saved_camera_motion(camera)
     video = metadata.get('info_video') or {}
     timeline = (motion.review or {}).get('timeline') or metadata.get('geometry_timeline') or {}
@@ -75,22 +78,28 @@ def registered_annotation_rows(rows, metadata):
     times = timeline.get('pts_us') or []
     roi_frames = {line['reference_frame'] for line in cal.get('lines', ()) if 'reference_frame' in line}
     if motion.samples and len(roi_frames) > 1:
-        raise ValueError('Scale evidence spans incompatible reference frames')
-    reference = next(iter(roi_frames), None)
+        scale_error = 'incompatible_scale_reference_frames'
+    reference = next(iter(roi_frames), None) if not scale_error else None
     stable_to_scale = motion.matrix(reference) if reference is not None else np.eye(3)
     info = metadata.get('info_points') or {}
     markers = reference_markers(info)
 
     def marker_native(point, xy):
+        if not point:
+            return np.full(2, np.nan)
         frame = point.get('source_observation_frame', point.get('frame'))
         if motion.samples and not frame and point.get('basis') != 'image_origin':
-            raise ValueError('Camera is enabled but the reference marker has no source frame')
-        stable = motion.to_reference([int(frame or 1)], np.asarray([xy], dtype=float))
-        return transform_points_homography(stable, stable_to_scale)[0]
+            return np.full(2, np.nan)
+        try:
+            default_frame = motion.reference_frame if point.get('basis') == 'image_origin' else 1
+            stable = motion.to_reference([int(frame or default_frame)], np.asarray([xy], dtype=float))
+            return transform_points_homography(stable, stable_to_scale)[0]
+        except (TypeError, ValueError, OverflowError):
+            return np.full(2, np.nan)
 
     for marker in markers.values():
         point = marker['observation']
-        marker['native'] = marker_native(point, [point['x'], point['y']])
+        marker['native'] = marker_native(point, [point['x'], point['y']] if point else None)
     origin = markers['origin']['native']
     frames = pd.to_numeric(rows['frame'], errors='coerce').to_numpy(float)
     xy = rows[['x', 'y']].apply(pd.to_numeric, errors='coerce').to_numpy(dtype=float)
@@ -101,7 +110,8 @@ def registered_annotation_rows(rows, metadata):
                                 for col in ('camera_motion_dx', 'camera_motion_dy'))
     if legacy:
         if metadata.get('legacy_displacement_space') == 'reference_to_source_px':
-            stable -= rows[['camera_motion_dx', 'camera_motion_dy']].to_numpy(float)
+            offsets = rows.reindex(columns=['camera_motion_dx', 'camera_motion_dy'], fill_value=0)
+            stable -= offsets.apply(pd.to_numeric, errors='coerce').to_numpy(float)
         else:
             stable[:] = np.nan
     native = transform_points_homography(stable, stable_to_scale)
@@ -113,7 +123,7 @@ def registered_annotation_rows(rows, metadata):
     ruler = np.full(len(rows), np.nan)
     datum = None
     dimension, unit, space = '2d', 'cm', 'registered_origin'
-    if calibration is None or evidence['quality'] == 'observations_only':
+    if scale_error or calibration is None or evidence['quality'] == 'observations_only':
         dimension, unit, space = 'pixel', 'px', 'registered_origin'
         status[mapped] = 'valid_pixel' if np.isfinite(origin).all() else 'unregistered_origin'
         if calibration is None:
@@ -130,32 +140,42 @@ def registered_annotation_rows(rows, metadata):
         ruler[mapped] = ruler_axis_positions(calibration, native[mapped]) - (shift if np.isfinite(shift) else 0.)
         status[mapped] = 'outside_ruler_support'
         status[np.isfinite(ruler)] = 'valid_1d'
-    else:
+    planar = planar_calibration_matrix(calibration) is not None
+
+    def project_metric(points):
+        return (planar_metric_points(calibration, points, origin) if planar
+                else pixels_to_metric(calibration, points, origin_px=tuple(origin)))
+
+    if dimension == '2d':
         inside = calibration_measurement_domain(calibration, native)
-        coordinates[mapped] = pixels_to_metric(calibration, native[mapped], origin_px=tuple(origin))
-        if cal.get('measurement_roi_px') and 'matrix_px_to_cm' in cal:
-            # Compute only same-branch extrapolations. The declared support still gates analysis.
-            beyond = mapped & ~inside
-            from core.scale_calibration import _apply_matrix, _same_projection_branch
-            matrix = np.asarray(cal['matrix_px_to_cm'])
-            beyond &= _same_projection_branch(matrix, native, origin)
-            coordinates[beyond] = _apply_matrix(matrix, native[beyond]) - _apply_matrix(matrix, origin[None])[0]
+        coordinates[mapped] = project_metric(native[mapped])
+        if not np.isfinite(project_metric(origin[None])).all():
+            status[mapped] = 'unregistered_origin'
         finite = np.isfinite(coordinates).all(axis=1)
         status[finite] = 'valid'
         status[finite & ~inside] = 'extrapolated'
     for marker in markers.values():
         position = marker.pop('native')
         marker['position_scale_px'] = position.tolist() if np.isfinite(position).all() else None
+        marker['status'] = 'registered_pixel' if marker['position_scale_px'] is not None else 'unregistered'
         if dimension != '2d':
             continue
-        metric = pixels_to_metric(calibration, position[None], origin_px=tuple(origin))[0]
+        metric = project_metric(position[None])[0]
         marker['position_cm'] = metric.tolist() if np.isfinite(metric).all() else None
-        point = marker['observation']
+        if marker['position_cm'] is not None:
+            marker['status'] = 'valid' if calibration_measurement_domain(calibration, position[None])[0] else 'extrapolated'
+        elif marker['position_scale_px'] is not None:
+            marker['status'] = 'invalid_scale_projection'
+        point = marker['observation'] or {}
         if point.get('direction_px') is not None:
-            end = marker_native(point, point['direction_px'])
-            vector = pixels_to_metric(calibration, end[None], origin_px=tuple(origin))[0] - metric
+            end = marker_native(point.get('direction_observation') or point, point['direction_px'])
+            vector = project_metric(end[None])[0] - metric
             if np.isfinite(vector).all() and np.linalg.norm(vector) > 1e-12:
                 marker['direction_deg'] = float(np.degrees(np.arctan2(vector[1], vector[0])))
+                marker['direction_status'] = ('valid' if marker['status'] == 'valid' and
+                    calibration_measurement_domain(calibration, end[None])[0] else 'extrapolated')
+            else:
+                marker['direction_status'] = 'unregistered'
     keys = np.unique(frames[valid]).astype(int)
     quality = {str(k): motion.frame_quality(k) for k in keys}
     if legacy:
@@ -174,13 +194,15 @@ def registered_annotation_rows(rows, metadata):
                     pixel_columns_space='camera_stabilized_reference', analysis_pixel_space='origin_relative', markers=markers, ruler_datum=datum,
                     camera_engine=motion.key, camera_evidence_sha256=camera_hash, scale=evidence,
                     timeline=dict(timeline, timestamp_source='pts' if times else 'fps_derived' if fps > 0 else 'frame_index'),
-                    geometry_reference_frame=motion.bounds[0] if motion.bounds else 1,
+                    geometry_reference_frame=motion.reference_frame,
                     frame_quality=quality, camera_review=motion.review,
                     camera_model=motion.reviewed_model() if motion.review and motion.samples else camera.get('model'),
                     scale_evidence_sha256=geometry_fingerprint(metadata.get('scale_calibration')),
                     marker_evidence_sha256=geometry_fingerprint(info), scale_reference_frame=reference,
                     origin_px_in_scale=origin.tolist() if np.isfinite(origin).all() else None,
                     axes='declared_plane_axes' if cal.get('type') in ('homography', 'affine') else 'image_x_right_y_down',
+                    angle_definition='atan2(delta_y, delta_x), degrees in exported axes',
+                    scale_status=scale_error or 'available', extrapolation_policy='label_separately',
                     position='projected_source_box_center', smoothing='none',
                     source_save_revision=metadata.get('save_revision'), qc=dict(zip(tags.tolist(), counts.tolist())))
     contract['id'] = geometry_fingerprint(contract)

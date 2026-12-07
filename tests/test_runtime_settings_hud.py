@@ -12,6 +12,25 @@ import test_settings_roundtrip as fixtures
 
 
 class RuntimeSettingsHudTests(unittest.TestCase):
+    def test_canvas_mode_has_one_selected_button_and_retains_preference_on_cancel(self):
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder) / 'settings.ini') as w:
+            self.assertTrue(w.camera_canvas_fixed_video_check.isChecked())
+            w.set_camera_canvas_mode('fixed_canvas', refresh=False)
+            self.assertTrue(w.camera_canvas_expand_check.isChecked())
+            self.assertFalse(w.camera_canvas_fixed_video_check.isChecked())
+            w.set_camera_canvas_mode('fixed_video', refresh=False)
+            with patch.object(w, 'stop_mpv_gl_player'), patch('ui.data.display.QMessageBox.question',
+                                                                           return_value=QMessageBox.No):
+                w.set_widget_value_quietly(w.render_mode_combo, 'mpv_gl')
+                w.camera_canvas_expand_check.click()
+            self.assertEqual(w.camera_canvas_mode(), 'fixed_video')
+            self.assertEqual(int(w.camera_canvas_expand_check.isChecked()) +
+                             int(w.camera_canvas_fixed_video_check.isChecked()), 1)
+            w.set_camera_canvas_mode('fixed_canvas', refresh=False)
+            w.save_display_settings()
+            self.assertEqual(str(w.settings.value('display/camera_canvas_mode')), 'fixed_canvas')
+            self.assertEqual(w.metric_grid_scope_combo.currentData(), 'canvas')
+
     setUpClass = fixtures.SettingsRoundtripTests.__dict__['setUpClass']
     window = fixtures.SettingsRoundtripTests.window
 

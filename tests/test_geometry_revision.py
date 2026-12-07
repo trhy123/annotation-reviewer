@@ -8,6 +8,17 @@ from core import scale_calibration as scale
 
 
 class ScaleRevisionTests(unittest.TestCase):
+    def test_auto_accepts_uniform_with_independent_directions(self):
+        bars = [dict(id=str(i), points=[[0., 0.], end], length_cm=length)
+                for i, (end, length) in enumerate([([100., 0.], 10.), ([0., 100.], 10.),
+                                                   ([60., 80.], 10.)])]
+        roi = [[0, 0], [120, 0], [120, 120], [0, 120]]
+        result = scale.fit_planar_calibration(bars, [], pixel_corners=roi)
+        self.assertEqual(result['calibration']['type'], 'uniform')
+        self.assertAlmostEqual(result['calibration']['mean'], 10.)
+        self.assertEqual(result['candidates']['uniform']['cv_n_holdouts'], 3)
+        self.assertIsNone(scale.fit_planar_calibration(bars[:1], [], pixel_corners=roi)['calibration'])
+
     def test_almost_parallel_controls(self):
         bars = []
         for i, angle in enumerate(np.deg2rad([0, .1, .2])):
@@ -47,6 +58,47 @@ def camera_data(keys, times=None):
 
 
 class CameraRevisionTests(unittest.TestCase):
+    def test_sparse_majority_does_not_erase_rotation_at_supported_keys(self):
+        from core.camera_geometry import transform_points_homography
+
+        ref = np.array([[0., 0.], [100., 0.], [100., 100.], [0., 100.], [50., 75.]])
+        c, s = np.cos(.2), np.sin(.2)
+        rotated = ref @ [[c, s], [-s, c]]
+        keys = {1: ref.tolist()}
+        keys.update({i: [[i, 0], None, None, None, None] for i in (2, 3, 4, 7, 8, 9)})
+        keys.update({i: (rotated + [i, 0]).tolist() for i in (5, 6)})
+        camera = camera_data(keys)
+        motion = saved_camera_motion(camera)
+        for frame in (5, 6):
+            np.testing.assert_allclose(transform_points_homography(ref, motion.matrix(frame)),
+                                       rotated + [frame, 0], atol=1e-5)
+            self.assertEqual(motion.frame_quality(frame)['status'], 'observed')
+            self.assertEqual(motion.frame_quality(frame)['model'], 'similarity')
+        self.assertEqual(motion.frame_quality(4)['assumption'], 'translation_only_one_anchor')
+        historical = saved_camera_motion(dict(camera, review=dict(camera['review'], policy='roi-reviewed-auto-v2')))
+        self.assertEqual(historical.frame_quality(5)['status'], 'interpolated_short_gap')
+
+    def test_recovery_checks_direct_observations(self):
+        ref = [[0., 0.], [100., 0.], [0., 100.]]
+        keys = {1: ref, 2: [[1., 0.], [105., 12.], [80., 93.]], 3: ref}
+        motion = saved_camera_motion(dict(camera_data(keys), model='translation'))
+        self.assertEqual(motion.frame_quality(2)['reason'], 'conflicting_observations')
+        self.assertTrue(np.isnan(motion.matrix(2)).all())
+        self.assertEqual(motion.frame_quality(3)['status'], 'observed')
+
+    def test_saved_reference_stays_fixed_when_earlier_key_is_inserted(self):
+        from core.camera_geometry import camera_geometry_fingerprint
+
+        keys = {10: [[20., 30.]], 20: [[60., 70.]]}
+        camera = dict(camera_data(keys), geometry_reference_frame=10)
+        expanded = dict(camera, keyframes={1: [[10., 20.]], **keys})
+        first, after = map(saved_camera_motion, (camera, expanded))
+        self.assertEqual(after.reference_frame, 10)
+        np.testing.assert_allclose(first.matrix(20), after.matrix(20))
+        np.testing.assert_allclose(after.matrix(10), np.eye(3))
+        self.assertNotEqual(camera_geometry_fingerprint(expanded),
+                            camera_geometry_fingerprint(dict(expanded, geometry_reference_frame=20)))
+
     def test_rotation_with_vfr(self):
         ref = np.array([[0., 0.], [100., 0.], [100., 100.], [0., 100.], [50., 75.]])
         def rotation(degrees):
@@ -82,6 +134,40 @@ class CameraRevisionTests(unittest.TestCase):
 
 
 class ContractTests(unittest.TestCase):
+    def test_reader_keeps_extrapolated_rows_and_requires_an_explicit_policy(self):
+        from core.annotation_geometry import registered_annotation_rows
+        from examples.analysis_example.utils.readers import normalize_rows
+        from pathlib import Path
+
+        meta = dict(scale_calibration=dict(type='uniform', mean=10., geometry_engine_version='uniform-v2',
+                    measurement_roi_px=[[0, 0], [30, 0], [30, 30], [0, 30]]))
+        points = pd.DataFrame(dict(frame=[1, 2], track_id=[1, 1], x=[15., 45.], y=[15., 15.]))
+        values, meta['metric_coordinate_contract'] = registered_annotation_rows(points, meta)
+        rows = points.assign(**values)
+        default = normalize_rows(rows, meta, 'test', Path('positions.csv'))
+        explicit = normalize_rows(rows, meta, 'test', Path('positions.csv'), include_extrapolated=True)
+        self.assertEqual(default.point_valid.tolist(), [True, False])
+        self.assertEqual(explicit.point_valid.tolist(), [True, True])
+        self.assertEqual(default.x_raw.tolist(), [15., 45.])
+        self.assertEqual(default.analysis_admission.tolist(), ['included', 'excluded_extrapolated'])
+        self.assertEqual(explicit.analysis_admission.tolist(), ['included', 'included_extrapolated'])
+        self.assertEqual(default.attrs['analysis_geometry_qc']['excluded_extrapolated'], 1)
+
+    def test_markers_with_separate_direction_observation_and_missing_reference(self):
+        from core.annotation_geometry import registered_annotation_rows
+        cam = dict(camera_data({1: [[0., 0.]], 2: [[10., 0.]]}), geometry_reference_frame=1)
+        points = pd.DataFrame(dict(frame=[1], x=[40.], y=[20.], track_id=[1]))
+        markers = dict(origin=dict(x=0., y=0., frame=1), hive='${origin}',
+                       feed=dict(x=30., y=20., frame=1, direction_px=[40., 40.],
+                                 direction_observation=dict(source_observation_frame=2)),
+                       missing=dict(x=2., y=3.), broken='${missing_id}')
+        values, contract = registered_annotation_rows(points, dict(camera_anchor_keyframes=cam,
+                                                          scale_calibration=10., info_points=dict(markers=markers)))
+        self.assertEqual(values['metric_status'][0], 'valid')
+        self.assertEqual(contract['markers']['feed']['direction_deg'], 90.)
+        self.assertEqual(contract['markers']['missing']['status'], 'unregistered')
+        self.assertEqual(contract['markers']['broken']['status'], 'unregistered')
+
     def test_pixel_analysis_origin_and_native_positions_are_distinct(self):
         import pandas as pd
         from core.annotation_geometry import registered_annotation_rows

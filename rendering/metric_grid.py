@@ -7,8 +7,8 @@ from PySide6.QtGui import QColor, QPainterPath, QPen, QTransform
 
 from core.camera_geometry import projection_domain_mask, transform_points_homography
 from core.scale_calibration import (axis_ticks, calibration_local_scale, calibration_mean_scale,
-                                    calibration_measurement_domain, clip_calibration_roi, grid_polylines,
-                                    planar_calibration_matrix)
+                                    calibration_measurement_domain, clip_projection_branch, grid_display_polygon,
+                                    grid_polylines, planar_calibration_matrix, _same_projection_branch)
 
 
 def _rect_corners(rect):
@@ -16,10 +16,15 @@ def _rect_corners(rect):
             (rect.right(), rect.bottom()), (rect.left(), rect.bottom())]
 
 
-def _visible_reference_polygon(canvas_rect, inverse):
-    corners = _rect_corners(canvas_rect)
-    if canvas_rect.isEmpty() or not projection_domain_mask([inverse], corners)[0]:
+def _visible_reference_polygon(canvas_rect, inverse, origin):
+    if canvas_rect.isEmpty():
         return None
+    corners = _rect_corners(canvas_rect)
+    if not projection_domain_mask([inverse], corners)[0]:
+        known = transform_points_homography([origin], np.linalg.inv(inverse))[0]
+        corners = clip_projection_branch(corners, inverse, known)
+        if len(corners) < 3:
+            return None
     points = transform_points_homography(corners, inverse)
     return points if np.isfinite(points).all() else None
 
@@ -34,7 +39,7 @@ def _grid_path_for_polygon(grid, polygon):
     width, height = np.ptp(polygon, axis=0)
     return metric_grid_path(grid_polylines(
         grid['calibration'], width, height, origin_px=grid['origin'], grid_cm=grid['spacing'],
-        samples=grid['samples'], pixel_corners=polygon,
+        samples=grid['samples'], pixel_corners=polygon, scope=grid.get('scope', 'canvas'),
     ))
 
 
@@ -48,7 +53,10 @@ class MetricGridPathCache:
             inverse = np.linalg.inv(transform)
         except np.linalg.LinAlgError:
             return QPainterPath()
-        visible = _visible_reference_polygon(canvas_rect, inverse)
+        if not np.isfinite(inverse).all():
+            return QPainterPath()
+        origin = grid['origin']
+        visible = _visible_reference_polygon(canvas_rect, inverse, origin)
         if visible is None:
             return QPainterPath()
         reference = _bounding_rect(visible)
@@ -59,10 +67,12 @@ class MetricGridPathCache:
         top = math.floor(reference.top() / tile) * tile
         right = math.ceil(reference.right() / tile) * tile
         bottom = math.ceil(reference.bottom() / tile) * tile
-        key = (grid['signature'], left, top, right, bottom)
+        key = (grid['signature'], grid.get('scope', 'canvas'), left, top, right, bottom)
         corners = np.array([(left, top), (right, top), (right, bottom), (left, bottom)])
         path = None
-        if projection_domain_mask([transform], corners)[0]:
+        plane = planar_calibration_matrix(grid['calibration'])
+        if projection_domain_mask([transform], corners)[0] and (
+                plane is None or _same_projection_branch(plane, corners, origin).all()):
             path = self.paths.get(key)
             if path is None:
                 path = _grid_path_for_polygon(grid, corners)
@@ -96,14 +106,16 @@ def _clip_axis(line, polygon):
     return (*points[along.argmin()], *points[along.argmax()])
 
 
-def metric_axis_geometry(calibration, origin, transform, rect, choose_step, tick_half):
+def metric_axis_geometry(calibration, origin, transform, rect, choose_step, tick_half, *, scope='canvas'):
     """Project the axes and their ticks from the same plane as the metric grid."""
     ox, oy = origin
     try:
         inverse = np.linalg.inv(transform)
     except np.linalg.LinAlgError:
         return [], []
-    visible = _visible_reference_polygon(rect, inverse)
+    if not np.isfinite(inverse).all():
+        return [], []
+    visible = _visible_reference_polygon(rect, inverse, origin)
     if visible is None:
         return [], []
     reference_rect = _bounding_rect(visible)
@@ -119,8 +131,8 @@ def metric_axis_geometry(calibration, origin, transform, rect, choose_step, tick
     corners = np.asarray(_rect_corners(rect))
     if plane is not None:
         version = calibration.get('geometry_engine_version') if isinstance(calibration, dict) else None
-        y_sign = 1 if version in {'restricted-ruler-v2', 'plane-v2'} else -1
-        visible = clip_calibration_roi(calibration, visible)
+        y_sign = 1 if version in {'restricted-ruler-v2', 'plane-v2', 'uniform-v2'} else -1
+        visible = grid_display_polygon(calibration, visible, origin, scope)
         if len(visible) < 3:
             return [], []
         polygon = transform_points_homography(visible, transform)
@@ -157,8 +169,7 @@ def _planar_axis_geometry(matrix, origin, transform, inverse, polygon, step, tic
     if not np.isfinite(origin_cm).all():
         return [], []
     image_to_cm = (matrix - np.outer([*origin_cm, 0.], matrix[2])) @ inverse
-    origin_image = transform_points_homography([origin], transform)[0]
-    if not projection_domain_mask([image_to_cm], [*polygon, origin_image])[0]:
+    if not np.isfinite(polygon).all():
         return [], []
     cm_to_image = np.linalg.inv(image_to_cm)
     axes, ticks = [], []

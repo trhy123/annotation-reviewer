@@ -18,6 +18,7 @@ def expand_camera_motion_for_save(
     keyframes: dict[int, list[tuple[int, int] | None]],
     anchor_count: int,
     *, mode: str = "auto", threshold: float = 1.0, geometry_engine_version=CAMERA_ENGINE_V1, review=None,
+    geometry_reference_frame=None,
 ) -> dict[int, tuple[float, float]]:
     """Expand compact Camera anchors off the GUI thread for CSV export."""
     count = max(1, int(anchor_count))
@@ -25,7 +26,7 @@ def expand_camera_motion_for_save(
     if geometry_engine_version == CAMERA_ENGINE_V2 and keyframes:
         motion = saved_camera_motion(dict(keyframes=keyframes, anchor_count=count, model=mode,
                                           threshold=threshold, geometry_engine_version=geometry_engine_version,
-                                          review=review))
+                                          review=review, geometry_reference_frame=geometry_reference_frame))
         return dict(zip(ordered_frames, map(tuple, motion.matrices(ordered_frames)[:, :2, 2])))
     samples: list[tuple[list[int], list[tuple[int, int]]]] = []
     for slot in range(count):
@@ -160,6 +161,7 @@ class CsvSaveWorker(QObject):
                     int(self.camera_payload.get("anchor_count", 1)),
                     mode=self.camera_payload.get("model", "auto"), threshold=self.camera_payload.get("threshold", 1),
                     geometry_engine_version=geometry_version, review=self.camera_payload.get('review'),
+                    geometry_reference_frame=self.camera_payload.get('geometry_reference_frame'),
                 )
             # Keep this vectorized.  Python lambdas here held the GIL once per
             # CSV row and could freeze the GUI even though save runs on a

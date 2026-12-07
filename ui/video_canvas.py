@@ -1987,6 +1987,7 @@ class _VideoCanvasMixin:
             plane['calibration'] if self.overlay_axis_width > 0 else None,
             plane['origin'], plane['transform'], bounds,
             lambda px_per_cm: self.nice_cm_step(px_per_cm * scale), self.overlay_axis_tick_len / scale,
+            scope=plane.get('scope', 'canvas'),
         )
         return origin, axes, ticks
 
