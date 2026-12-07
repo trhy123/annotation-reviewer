@@ -12,13 +12,20 @@ Calibration objects should lie in the same, or approximately the same, measureme
 
 ## 9.2 Interface and States
 
-Open Edit → Scale to see the calibration bars.
+Open **Edit → Scale** to see the calibration bars. The controls shown below are available after you click **Edit**.
+
+![Windows Scale controls and full-canvas grid from the 15 cm + 5 cm example](../images/geometry-grid-en.png)
 
 | Control | Behavior |
 | --- | --- |
 | Scale (px/cm) | Displays a summary outside editing mode: a single value for uniform scale or a range for variable scale |
 | Edit / Apply | Starts a calibration transaction; clicking Apply again commits all changes as one History operation |
 | Add bar | Adds a calibration bar within the transaction, without a default real-world length |
+| Pin bar | Record the selected ruler as observed on the current picture. Use this when the visible ruler and the saved ruler differ in placement. |
+| Exclude/restore | Temporarily remove a selected ruler and its linked angle constraints from the fit. The original evidence remains editable. |
+| Model list | Use Auto to compare supported models, or request Uniform, Ruler 1D, Ruler-based 2D, Affine, Homography or Local field. |
+| Ruler / 2D fit / Local field | Open the corresponding live review. The panel stays open while you edit evidence and compare models. |
+| Revision | Compare the active geometry with alternatives using the saved observations. |
 | Condition | Shows numerical conditioning; hover for fit and cross-validation diagnostics and each bar’s placement frame |
 | Scale metric | Shows the active model, including the historical model when applicable |
 | Next / Details | Next identifies the missing evidence. Details shows the input counts, absolute length and affine and homography constraint ranks. |
@@ -70,7 +77,7 @@ Hold Ctrl and select two lines to open angle editing. The on-canvas display show
 
 ### 9.6.1 Uniform
 
-Enter a global px/cm value only when the measurement plane has a constant isotropic scale. That entry declares the assumption. With a single measured segment, **Apply** asks whether both directions share this scale. Choose **No** for a one-dimensional result or cancel to keep editing.
+Enter a global px/cm value only when the measurement plane has a constant isotropic scale. That entry declares the assumption. With a single measured segment, **Apply** opens a preview of **Uniform**. Read the equal-scale assumption in the panel. Select **Ruler 1D** in the same list for along-line analysis, or close the panel to keep editing.
 
 ### 9.6.2 Ruler 1D and Ruler-based 2D
 
@@ -115,19 +122,21 @@ When opening a Boutlist or using Sync from, a simple `scale_px_per_cm` value can
 
 For variable calibration, dividing all pixel distances by the summary scale in subsequent analysis loses local and directional corrections. Confirm that the analysis program reads the complete model. The Scale tab only establishes and saves calibration; it cannot ensure that external analysis scripts use it automatically.
 
-## 9.9 Metric grid, Origin and conflicts
+## 9.9 Full-canvas grid and historical revisions
 
-Origin defines the only Axis. Hive follows `${origin}` by default. A separate Hive leaves the grid origin in place. Grid lines are projected from physical space. Check several known distances at the edges and centre. Ruler 1D supports a directional scale bar only.
+In **Display → Metric grid**, enable **Grid** and select **Entire canvas** to extend the continuous 2D grid across the visible canvas, including black margins in stabilized video. Select **Measurement area** to see the region declared for analysis or **Observation area** to see the coverage of the calibration controls. A single ruler has a line of evidence, so the observation area may have no 2D grid. A local field stops at its validated mathematical boundary. Projective lines stop at invalid branches.
 
-With multiple references, **Auto** tests the simplest compatible plane on Apply. **2D fit** opens measurement bounds and tolerances. If two models disagree or a fit fails, check interval order, known angles and coverage. Select a suspect ruler and use **Exclude/restore** to refit. Restore it to compare. Local field requires an explicit choice.
+Grid spacing is in centimeters and may vary across the picture in pixels. Switching coverage or zooming leaves coordinates and quality flags unchanged. Extrapolated coordinates carry their own status. **Origin** defines the only axis and grid origin. An independent **Hive** leaves both anchored to Origin.
 
-**Revision** opens the Geometry revision dialog. Opening an old project automatically applies an equivalent scale. A saved uniform ruler keeps its original px/cm in both directions. If Camera needs a separate review, this update retains the saved Camera.
+Opening a historical project checks the saved model. If the old scale is algebraically equivalent, the revised copy keeps the old ratio, domain and Camera. A change in perspective or in Camera opens **Geometry revision** for comparison. The original picture, ruler data and coordinates remain active while the panel is open. **Revert preview** returns to the active geometry and keeps the panel open. **Keep original** records the decision for this source. Open **Revision** any time to reconsider.
 
-For a single nonuniform ruler, **Use suggested grid** keeps the measured tick intervals and assumes equal longitudinal and perpendicular scale at the first tick over the image rectangle. The dialog shows the proposed px/cm. **Adjust grid** opens these values for editing; **Apply** commits the preview. **Keep original** keeps the historical grid. With multiple saved rulers, **Adjust grid** opens the planar fit review. A historical local field also offers **Use local field**, subject to its domain checks.
+![Native Windows review panel with the transverse assumption and rectangle fields](../images/geometry-review-en.png)
 
-The grid refreshes immediately after applying. The status for the suggested grid reads **Ruler-based 2D**. Save the revision to a new SQLite file and open that copy next time. Opening the original lets you reproduce the historical grid. **Details** in the revision dialog shows the migration evidence. **Details** on the Scale tab shows ranks, input counts and fit diagnostics.
+Use the main timeline and zoom controls during review. The gold outline marks the proposed measurement rectangle. The **Set measurement area** list offers the current view, all video coverage, the expanded canvas and a rectangle you can draw on the picture. Numerical bounds are left, top, right and bottom in Scale reference pixels. Drawing projects the view back to Scale and uses the enclosing rectangle there. Choose the scientifically supported range. The **Entire canvas** display option already extends the grid beyond this rectangle wherever the mapping is continuous.
 
-The HUD scale bar stays at its configured screen position (bottom left by default) when you zoom or pan. Its length and centimeter value come from a measurable segment in the current view. Export uses the same placement within the output crop and samples the visible part of that crop. In Ruler 1D mode the bar follows the ruler direction. The bar is hidden when no segment can be measured. A source-fallback frame displays its registration status and hides overlays that require registered centimeters.
+**Apply selection** commits a usable preview as one History operation. If your coordinates change, use **Save as** for a new SQLite. Reload the copy and check the model and revision history. Keep the source file for reproducing the previous results. **Revision → Original geometry** previews the saved original after a migration. **History** can also undo or redo the current session's change.
+
+The scale HUD stays in its configured screen corner. Its line length and number adapt to the visible, measurable part of the image during zoom, pan and crop. With variable scale, treat the HUD as a local guide. Use an on-image segment or a registered measurement for a specific target location. Source-frame Camera fallback can hide the registered scale overlays.
 
 ## 9.10 Camera and Fixed canvas
 
@@ -143,17 +152,24 @@ Whether planar perspective changes can be compensated depends on anchor geometry
 
 ## 9.11 Typical Examples
 
-### 9.11.1 A Uniform Ruler
+### 9.11.1 A two-point ruler
 
-Choose a clear ruler segment close to the target plane, position its endpoints, enter its actual length, and click Apply. Verify the scale using another known length, then save.
+Add a bar and move its endpoints to known marks. If 150 image pixels span 5 cm, enter **5** on the segment. Under **Auto**, click **Apply** to review the proposed 30 px/cm uniform scale. Confirm the equal-scale assumption before applying. If only along-line motion is supported, choose **Ruler 1D**, check the positive direction and apply. Use another known interval to check the result.
 
-### 9.11.2 A Ruler with Scale Variation Along Its Depth
+### 9.11.2 A three-tick ruler with intervals of 15 cm and 5 cm
 
-Place intermediate points at identifiable marks along the same straight ruler and enter known segment lengths. Check for an along-line variable model and reasonable graduations; do not interpret along-line information as complete two-dimensional perspective calibration.
+1. Open the historical file and choose **Ruler 1D** in the revision panel. In a new file, add a bar, right-click its segment to insert the middle tick, and enter **15** and **5** on the two measured segments. Verify the tick order and positive direction. This result supports along-ruler analysis.
+2. To compare a continuous 2D grid, choose **Ruler-based 2D** and **Use first-tick estimate**. It assumes the perpendicular scale equals the longitudinal scale at the first tick. The preview displays the angle from image right (clockwise positive), transverse px/cm, reference point and assumption. Replace the suggestion with measured evidence if available.
+3. Use **Set measurement area** to place the gold rectangle around the research region. Recalculate. In the grid display settings choose **Entire canvas** and check from the start, middle and end. The two ruler intervals should still read **15 cm** and **5 cm**, with smoothly changing pixel spacing and straight grid lines within the valid branch.
+4. Compare with **Active geometry**. Apply the model whose assumptions your analysis supports, save to a new SQLite, and reload. A straight grid alone establishes no additional physical evidence for the transverse scale.
 
-### 9.11.3 Calibration in Multiple Directions
+### 9.11.3 Multiple directions and conflicting fits
 
-Distribute multiple known lengths throughout the measurement region and add genuinely known real-world angles. Observe rank, Condition, and residuals as inputs are added. Independent directions and positions are more useful than additional nearly parallel lines within one small region.
+Place measured rulers throughout the analysis area. Add known real angles where available. Open **2D fit**. Compare ranks, conditioning, measured and fitted lengths/angles, and held-out validation. An insufficient rank means the model needs independent constraints. A disagreement means plausible models predict different distances within the requested rectangle.
+
+Use **Locate ruler** to jump to a ruler's placement frame. Correct its clicked points, lengths or angles in the main window. Select a ruler and click **Exclude/restore** to check its influence. The preview updates from the same included evidence that **Apply selection** uses. Review alternate tolerances only when you have a defensible estimate of click or length uncertainty. With a diagnostic preview, resolve the evidence or keep the current model. If the question allows a local approximation, explicitly choose **Local field**, choose the measurement rectangle and check its domain before applying.
+
+![Windows 2D fit shows insufficient evidence while keeping Apply selection disabled](../images/geometry-fit-en.png)
 
 ### 9.11.4 An Incorrect Segment Length
 

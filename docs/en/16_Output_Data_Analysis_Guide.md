@@ -359,3 +359,26 @@ Keep `metric_quality` alongside each observation. Conditional, local and legacy 
 For pixel analysis, origin_relative_x_px and origin_relative_y_px use Origin as zero. registered_x_px and registered_y_px retain stabilized image positions for overlays.
 
 The 1D summary groups by class and track ID. Mean speed uses total distance over valid timed steps divided by their total duration. For a track with no usable step the distance and mean speed are missing.
+
+### 16.7.1 Compare strict and extrapolated analysis
+
+Run this from the repository root with an exported SQLite copy. Both reads retain every row and report the admitted observations. Use the ruler scalar and step columns for 1D. Use positions admitted under the same 2D contract for distances and areas.
+
+~~~python
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path("examples/analysis_example").resolve()))
+from utils.readers import read_sqlite
+
+strict = read_sqlite(Path("reviewed.sqlite"))
+expanded = read_sqlite(Path("reviewed.sqlite"), include_extrapolated=True)
+for result in (strict, expanded):
+    print(result.attrs.get("analysis_geometry_qc"))
+    if "ruler_s_cm" in result:
+        print(result[["frame", "ruler_s_cm", "ruler_distance_cm", "ruler_velocity_cm_s"]].head())
+    else:
+        print(result.loc[result.point_valid, ["frame", "track_id", "x", "y"]].head())
+~~~
+
+For CSV use **read_csv** with the CSV and its metadata JSON. Preserve the contract ID, model assumptions, time basis and extrapolation policy with derived outputs. Check common axes and Origin before pooling files. Keep speeds and other timed changes within valid trajectory segments.

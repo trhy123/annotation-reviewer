@@ -136,3 +136,11 @@ New Camera revisions preserve fractional pixels. Auto always reviews the allowed
 At 30° of pure rotation the midpoint is 15° for equal time steps. VFR interpolation uses presentation time (PTS). When timing is unavailable, check the recorded time source. A ruler created at frame 500 and edited at 520 retains a separate observation time for each tick. Camera keys and the common reference frame serve different roles.
 
 Inspect `observed`, `reestimated` and `interpolated` frames separately. Recovery of one or two failed intermediate frames requires compatible support within 150 ms. A stable endpoint may support one `bounded_hold` frame. On `source_fallback` inspect the original picture, add anchors and restart continuous measurements after registration resumes. Historical revisions keep their saved policy until revised.
+
+### 10.11.1 Check supported motion during sparse tracking
+
+For a lightly moving camera, start with fixed features at opposite sides of the measurement plane. Add independent, well-separated anchors where rotation or shape change is visible. Read the fitted model on the Camera status row. **Review** changes the bounds and uncertainty used in Auto. A more complex model needs a meaningful improvement on independent anchors. Frames with a single anchor support translation and leave other motion underconstrained. The model can still recover rotation supported at other keys.
+
+Check a stationary feature excluded from fitting. Step through the frames in **Display → Camera canvas**, switching between **Fixed video** and **Fixed canvas**. The latter can expand the drawable area and require a renderer change. On a source fallback frame, the image and detections remain in source pixels. Other frames keep their own registration. The scientific projection within the measurement region can remain valid even when the whole picture exceeds the canvas pixel budget. Read both exported camera_frame_status and metric_status.
+
+Camera records a stable common geometry reference. Changing it is a geometry revision. Review the Scale binding and compare ruler observations and markers before saving a new revision. Recovered poses use elapsed presentation time, and each placed point retains its own observation frame and timestamp.

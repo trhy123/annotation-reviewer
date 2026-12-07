@@ -212,6 +212,8 @@ Actions 的 `Optional release tag; blank uses build-<run number>` 同时决定 R
 
 ## 语言和说明文档
 
+[标尺教程](docs/zh/09_Scale操作说明.md#99-全画布网格和历史修订)演示全画布渐变网格、历史标尺复核和另存独立 SQLite。
+
 操作手册参见 [中文版](docs/zh/00_操作手册.md) / [English version](docs/en/00_Annotation_Reviewer_User_Manual.md)，各功能说明独立成文件。 [分析示例](examples/analysis_example/README.md) 提供分析程序、统计汇总和可复用工具。
 
 界面语言默认英文，可在 Display → Others → Language 选择，或按 **Alt+L** 按列表顺序循环切换。切换即时生效。保存设置可保留下次启动使用的语言。
