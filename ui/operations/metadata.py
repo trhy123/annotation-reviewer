@@ -408,13 +408,13 @@ class OperationsMetadataMixin:
     def find_bout_metadata_for_annotation(self, annotation_path: Path, boutlist_path: Path, *, session=None) -> dict[str, Any]:
         from core.boutlist_fields import annotation_candidates
 
+        session = self.session if session is None else session
         table = self.read_mapped_boutlist(boutlist_path)
         table, exact = annotation_candidates(table, annotation_path, boutlist_path)
         if exact:
             return table.iloc[0].to_dict() if len(table) == 1 else {}
-        if table.empty:
+        if table.empty or getattr(session, '_require_boutlist_annotation_path', False):
             return {}
-        session = self.session if session is None else session
         df = session.base_df if not session.base_df.empty else None
         keys = self.normalized_annotation_keys(annotation_path, df)
         scored: list[tuple[int, dict[str, Any]]] = []

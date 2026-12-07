@@ -939,6 +939,7 @@ class OperationsFileMixin:
         meta = dict(self.session.metadata)
         if self.pending_bout_metadata:
             meta.update(self.pending_bout_metadata)
+        require_path = getattr(self.session, '_require_boutlist_annotation_path', False)
         if self.session.annotation_path is not None and "annotation_file" in table.columns:
             from core.boutlist_fields import annotation_candidates
 
@@ -952,6 +953,8 @@ class OperationsFileMixin:
                         return int(table.index[0])
                     self._ambiguous_boutlist_rows = [int(index) for index in table.index]
                     return None
+            if require_path:
+                return None
             annotation_name = self.session.annotation_path.name.lower()
             annotation_stem = self.session.annotation_path.stem.lower()
             paths = table["annotation_file"].astype(str).str.strip()
@@ -961,6 +964,8 @@ class OperationsFileMixin:
             if mask.sum() > 1:
                 self._ambiguous_boutlist_rows = [int(index) for index in table.index[mask]]
                 return None
+        elif require_path:
+            return None
         bout_id = bout_identifier(meta)
         if bout_id:
             mask = table.apply(lambda row: bout_identifier(row) == bout_id, axis=1)
@@ -1436,6 +1441,10 @@ class OperationsFileMixin:
                 boutlist_path = self.selected_boutlist_path or self.configured_boutlist_path()
             from workers.document_load import DocumentLoadJob
             loaded=V5AnnotationSession()
+            if not from_boutlist:
+                loaded._require_boutlist_annotation_path = (
+                    getattr(self.session, '_require_boutlist_annotation_path', False) if keep_boutlist
+                    else previous is not None or bool(has_link))
             loaded.default_marker_types = self.marker_types
             if boutlist_path is not None:
                 loaded.boutlist_path = Path(boutlist_path)
