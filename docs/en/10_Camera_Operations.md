@@ -147,3 +147,5 @@ An invalid expanded canvas is different from an invalid single-frame Camera tran
 3. Check Axis, Grid, boxes, trails and HUD alignment in both Fixed video and Fixed canvas modes.
 4. If unregistered frames exist, decide whether source-fallback frames may remain in the export. They must not produce fabricated registered centimetre coordinates.
 5. Verify frame count, time order, canvas bounds and Camera status metadata after export. A short clip test does not replace full-video validation.
+
+The annotated video export writes frames at a constant rate fitted to the selected duration and omits the source audio track. Use the source video for playback with its original audio and frame intervals. Registered metric CSV retains the original exposure times when the source PTS index is available.
