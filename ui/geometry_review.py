@@ -29,7 +29,8 @@ class GeometryReviewDialog(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowModality(Qt.WindowModality.NonModal)
         self.setWindowTitle(tr('Geometry revision' if report is not None else 'Review Scale'))
-        self.resize(660, 580)
+        self.resize(660, 0)
+        self._controls_height = None
         body = QVBoxLayout(self)
 
         self.status = QLabel()
@@ -122,6 +123,16 @@ class GeometryReviewDialog(QDialog):
         self.finished.connect(self.clear_preview)
         window.canvas.installEventFilter(self)
         self.select_model(mode)
+        self.fit_controls()
+
+    def fit_controls(self):
+        layout = self.layout()
+        layout.activate()
+        height = layout.totalHeightForWidth(self.width()) if layout.hasHeightForWidth() else layout.sizeHint().height()
+        height = max(height, self.minimumSizeHint().height())
+        if height != self._controls_height:
+            self._controls_height = height
+            self.resize(self.width(), height)
 
     def owns_project(self):
         w = self.reviewer
@@ -162,6 +173,7 @@ class GeometryReviewDialog(QDialog):
     def advanced_changed(self, *_):
         self.set_field_visibility(self.solve_mode())
         self.diagnostics.setVisible(self.advanced.isChecked() or self.preview is None or not self.preview.get('ready'))
+        self.fit_controls()
 
     def settings(self):
         values = {name: (field.currentIndex() if isinstance(field, QComboBox) else field.text())
@@ -392,6 +404,7 @@ class GeometryReviewDialog(QDialog):
         else:
             self.summary.setText(tr('No candidate preview. The main canvas shows the active geometry. Correct the evidence or select another model.'))
         self.confirm_button.setEnabled(ready)
+        self.fit_controls()
         w.refresh_geometry_review_preview()
 
     def fit_details(self, result):
@@ -448,9 +461,9 @@ class GeometryReviewDialog(QDialog):
                 if len(i):
                     dist = [np.linalg.norm(xy[block[i]] - xy[block[j]], axis=1) for xy in (before, after)]
                     distances.extend(np.abs(dist[1] - dist[0]))
-            track_ids = subset['track_id'].to_numpy()
-            for identity in np.unique(track_ids[valid]):
-                block = np.flatnonzero((track_ids == identity) & valid)
+            identities = ['class', 'track_id'] if 'class' in subset else ['track_id']
+            for positions in subset.groupby(identities, sort=False).indices.values():
+                block = positions[valid[positions]]
                 block = block[np.argsort(frame_ids[block], kind='stable')]
                 t0, t1 = (np.diff(value['geometry_time_us'][block]) / 1e6 for value in (old, updated))
                 steps = (np.diff(frame_ids[block]) == 1) & (t0 > 0) & (t1 > 0)
@@ -461,7 +474,18 @@ class GeometryReviewDialog(QDialog):
                 return f'{max(values):.4g}' if len(values) else '—'
 
             shifts = np.linalg.norm(after[valid] - before[valid], axis=1)
-            counts = [', '.join(f'{tr(status)} {n}' for status, n in item['qc'].items())
+            labels = {
+                'valid': 'Valid',
+                'valid_pixel': 'Pixel coordinates',
+                'valid_1d': 'Valid along ruler',
+                'extrapolated': 'Outside measurement area',
+                'outside_ruler_support': 'Outside ruler range',
+                'invalid_source_point': 'Invalid source point',
+                'unregistered_origin': 'Origin unavailable',
+                'camera_unregistered': 'Camera registration unavailable',
+                'invalid_scale_projection': 'Scale projection unavailable',
+            }
+            counts = [', '.join(f'{tr(labels.get(status, status))} {n}' for status, n in item['qc'].items())
                       for item in (old_contract, contract)]
             return tr('Sample of {count} rows · Active {before} → Preview {after}. Maximum changes for valid pairs · Position {position} cm ({points}), distance {distance} cm ({pairs}), speed {speed} cm/s ({steps}).',
                       count=len(subset), before=counts[0], after=counts[1], position=maximum(shifts), points=len(shifts),

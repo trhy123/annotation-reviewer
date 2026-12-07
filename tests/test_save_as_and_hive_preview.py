@@ -288,7 +288,10 @@ class SummaryAndHivePreviewTests(unittest.TestCase):
         w.update_mouse_coord(50,30)
         self.assertEqual(w.canvas.axis_preview_point,(80.,50.))
         w.handle_canvas_click(50,30,False,False)
-        self.assertEqual(w._marker_draft,dict(x=50,y=30,frame=w.current_frame))
+        draft = w._marker_draft
+        self.assertEqual((draft['x'], draft['y'], draft['frame']), (50., 30., w.current_frame))
+        self.assertEqual(draft['source_px'], [50., 30.])
+        self.assertEqual(draft['source_observation_frame'], w.current_frame)
         w.update_mouse_coord(100,80)
         self.assertEqual(w.canvas.axis_preview_point,(80.,50.))
 

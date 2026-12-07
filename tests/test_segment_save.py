@@ -45,39 +45,32 @@ class SegmentSaveTests(unittest.TestCase):
                 window.session.working_analysis_end_frame = 2
                 before = window.session.working_df.copy(deep=True)
                 window.save_target_only = True
-                output = self.root/'segment.sqlite' if save_as else self.source
+                window.session.dirty = True
+                output = self.root/f'segment_{save_as}.sqlite'
                 with patch.object(window, 'defer_until_picture_index', return_value=False), \
                      patch.object(window, 'show_review_verification_dialog', return_value=True), \
                      patch.object(window, 'finish_tracking', return_value=True), \
-                     patch.object(window, 'prompt_update_boutlist_fields'), \
+                     patch.object(window, 'prompt_update_boutlist_fields') as update_boutlist, \
                      patch.object(window, 'schedule_recovery_snapshot'), \
                      patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(output), '')) as choose, \
                      patch('ui.operations.file.QMessageBox.information'), \
+                     patch('ui.operations.file.QMessageBox.warning') as warning, \
                      patch('ui.operations.file.QMessageBox.critical') as failed:
                     (window.save_btn if save_as else window.save_current_btn).click()
                     self.wait_save(window)
                     failed.assert_not_called()
-                    self.assertEqual(choose.call_count, int(save_as))
+                    warning.assert_not_called()
+                    choose.assert_called_once()
+                    update_boutlist.assert_not_called()
                     exported, metadata = load_annotations(output)
                     self.assertEqual(exported.frame.tolist(), [2])
                     self.assertEqual(metadata['export_frame_range'], [2, 2])
                     pd.testing.assert_frame_equal(window.session.working_df, before)
-                    if save_as:
-                        self.assertEqual(load_annotations(self.source)[0].frame.tolist(), [1, 2, 3])
-                        self.assertEqual(window.session.last_saved_path, self.source)
-                    else:
-                        self.assertFalse(window.session.dirty)
-                        self.assertEqual(window.session.metadata['export_frame_range'], [2, 2])
-                        # Clearing the option must not use a sparse save against
-                        # a clipped database whose omitted rows remain in memory.
-                        window.save_target_only = False
-                        snapshot, _ = window.session.prepare_save(self.source)
-                        self.assertEqual(snapshot.save_mode, 'full')
-                        window.save_current_btn.click()
-                        self.wait_save(window)
-                        failed.assert_not_called()
-                        self.assertEqual(load_annotations(self.source)[0].frame.tolist(), [1, 2, 3])
-                        self.assertIsNone(window.session.metadata['export_frame_range'])
+                    self.assertEqual(load_annotations(self.source)[0].frame.tolist(), [1, 2, 3])
+                    self.assertEqual(window.session.annotation_path, self.source)
+                    self.assertEqual(window.session.last_saved_path, self.source)
+                    self.assertTrue(window.session.dirty)
+                    self.assertIsNone(window.session.metadata.get('export_frame_range'))
                     QTest.qWait(200)
 
     def test_empty_current_segment_keeps_original_database(self):
@@ -92,7 +85,7 @@ class SegmentSaveTests(unittest.TestCase):
         self.assertTrue(failures)
         self.assertEqual(load_annotations(self.source)[0].frame.tolist(), [1, 2, 3])
 
-    def test_save_as_can_replace_the_current_project_with_a_segment(self):
+    def test_save_as_refuses_to_replace_the_current_project_with_a_segment(self):
         with fixtures.SettingsRoundtripTests.window(self,self.root/'settings.ini') as window:
             window.session.load_annotation(self.source)
             window.session.working_analysis_start_frame=2
@@ -109,8 +102,9 @@ class SegmentSaveTests(unittest.TestCase):
                 window.save_btn.click()
                 self.wait_save(window)
                 QTest.qWait(200)
-                failed.assert_not_called();warning.assert_not_called()
-                self.assertEqual(load_annotations(self.source)[0].frame.tolist(),[2])
+                failed.assert_not_called()
+                warning.assert_called_once()
+                self.assertEqual(load_annotations(self.source)[0].frame.tolist(),[1,2,3])
                 self.assertEqual(window.session.working_df.frame.tolist(),[1,2,3])
 
     def test_sparse_snapshot_cannot_accidentally_replace_a_segment(self):
