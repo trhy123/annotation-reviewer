@@ -2360,7 +2360,7 @@ class OperationsFileMixin:
         dialog = self.export_settings_dialog
         self.preview_export_selection()
         values = dialog.values()
-        for key in ('ffmpeg_path', 'encoder', 'preset', 'quality', 'render_workers'):
+        for key in ('ffmpeg_path', 'encoder', 'preset', 'quality', 'render_workers', 'time_policy', 'cfr_fps', 'keep_audio'):
             self.settings.setValue('export/'+key, values[key])
         export_workers = int(values['render_workers'])
         save_overlay_worker_settings(self.settings, self.overlay_preview_workers_spin.value(), export_workers)
@@ -2979,6 +2979,7 @@ class OperationsFileMixin:
         def on_progress(frame: int, total: int) -> None:
             if self.export_progress_dialog is not None:
                 self.export_progress_dialog.set_progress(frame, total)
+        time_policy = self.settings.value('export/time_policy', 'source') if self.session.video_path else 'cfr'
         kwargs = {
             "encoder": encoder,
             "quality": quality,
@@ -2989,6 +2990,9 @@ class OperationsFileMixin:
             "ffmpeg_path": ffmpeg_path,
             "frame_ranges": frame_ranges,
             "playback_speed": self.playback_speed(),
+            "time_policy": time_policy,
+            "cfr_fps": safe_float(self.settings.value('export/cfr_fps', 25.), 25.),
+            "keep_audio": time_policy == 'source' and self.settings.value('export/keep_audio', True, type=bool),
             "_run_in_process": True,
             "_trail_alpha_bucket_step": int(self.trail_alpha_bucket_spin.value()) if hasattr(self, "trail_alpha_bucket_spin") else 16,
             "_trail_color_bucket_step": int(self.trail_color_bucket_spin.value()) if hasattr(self, "trail_color_bucket_spin") else 16,

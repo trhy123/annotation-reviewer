@@ -228,6 +228,19 @@ class ExportSettingsDialog(QDialog):
         self.workers_spin = SimpleIntEdit()
         self.workers_spin.setRange(1, 64)
         self.workers_spin.setValue(load_overlay_worker_settings(settings).export_workers)
+        self.time_policy = QComboBox()
+        self.time_policy.addItem(tr('Source timing'), 'source')
+        self.time_policy.addItem(tr('Constant frame rate'), 'cfr')
+        have_video = bool(getattr(getattr(parent, 'session', None), 'video_path', None))
+        self.time_policy.model().item(0).setEnabled(have_video)
+        saved_time_policy = str(settings.value('export/time_policy', 'source'))
+        self.time_policy.setCurrentIndex(1 if not have_video or saved_time_policy == 'cfr' else 0)
+        self.output_fps = SimpleFloatEdit()
+        self.output_fps.setRange(.01, 1000.)
+        self.output_fps.setValue(safe_float(settings.value('export/cfr_fps', 25.), 25.))
+        self.export_audio = QCheckBox(tr('Keep source audio'))
+        self.export_audio.setChecked(settings.value('export/keep_audio', True, type=bool))
+        self.time_policy.currentIndexChanged.connect(self.export_clock_changed)
         self.encoder_combo.currentTextChanged.connect(self.encoder_changed)
         form.addRow(tr("Export Range:"), range_widget)
         picture_label = QLabel(tr("Picture range:"))
@@ -238,6 +251,10 @@ class ExportSettingsDialog(QDialog):
         form.addRow(tr("Preset:"), self.preset_combo)
         form.addRow(tr("Quality:"), self.quality_spin)
         form.addRow(tr("Render workers:"), self.workers_spin)
+        form.addRow(tr('Video timing'), self.time_policy)
+        form.addRow(tr('Output FPS'), self.output_fps)
+        form.addRow(self.export_audio)
+        self.export_clock_changed()
         layout.addLayout(form)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         self.buttons.accepted.connect(self.accept)
@@ -249,6 +266,12 @@ class ExportSettingsDialog(QDialog):
         self.range_start_end_check.toggled.connect(self.previewChanged)
         from ui.help_text import install_dialog_help
         install_dialog_help(self)
+
+    def export_clock_changed(self):
+        source = self.time_policy.currentData() == 'source'
+        self.output_fps.setEnabled(not source)
+        self.export_audio.setEnabled(source)
+        set_help(self.time_policy, tr('Source timing preserves frame intervals and supports audio. Constant frame rate writes each selected frame once and is silent.'))
 
     def range_start_end_changed(self, checked: bool) -> None:
         if checked:
@@ -289,6 +312,9 @@ class ExportSettingsDialog(QDialog):
             "preset": self.preset_combo.currentText().strip(),
             "quality": int(self.quality_spin.value()),
             "render_workers": int(self.workers_spin.value()),
+            "time_policy": self.time_policy.currentData(),
+            "cfr_fps": float(self.output_fps.value()),
+            "keep_audio": self.export_audio.isChecked(),
             "range_text": self._custom_range_text if self.range_start_end_check.isChecked() else self.range_edit.text().strip(),
             "range_start_end": int(self.range_start_end_check.isChecked()),
             "frame_rect": tuple(field.value() for field in self.crop_fields),

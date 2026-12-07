@@ -3386,6 +3386,9 @@ def export_annotated_video(
     ffmpeg_path: str | None = None,
     frame_ranges: list[tuple[int, int]] | None = None,
     playback_speed: float = 1.0,
+    time_policy: str = 'legacy_cfr',
+    cfr_fps: float = 25.,
+    keep_audio: bool = False,
 ) -> Path:
     playback_speed = safe_float(playback_speed)
     if not math.isfinite(playback_speed) or playback_speed <= 0:
@@ -3458,6 +3461,26 @@ def export_annotated_video(
         if cap is not None:
             cap.release()
         raise ValueError("The export speed does not yield a valid output frame rate.")
+    from core.csv_snapshot import csv_sha256, publish_csv_pair
+    from media.export_clock import TimestampedFrames, make_export_clock
+    from tempfile import TemporaryDirectory
+    clock = None
+    if time_policy != 'legacy_cfr':
+        try:
+            if output_path.suffix.lower() not in ('.mp4', '.mov'):
+                raise ValueError('Source timing and explicit CFR export require an MP4 or MOV file.')
+            if time_policy == 'source':
+                import av  # Ensure the timestamped feed is available before opening the renderer.
+            clock = make_export_clock(ffmpeg_exe, video_path, selected_ranges, total_frames, mode=time_policy,
+                                      fps=cfr_fps, speed=playback_speed, keep_audio=keep_audio)
+        except Exception:
+            if cap is not None:
+                cap.release()
+            raise
+    elif keep_audio:
+        if cap is not None:
+            cap.release()
+        raise ValueError('Choose Source timing to keep audio.')
     export_backend = str(
         (display_options or {}).get("overlay_export_backend", "Auto")
     ).strip().lower()
@@ -3622,33 +3645,21 @@ def export_annotated_video(
             if hardware_filters:
                 filters.extend(hardware_filters)
                 pixel_format_args = []
-    ffmpeg_cmd = [
-        ffmpeg_exe,
-        "-y",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        *device_args,
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "bgr24",
-        "-s",
-        f"{bounds[2]}x{bounds[3]}",
-        "-r",
-        str(export_fps),
-        "-i",
-        "-",
-        "-an",
-        "-c:v",
-        encoder_name,
-        "-threads",
-        "0",
-        *encoder_args,
-        *(["-vf", ",".join(filters)] if filters else []),
-        *pixel_format_args,
-        str(output_path),
-    ]
+    staging = TemporaryDirectory(dir=output_path.parent, prefix='.reviewer-export-')
+    staged_video = Path(staging.name) / output_path.name
+    source_timing = clock is not None and clock.mode == 'source'
+    rate = str(clock.rate) if clock is not None else str(export_fps)
+    feed = (['-f', 'nut'] if source_timing else [
+        '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{bounds[2]}x{bounds[3]}', '-framerate', rate])
+    streams = clock.audio_args(video_path) if clock is not None else ['-an']
+    timing = (['-fps_mode', 'passthrough', '-enc_time_base', '1:1000000', '-bf', '0'] if source_timing else [])
+    if clock is not None:
+        timing += ['-video_track_timescale', '1000000']
+    ffmpeg_cmd = [ffmpeg_exe, '-y', '-hide_banner', '-loglevel', 'error', *device_args,
+                  *(['-copyts'] if source_timing else []), *feed, '-i', '-', *streams,
+                  '-c:v', encoder_name, '-threads', '0', *encoder_args, *timing,
+                  *(['-vf', ','.join(filters)] if filters else []), *pixel_format_args, str(staged_video)]
+    timestamped = None
     try:
         proc = subprocess.Popen(
             ffmpeg_cmd,
@@ -3657,7 +3668,13 @@ def export_annotated_video(
             stderr=subprocess.PIPE,
             **_hidden_subprocess_kwargs(),
         )
+        if source_timing:
+            timestamped = TimestampedFrames(proc.stdin, bounds[2], bounds[3], clock.rate)
     except Exception:
+        if 'proc' in locals():
+            proc.kill()
+            proc.communicate()
+        staging.cleanup()
         if cap is not None:
             cap.release()
         if gl_compositor is not None:
@@ -3962,7 +3979,13 @@ def export_annotated_video(
         annotated_frame = finish_export_frame(annotated_frame, fid, hud_video_info, detail,
                                                final_options, bounds, matrix)
         try:
-            proc.stdin.write(annotated_frame.tobytes())
+            if timestamped is None:
+                proc.stdin.write(annotated_frame.tobytes())
+            else:
+                planned, _, pts, _ = clock.frames[written_frames]
+                if planned != fid:
+                    raise RuntimeError(f'Expected source frame {planned}, decoded {fid}.')
+                timestamped.write(np.ascontiguousarray(annotated_frame), pts)
         except BrokenPipeError as exc:
             try:
                 proc.stdin.close()
@@ -4080,6 +4103,10 @@ def export_annotated_video(
                     if pending:
                         fid, future = pending.popleft()
                         write_frame(fid, future.result())
+        if written_frames != export_total_frames:
+            raise RuntimeError(f'Export wrote {written_frames} of {export_total_frames} source frames.')
+        if timestamped is not None:
+            timestamped.close()
         if proc.stdin is not None:
             proc.stdin.close()
             proc.stdin = None
@@ -4108,6 +4135,16 @@ def export_annotated_video(
             gl_compositor = None
         if progress_callback:
             progress_callback(int(export_total_frames), int(export_total_frames))
+        if clock is None:
+            staged_video.replace(output_path)
+        else:
+            import json
+
+            digest = csv_sha256(staged_video)
+            staged_metadata = staged_video.with_suffix('.timing.json')
+            details = dict(clock.metadata(), video_sha256=digest)
+            staged_metadata.write_text(json.dumps(details, indent=2), encoding='utf-8')
+            publish_csv_pair(output_path, output_path.with_suffix('.timing.json'), staged_video, staged_metadata, digest)
     finally:
         if cap is not None:
             cap.release()
@@ -4125,4 +4162,11 @@ def export_annotated_video(
             except Exception:
                 pass
             proc.kill()
+            proc.wait()
+        if timestamped is not None and timestamped.container is not None:
+            try:
+                timestamped.close()
+            except (OSError, ValueError):
+                pass
+        staging.cleanup()
     return output_path
