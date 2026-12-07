@@ -313,6 +313,12 @@ class PoseGuiTests(unittest.TestCase):
                 worker.close()
                 worker.thread.join(10)
                 self.assertFalse(worker.thread.is_alive())
+                # The reader and the shared background timestamp index have
+                # independent lifetimes. Wait for both before removing the AVI.
+                from media.video_timeline import get_video_timeline
+                timeline = get_video_timeline(path)
+                if timeline is not None:
+                    timeline.future.result(timeout=10)
 
     def test_pose_auto_through_expanded_canvas_commits_metadata_and_undo(self):
         template = pattern()
