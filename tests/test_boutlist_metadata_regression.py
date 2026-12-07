@@ -453,7 +453,7 @@ class BoutlistMetadataTests(unittest.TestCase):
             key=window.verification_types[0]['key']
             saved=(window.session,getattr(window.session,'_document_generation',0),path.resolve(),0,{key:'1'},
                    window._annotation_revision, {})
-            with patch.object(w, 'confirm_boutlist_update') as question, \
+            with patch.object(window, 'confirm_boutlist_update') as question, \
                  patch('ui.operations.file.update_boutlist_cells_preserve_text') as write:
                 next(row for row in window.verification_types if row['key']==key)['enabled']=False
                 window.prompt_update_boutlist_fields(saved[4],reason='test',saved_review=saved)
@@ -989,7 +989,7 @@ class BoutlistMetadataTests(unittest.TestCase):
         with window_support.SettingsRoundtripTests.window(self, self.root / 'settings.ini') as window:
             window.default_boutlist_edit.setText(str(path))
             window.locate_or_choose_current_boutlist_row = lambda table: 0
-            with patch.object(w, 'confirm_boutlist_update') as question, \
+            with patch.object(window, 'confirm_boutlist_update') as question, \
                  patch('ui.operations.file.update_boutlist_cells_preserve_text') as write:
                 window.prompt_update_boutlist_fields({'scale_px_per_cm': 23.264302}, reason='test')
             question.assert_not_called()

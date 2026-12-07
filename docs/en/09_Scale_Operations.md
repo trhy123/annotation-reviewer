@@ -1,4 +1,4 @@
-# 09 Scale Calibration and Grid Operations
+# 9 Scale Calibration and Grid Operations
 
 [Back to the manual index](00_Annotation_Reviewer_User_Manual.md)
 
