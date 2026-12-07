@@ -154,14 +154,15 @@ class IncrementalSaveUiTests(unittest.TestCase):
             rebuild.assert_called_once()
         pd.testing.assert_frame_equal(reopened.working_df, original, check_dtype=False)
 
-    def test_current_save_skips_chooser_even_with_segment_setting(self):
+    def test_current_save_requests_a_separate_destination_for_a_segment(self):
         from ui.operations.file import OperationsFileMixin
         fake = self.dialog_fake()
-        with patch('ui.operations.file.QFileDialog.getSaveFileName') as choose:
+        output = self.path.with_name('segment.sqlite')
+        with patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(output), '')) as choose:
             with self.assertRaisesRegex(RuntimeError, 'destination chosen'):
                 OperationsFileMixin.save_current_annotations(fake)
-        choose.assert_not_called()
-        self.assertEqual(fake.chosen, str(self.path))
+        choose.assert_called_once()
+        self.assertEqual(fake.chosen, str(output))
 
     def test_csv_current_save_requests_sqlite_destination(self):
         from ui.operations.file import OperationsFileMixin
@@ -191,12 +192,17 @@ class IncrementalSaveUiTests(unittest.TestCase):
     def test_each_save_or_save_as_verifies_once_when_enabled(self):
         from ui.operations.file import OperationsFileMixin
         from unittest.mock import Mock
-        fake=self.dialog_fake();fake.show_review_verification_dialog=Mock(return_value=True)
-        with patch('ui.operations.file.QFileDialog.getSaveFileName',return_value=(str(self.path),'')):
-            for save_as in (False,False,True):
-                with self.assertRaisesRegex(RuntimeError,'destination chosen'):
-                    OperationsFileMixin._save_annotations(fake,save_as=save_as)
-        self.assertEqual(fake.show_review_verification_dialog.call_count,3)
+        output = self.path.with_name('save_copy.sqlite')
+        for target_only in (False, True):
+            with self.subTest(target_only=target_only):
+                fake = self.dialog_fake()
+                fake.save_target_only = target_only
+                fake.show_review_verification_dialog = Mock(return_value=True)
+                with patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(output), '')):
+                    for save_as in (False, False, True):
+                        with self.assertRaisesRegex(RuntimeError, 'destination chosen'):
+                            OperationsFileMixin._save_annotations(fake, save_as=save_as)
+                self.assertEqual(fake.show_review_verification_dialog.call_count, 3)
 
     def test_disabled_verification_skips_dialog_and_keeps_project_flags(self):
         from ui.operations.file import OperationsFileMixin
