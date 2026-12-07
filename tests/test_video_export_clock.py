@@ -73,3 +73,40 @@ def test_failed_export_keeps_existing_output(vfr, tmp_path):
     assert output.read_bytes() == b'existing video'
     assert sidecar.read_bytes() == b'existing metadata'
     assert not list(tmp_path.glob('.reviewer-export-*'))
+
+
+def test_cuts_outside_delayed_mono_audio_preserve_silence(tmp_path):
+    import numpy as np
+    from rendering.reviewer_render import export_annotated_video
+
+    pytest.importorskip('av')
+    ffmpeg = shutil.which('ffmpeg')
+    if not ffmpeg or not shutil.which('ffprobe'):
+        pytest.skip('Local FFmpeg and ffprobe are required')
+    source = tmp_path / 'late_audio.mp4'
+    subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=64x48:r=25:d=1.2',
+        '-itsoffset', '0.4', '-f', 'lavfi', '-i', 'sine=frequency=660:sample_rate=48000:d=0.42',
+        '-c:v', 'libx264', '-c:a', 'aac', str(source)], check=True)
+    output = tmp_path / 'cuts.mp4'
+    export_annotated_video(source, pd.DataFrame(columns=['frame']), dict(width=64, height=48, fps=25),
+        output, frame_ranges=[(2, 5), (9, 20), (25, 28)], playback_speed=1.25, time_policy='source',
+        keep_audio=True, preset='ultrafast', display_options={'overlay_export_backend': 'Qt raster'})
+    timing = json.loads(output.with_suffix('.timing.json').read_text(encoding='utf-8'))
+    assert timing['audio_policy'] == 'retain_first'
+    samples = np.frombuffer(subprocess.check_output([ffmpeg, '-v', 'error', '-i', str(output),
+        '-vn', '-ac', '1', '-ar', '48000', '-f', 'f32le', '-']), dtype='<f4')
+    def level(a, b):
+        return np.abs(samples[round(a*48000):round(b*48000)]).mean()
+
+    assert level(.01, .1) < .001
+    assert level(.235, .43) > .025
+    assert level(.54, .615) < .001
+    data = _probe(output)
+    assert abs(float(data['streams'][0]['duration']) - float(data['streams'][1]['duration'])) < .025
+
+    silent = tmp_path / 'before_audio.mp4'
+    export_annotated_video(source, pd.DataFrame(columns=['frame']), dict(width=64, height=48, fps=25),
+        silent, frame_ranges=[(2, 5)], time_policy='source', keep_audio=True,
+        preset='ultrafast', display_options={'overlay_export_backend': 'Qt raster'})
+    silence = subprocess.check_output([ffmpeg, '-v', 'error', '-i', str(silent), '-vn', '-f', 'f32le', '-'])
+    assert silence and np.abs(np.frombuffer(silence, dtype='<f4')).max() < .001

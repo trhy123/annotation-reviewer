@@ -62,16 +62,24 @@ class ExportClock:
             factor *= 2
         if factor != 1:
             tempo.append(f'atempo={float(factor):.12g}')
-        if len(self.cuts) > 1:
-            filters.append(f'[1:a:0]asplit={len(self.cuts)}' + ''.join(f'[in{i}]' for i in range(len(self.cuts))))
+        real_cuts = [i for i, (start, end) in enumerate(self.cuts)
+                     if end > audio_start and (audio_end is None or start < audio_end)]
+        labels_by_cut = {i: f'[in{i}]' for i in real_cuts}
+        if len(real_cuts) > 1:
+            filters.append(f'[1:a:0]asplit={len(real_cuts)}' + ''.join(labels_by_cut.values()))
+        elif real_cuts:
+            labels_by_cut[real_cuts[0]] = '[1:a:0]'
+        layout = self.audio.get('channel_layout')
+        if not layout or layout == 'unknown':
+            layout = f"{int(self.audio['channels'])}c"
         for i, (start, end) in enumerate(self.cuts):
             length = float((end - start) / self.speed)
             output = f'[cut{i}]'
             labels.append(output)
-            if end <= audio_start or (audio_end is not None and start >= audio_end):
-                filters.append(f'anullsrc=r={rate},atrim=duration={length:.9f}{output}')
+            label = labels_by_cut.get(i)
+            if label is None:
+                filters.append(f'anullsrc=r={rate}:cl={layout},atrim=duration={length:.9f}{output}')
                 continue
-            label = f'[in{i}]' if len(self.cuts) > 1 else '[1:a:0]'
             chain = [f'atrim=start={float(start):.9f}:end={float(end):.9f}',
                      f'asetpts=PTS-({float(start):.9f})/TB', f'aresample={rate}:async=1:first_pts=0',
                      *tempo, 'apad', f'atrim=duration={length:.9f}', 'asetpts=N/SR/TB']
@@ -80,8 +88,8 @@ class ExportClock:
         if len(labels) > 1:
             mix = '[sound]'
             filters.append(''.join(labels) + f'concat=n={len(labels)}:v=0:a=1' + mix)
-        return ['-i', str(source), '-filter_complex', ';'.join(filters),
-                '-map', '0:v:0', '-map', mix, '-c:a', 'aac']
+        audio_input = ['-i', str(source)] if real_cuts else []
+        return [*audio_input, '-filter_complex', ';'.join(filters), '-map', '0:v:0', '-map', mix, '-c:a', 'aac']
 
 
 def probe_source_timing(executable, source):
@@ -136,7 +144,7 @@ def make_export_clock(executable, source, ranges, frame_count, *, mode, fps, spe
     audio = None
     if keep_audio:
         streams = _probe(executable, source, 'a:0',
-                         'stream=time_base,sample_rate,start_pts,duration_ts', '-show_streams').get('streams', [])
+                         'stream=time_base,sample_rate,start_pts,duration_ts,channels,channel_layout', '-show_streams').get('streams', [])
         audio = streams[0] if streams else None
     # NUT stores a nominal packet duration. The MP4 muxer obtains earlier frame
     # durations from adjacent PTS, so use the exact final interval as the nominal rate.
