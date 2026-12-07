@@ -1,4 +1,6 @@
 import importlib.util
+import json
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -16,7 +18,6 @@ class ManualMergeTests(unittest.TestCase):
             text=output.read_text(encoding='utf-8')
             files=sorted(path for path in (ROOT/'docs/zh').iterdir() if builder.CHAPTER.match(path.name))
             self.assertEqual(count,len(files))
-            import re
             anchors=[]
             for line,prose in builder.prose_lines(text):
                 if prose and builder.HEADING.match(line.rstrip()):
@@ -33,10 +34,43 @@ class ManualMergeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             output=Path(folder)/'manual.md'
             count,_=builder.merge_manual(ROOT/'docs/en',output)
-            self.assertEqual(count,16)
+            chinese_chapters = [path for path in (ROOT/'docs/zh').iterdir() if builder.CHAPTER.match(path.name)]
+            self.assertEqual(count, len(chinese_chapters))
             text=output.read_text(encoding='utf-8')
             self.assertIn('# 0 Introduction',text)
             self.assertNotIn('](01_Basic_Operations.md',text)
+
+    def test_geometry_walkthrough_uses_translated_controls(self):
+        _, strings = json.loads((ROOT/'translations/zh_CN.json').read_text(encoding='utf-8'))
+        chapter_controls = {
+            '09': ('Add bar', 'Ruler setup', '2D compare', 'Apply selection',
+                   'Keep original', 'Grid coverage', 'Entire canvas'),
+            '10': ('Enable', 'Review', 'Fixed video', 'Fixed canvas'),
+        }
+        for number, controls in chapter_controls.items():
+            chapter = next((ROOT/'docs/zh').glob(f'{number}_*.md'))
+            text = chapter.read_text(encoding='utf-8')
+            for english in controls:
+                with self.subTest(chapter=chapter.name, control=english):
+                    label = f'**{strings[english]}**（{english}）'
+                    self.assertTrue(label in text, f'Missing GUI label {label}')
+
+    def test_scale_section_links_match_both_source_manuals(self):
+        for language in ('en', 'zh'):
+            directory = ROOT/'docs'/language
+            for chapter in directory.glob('*.md'):
+                for name, fragment in re.findall(r'\]\((09_[^#)]+\.md)#([^)]*)\)', chapter.read_text(encoding='utf-8')):
+                    with self.subTest(chapter=chapter.name, target=fragment):
+                        text = (directory/name).read_text(encoding='utf-8')
+                        headings = re.findall(r'^#{1,6} (.+)$', text, re.M)
+                        self.assertIn(fragment, [builder.github_slug(heading) for heading in headings])
+
+    def test_range_save_examples_describe_an_independent_file(self):
+        for language, destination in (('en', 'a separate SQLite file'), ('zh', '独立 SQLite 文件')):
+            chapter = next((ROOT/'docs'/language).glob('01_*.md'))
+            text = chapter.read_text(encoding='utf-8')
+            example_section = text.split('### 1.5.4', 1)[1].split('### 1.5.5', 1)[0]
+            self.assertTrue(destination in example_section, f'Missing separate destination in {chapter.name}')
 
     def test_fragments_unicode_assets_and_code_fences(self):
         with tempfile.TemporaryDirectory() as folder:

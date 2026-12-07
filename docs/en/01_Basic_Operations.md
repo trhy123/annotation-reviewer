@@ -304,9 +304,9 @@ Finish in Tracking, Apply in Trajectory, and Apply in Scale commit the current o
 
 1. Complete the current edit: use Finish/Cancel in Tracking, Apply/Discard in Trajectory, and Apply or cancel in Scale; end Continuous editing.
 2. Check keyframes, both trajectory ends, identity transitions, and metadata.
-3. Click Save (Ctrl + S) to write back to the current SQLite file, retaining its filename without appending a date and time. When formally saving an old CSV for the first time, select a SQLite destination; the default filename contains no date and time.
-4. Use Save as (Ctrl + Shift + S) to retain an intermediate version or export a legacy format. The default filename has a `YYYYMMDD_HHMMSS` suffix. Choose SQLite result or Legacy CSV. In Display → Others → Save, enable `Target only` to save final annotations within the analysis intervals defined in Markers. Either save command asks for a separate destination with this option enabled. A segment copy leaves the active project and its Boutlist entry in place. Clear the option to save the complete working annotations. This option is independent of the save verification switch.
-5. When save verification is enabled, record the actual verification status of each item in the window; only questions enabled in Display → Boutlist fields are shown. Incomplete items may remain unchecked; do not falsely claim verification merely to save. After Confirm, wait for the background success message; Back cancels saving. CSV is provided only for compatibility export; see 1.5.5.
+3. For a full-project save, click **Save** (Ctrl + S) to write back to the current SQLite file using its existing filename. When formally saving an old CSV for the first time, select a SQLite destination; the default filename contains no date and time.
+4. Use Save as (Ctrl + Shift + S) to retain an intermediate version or export a legacy format. The default filename has a `YYYYMMDD_HHMMSS` suffix. Choose SQLite result, Legacy CSV or Registered metric CSV. In Display → Others → Save, enable `Target only` to save final annotations within the analysis intervals defined in Markers. Either save command asks for a separate destination with this option enabled. A segment copy leaves the active project and its Boutlist entry in place. Clear the option to save the complete working annotations. This option is independent of the save verification switch.
+5. When save verification is enabled, record the actual verification status of each item in the window; only questions enabled in Display → Boutlist fields are shown. Incomplete items may remain unchecked; do not falsely claim verification merely to save. After Confirm, wait for the background success message; Back cancels saving. See 1.5.6 for legacy CSV interchange and Chapter 16 for registered CSV analysis.
 6. If prompted to write back to Boutlist, check the record and fields before choosing; this is separate from writing the annotation SQLite file.
 7. Reopen the output and spot-check keyframes and metadata.
 
@@ -314,9 +314,9 @@ Finish in Tracking, Apply in Trajectory, and Apply in Scale commit the current o
 
 A full save outputs working annotations and their metadata. Output limited to Start–End includes both endpoints and preserves original video frame numbers; for example, output for 1000–1200 still starts at frame=1000. Working data outside the range is not removed from the session as a result.
 
-With segment output selected, Save synchronizes the current result database's final annotations to the specified range; Save as outputs the segment to a separate file without overwriting the current full database. Original raw detections and provenance history retain the original source coverage, so the maximum frame number in raw tables or history cannot be used to determine the final annotation output range. After reopening, `reviewed_detections` contains only annotations within this save range, while the video itself can still be sought outside the range.
+With **Target only** selected, both **Save** and **Save as** ask for a separate SQLite file for segment output. The active project, unsaved edits and Boutlist link stay in place. Reopen the copy and check `reviewed_detections` for the saved range. Any included raw detections and audit history can cover frames outside that range.
 
-**Example:** With Start=1, End=112, and a 248-frame video, selecting this option and clicking Save retains only frame=1–112 in the current database's final annotations; annotations for frames 113–248 remain in the current in-memory session. Unchecking the option and saving again before closing saves the complete current in-memory working table. After reopening the segment database, unchecking the option cannot restore unloaded annotations outside the range. Original detections and row-level save history provide provenance and are not automatically injected into working annotations.
+For a 248-frame video with frames 1–112 marked as the target, enable Target only and click Save. Choose a new file. Its working annotations cover frames 1–112. To save all edits in the original project, return to it, clear Target only and click Save.
 
 The data-area table is a viewing and selection interface. Save / Save as saves the current working annotations rather than exporting the currently highlighted table cells. The working table and original raw data are saved in separate tables; raw rows are not mixed into working annotations. A loaded project or the inference cache for the same current video is included in the SQLite annotation file at save time; explicitly Load result in Inference first when postprocessed results are required.
 
@@ -366,7 +366,7 @@ Deleting a recovery snapshot deletes only the selected snapshot. Directory clean
 
 All three modes retain the current in-memory Undo/Redo stack and follow the existing Raw choice. With **Target only**, the unchecked and partly checked states save the segment with logs and audits. CSV always uses compact export. Compact SQLite saving reclaims unused space in the selected database. Save the two defaults to settings.ini using the Others scope in Display.
 
-Legacy CSV can be opened, appended, or used to replace a source. After importing, save as `.sqlite` to complete conversion; the original CSV is retained. To retain both a full database and a segment, use Save as to output a separate database; segments always retain original frame numbers.
+Legacy CSV can be opened, appended, or used to replace a source. After importing, save as `.sqlite` to complete conversion; the original CSV is retained. Both Save and Save as can create a separate segment database. Segments retain their original frame numbers.
 
 ### 1.5.6 Legacy CSV Compatibility Export
 

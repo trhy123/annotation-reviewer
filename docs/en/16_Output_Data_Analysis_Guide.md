@@ -349,7 +349,7 @@ Use the file that matches the level of analysis. Each CSV has a header, and miss
 
 ## 16.7 Registered coordinates and reproducibility
 
-Use **Save As → Registered metric CSV** and keep the matching metadata JSON. The reader checks the snapshot and contract ID. SQLite uses the shared registration routines on demand. For historical data inspect the source version and retain the original files. Version 2 `registered_hive` uses Hive. Version 3 `registered_origin` uses Origin. Check `markers`, `axes`, ROI and the evidence fingerprints before combining projects.
+Click **Save as** and choose **Registered metric CSV (*.csv)** as the file type. Keep the matching metadata JSON. The reader checks the snapshot and contract ID. SQLite uses the shared registration routines on demand. For historical data inspect the source version and retain the original files. Version 2 `registered_hive` uses Hive. Version 3 `registered_origin` uses Origin. Check `markers`, `axes`, ROI and the evidence fingerprints before combining projects.
 
 Raw x/y are source pixels. Use registered pixels for pixel-only work. In `cm_along_ruler` mode use `ruler_s_cm`, signed displacement, absolute step distance, velocity and reversal columns. Check `ruler_datum` for the projected Origin or first-tick fallback. Area and Voronoi need two-dimensional data. In 2D use registered x/y in cm and verify `metric_status`. Extrapolated values remain available for explicit sensitivity checks.
 

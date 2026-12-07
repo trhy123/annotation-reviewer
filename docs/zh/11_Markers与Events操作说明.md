@@ -165,7 +165,7 @@ QC 任一项选择 `1` 或 `0` 后，确认时会检查已启用的核验人不�
 
 **Sync: From / To** 从当前 Boutlist 行读取或向该行写回。先在 Display → Boutlist fields → Edit sync fields 中添加或启用对应映射。自定义标记以 Internal field 作为映射键，坐标列可存坐标与摆放帧或引用。Hive 也支持既有 nest 坐标列和摆放帧列。同步时会列出缺少映射、缺列或内容无效的标记，其余可同步的值仍可更新。保存后重新载入，核对标记和事件。
 
-Markers 的 Boutlist 同步只处理已映射且实际存在的字段，未提供的列不会清除当前身份、核验或 Camera 状态。数值保存精度差异不作为冲突；已有完整 Scale 标定不会被简单 `scale_px_per_cm` 摘要替换。完整标定的来源选择见 [Scale](09_Scale操作说明.md#98-单值范围和完整输出)，字段和比较规则见 [Boutlist](13_Boutlist制作与使用.md#135-打开与同步规程)。
+Markers 的 Boutlist 同步只处理已映射且实际存在的字段，未提供的列不会清除当前身份、核验或 Camera 状态。数值保存精度差异不作为冲突；已有完整 Scale 标定不会被简单 `scale_px_per_cm` 摘要替换。完整标定的编辑及复核见 [标尺](09_Scale操作说明.md)，字段和比较规则见 [Boutlist](13_Boutlist制作与使用.md#135-打开与同步规程)。
 
 ## 11.9 一起使用 Origin、Hive 和方向观测
 

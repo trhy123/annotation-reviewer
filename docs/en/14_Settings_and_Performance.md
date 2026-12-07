@@ -217,6 +217,6 @@ Record effective configurations and corresponding sample videos. After starting 
 
 ## 14.8 Grid and scale HUD in preview and export
 
-Open **Display → Metric grid** to control coverage, spacing and style. **Entire canvas** extends a 2D grid along the valid projection branch. The ruler evidence and measurement region determine scientific coverage. [Scale operations](09_Scale_Operations.md#99-full-canvas-grid-and-historical-revisions)
+Open **Display → Metric grid** to control coverage, spacing and style. **Entire canvas** extends a 2D grid along the valid projection branch. The ruler evidence and measurement region determine scientific coverage. [Scale operations](09_Scale_Operations.md#97-measurement-area-and-grid-coverage)
 
 The scale HUD samples visible video content and stays at its configured corner. Zoom and pan can change the sampled local scale. A crop uses the exported viewport and its content. Preview the first, middle and last frames, then export a short full-frame and cropped clip with the selected renderer to check the grid and scale legend.

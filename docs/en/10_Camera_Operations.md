@@ -49,7 +49,7 @@ The Camera model combo sets the **maximum allowed model complexity**:
 - **Affine**: also permits shear and different horizontal/vertical scales.
 - **Perspective**: permits planar perspective changes.
 
-Choosing Affine does not mean every frame must use Affine. If Translation or Similarity is sufficient, Auto or the model-limit policy can use the simpler model. A forced model, if used for diagnosis in an advanced workflow, must be explicit and its risks reviewed.
+An Affine limit still allows the reviewer to use Translation or Similarity on frames where the simpler model explains the observations.
 
 Auto review always runs; there is no ordinary UI switch to disable it. Model selection considers more than fitting residuals:
 
@@ -85,7 +85,7 @@ When prompted:
 
 ## 10.5 Review settings
 
-The button help text calls this **Camera review settings**. It configures review parameters; it is not a switch for disabling review.
+The **Review** button on the Camera status row opens **Camera review settings** for the review region and tolerances.
 
 The **Review** button configures evidence and the review region. It is not a switch for disabling review.
 
@@ -112,7 +112,7 @@ When PTS is available, interpolation and time ranges use PTS. Only when PTS is m
 
 ## 10.7 Fixed video and Fixed canvas
 
-These are mutually exclusive display modes, not independent checkboxes.
+Choose a mode under **Display → Camera canvas**. The modes are mutually exclusive.
 
 - **Fixed video**: the video remains fixed in the viewer while Axis, Grid and background references follow camera motion. Use this to inspect target motion in the original video view.
 - **Fixed canvas**: a common expanded canvas is created so the background reference remains as stable as possible while video frames move within it. Use this to inspect motion relative to the fixed experimental scene.

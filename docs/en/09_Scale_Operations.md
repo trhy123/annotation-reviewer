@@ -22,7 +22,7 @@ Ruler 1D is a valid one-dimensional measurement, not a failed calibration. Ruler
 
 1. Open the video and seek to a frame where the ruler is clear, fixed in the scene, and unobstructed. Prefer a frame with a reliable Camera reference connection. The application records both the placement frame and each point's original observation frame.
 2. Open **Edit → Scale** and click **Edit**. This starts a pending calibration-edit transaction; changes are not committed until applied.
-3. Click **Add bar**. The application creates a default line with two endpoints. It has no real length yet and cannot provide centimetres by itself.
+3. For a known uniform scale, type the number in px/cm and click **Apply**. To calibrate against visible ticks, click **Add bar** to create a segment, then enter the interval lengths.
 4. Drag the endpoints onto the first and last ticks. Right-click the line at each intermediate tick to insert a point. Click the selected point again to deselect it before entering lengths.
 5. Left-click each segment. A small length editor appears beside it. Enter the real length of that interval in centimetres and press Enter or confirm. Every adjacent pair needs its own known length. Do not repeat the total ruler length for every segment.
 For example, if a three-point ruler has adjacent interval lengths of 15 cm and 5 cm, enter 15 for the first interval and 5 for the second. The application fits the scale variation along those two intervals; it does not treat the whole ruler as one uniform 20 cm segment.
@@ -72,7 +72,7 @@ If the longitudinal fit fails, the transverse default may still be shown as a pr
 
 ## 9.6 2-D model comparison and preview location
 
-**2D compare** compares Uniform, Affine and Homography. It is different from Ruler setup, which handles one-dimensional and ruler-based 2-D models.
+**2D compare** compares Uniform, Affine and Homography when rulers provide constraints in multiple directions. With one ruler, Auto uses the single-ruler workflow. You can also open that workflow with **Ruler setup**.
 
 1. Click **2D compare** and choose Auto, Uniform, Affine or Homography at the top of the review window.
 2. The application calculates candidates automatically. Changing the model, tolerances or measurement area triggers a new calculation; **Recalculate** is also available.
@@ -130,11 +130,11 @@ Local field is an explicitly selected local-scale model, not an automatic fallba
 **Update (Geometry revision)** is not the ordinary ruler-edit button. It is enabled when the application finds an older geometry version or evidence that needs review. It reviews the Camera/Scale algorithm version and evidence saved in a historical project and creates a comparable candidate revision.
 
 1. Open the historical SQLite file. When manual review is needed, the non-modal **Geometry revision** window usually opens automatically. If you previously kept the old version, use **Update** in the Scale panel to reopen it. Equivalent historical uniform scales may be inherited in the session without another confirmation. The main canvas stays usable.
-2. The window identifies the active and candidate models. Selecting a candidate previews its Grid, Axis and ruler on the main canvas.
+2. The window opens on the active geometry. Open the model list and choose **Auto** or **Ruler-based 2D**. The main canvas previews the Grid, Axis and ruler when the candidate is valid.
 3. Compare measurement region, extrapolation region, trajectory-coordinate changes and affected record counts.
 4. If evidence points need correction, click **Edit rulers** and modify them on the main canvas. The review window stays open and recalculates after edits.
 5. Use **Revert preview** to return to the active model. **Keep original** or closing the window retains the old model.
-6. Click **Apply selection** only after confirming the candidate. Undo can restore the previous revision. Choose Save or Save as explicitly.
+6. Click **Apply selection** after confirming the candidate. Undo restores the previous revision. Use **Save as** to write a new SQLite file for comparison with the previous project.
 
 Historical models, including Projective 1D and Local field, remain available for reproduction and analysis under their original semantics. Migration does not discard a result because its model is labelled Legacy or Exploratory, and it does not silently replace an old model with Homography.
 
@@ -142,9 +142,9 @@ Historical models, including Projective 1D and Local field, remain available for
 
 **Why does Auto propose Ruler-based 2D?** Only a complete ruler fit showing a scale gradient requires the default gradient plane. Constant-scale rulers normally use Uniform. Choose Ruler 1D if only along-ruler measurements are needed.
 
-**Why is Apply selection disabled?** No candidate passed the numerical checks. For a missing interval 2, click the segment between the second and third ticks in ruler edit mode and enter its real length in cm. For a point residual, locate and adjust the point. Leave the review window open so Auto recalculates; do not raise tolerances simply to obtain a result.
+**Why is Apply selection disabled?** Choose a candidate from the model list first. If the diagnostics flag a missing interval 2, click **Edit rulers** and use **Locate ruler/point** to find the interval. You can also click the segment between ticks 2 and 3 and enter its real length. For a point residual, locate and adjust the point. Keep the window open for recalculation.
 
-**Why does the Grid cover only part of the image?** Check whether Grid coverage is Entire canvas, then check the model's own valid domain. Measurement rectangle and Grid coverage are different settings.
+**Why does the Grid cover only part of the image?** Set Grid coverage to Entire canvas, then check the model's valid domain. For a historical gradient ruler, use Update to preview Ruler-based 2D. The calibration's measurement area stays in effect.
 
 **Why does the Grid become faint below 80?** The control is now a percentage. 80 means 80% opacity. Below about 30%, dotted lines, thin widths and textured backgrounds can make the Grid difficult to see. Increase opacity or width, or choose solid lines.
 
