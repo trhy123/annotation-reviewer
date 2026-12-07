@@ -359,7 +359,8 @@ class GeometryGuiTests(unittest.TestCase):
         count = len(w.session.commands)
         self.assertFalse(w.apply_scale_edit())
         dialog = w._geometry_review_dialog
-        self.assertEqual(dialog.model.currentData(), 'restricted')
+        self.assertEqual(dialog.model.currentData(), 'auto')
+        self.assertEqual(dialog.solve_mode(), 'restricted')
         self.assertTrue(dialog.cross_axis_assumption.isChecked())
         self.assertFalse(dialog.form.isRowVisible(dialog.inputs['scale']))
         self.assertTrue(dialog.confirm_button.isEnabled(), dialog.diagnostics.toPlainText())
@@ -372,6 +373,26 @@ class GeometryGuiTests(unittest.TestCase):
         self.assertEqual(dialog.preview['calibration']['type'], 'ruler_1d')
         dialog.reject()
         self.assertEqual(len(w.session.commands), count)
+
+    def test_auto_recalculates_missing_and_uniform_ruler_without_freezing_model(self):
+        w = self.window
+        w.session.width, w.session.height = 320, 240
+        w.begin_scale_edit()
+        line = dict(id='L1', points=[[20., 20.], [60., 20.], [100., 20.], [140., 20.]],
+                    lengths_cm=[dict(segment=0, cm=4.), dict(segment=2, cm=4.)])
+        w.scale_pending_bars = [line]
+        self.assertFalse(w.apply_scale_edit())
+        dialog = w._geometry_review_dialog
+        self.assertEqual(dialog.model.currentData(), 'auto')
+        self.assertFalse(dialog.confirm_button.isEnabled())
+        self.assertIsNone(dialog.preview)
+        self.assertIn('2', dialog.diagnostics.toPlainText())
+        line['lengths_cm'].append(dict(segment=1, cm=4.))
+        dialog.recalculate()
+        self.assertTrue(dialog.confirm_button.isEnabled(), dialog.diagnostics.toPlainText())
+        self.assertEqual(dialog.preview['calibration']['type'], 'uniform')
+        self.assertEqual(dialog.model.currentData(), 'auto')
+        dialog.reject()
 
     def test_off_line_tick_is_retained_and_can_be_located_in_its_observation_frame(self):
         w = self.window
@@ -837,7 +858,8 @@ class GeometryGuiTests(unittest.TestCase):
         self.assertFalse(w.apply_scale_edit())
         self.assertTrue(w.scale_edit_active)
         dialog = w._geometry_review_dialog
-        self.assertEqual(dialog.model.currentData(), 'uniform')
+        self.assertEqual(dialog.model.currentData(), 'auto')
+        self.assertEqual(dialog.solve_mode(), 'uniform')
         self.assertTrue(dialog.confirm_button.isEnabled())
         self.assertIn('both directions', dialog.diagnostics.toPlainText())
         dialog.reject()

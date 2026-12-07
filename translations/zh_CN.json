@@ -3342,6 +3342,9 @@
     "The document or Boutlist field settings changed. Review the update again.": "项目或 Boutlist 字段设置已变更，请重新核对回写内容。",
     "The proposed Boutlist fields changed. Review the update again.": "待更新的 Boutlist 字段已变更，请重新核对。",
     "Scale calibration changed.": "标尺标定已变更。",
-    "Describe the measured cross-axis evidence before applying.": "请先说明横向测量依据，再应用。"
+    "Describe the measured cross-axis evidence before applying.": "请先说明横向测量依据，再应用。",
+    "Show advanced settings and diagnostics": "显示高级设置与诊断",
+    "{ruler}: enter lengths for intervals {intervals}.": "{ruler}：请填写第 {intervals} 段的真实长度。",
+    "Locate {ruler} point {point} (check evidence)": "定位 {ruler} 第 {point} 点（检查标定证据）"
   }
 ]

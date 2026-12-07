@@ -12,7 +12,7 @@ Keep three concepts separate: the calibration model, the measurement rectangle, 
 |---|---|---|
 | A global px/cm value explicitly declared to apply across the region | Uniform | 2-D centimetres under an isotropic-scale assumption |
 | One ruler with two endpoints and one known length | Auto usually proposes Uniform; Ruler 1D is also available | Uniform provides 2-D coordinates; Ruler 1D provides only along-ruler coordinates |
-| One ruler with at least three ticks and a known length for every interval | Auto proposes Ruler-based 2D with a prefilled first-tick transverse-scale assumption | Retains longitudinal scale variation and adds an explicit cross-axis assumption |
+| One ruler with at least three ticks and a known length for every interval | Auto fits first: Uniform if consistent with constant scale, Ruler-based 2D if a gradient is needed | 2-D coordinates with a stated isotropy or first-tick cross-axis assumption |
 | Multiple rulers in different directions or independent angle constraints | Auto compares Uniform, Affine and Homography | The simplest 2-D model that satisfies the evidence and tolerances |
 | A user explicitly requests a local scale field | Local field | Exploratory 2-D coordinates inside the field's valid domain |
 
@@ -34,8 +34,8 @@ For example, if a three-point ruler has adjacent interval lengths of 15 cm and 5
 
 **Auto** means that the application chooses among models supported by the entered evidence. It does not mean “always choose the most complex model.”
 
-- One ruler with three or more ticks opens a **Ruler-based 2D** review by default. The option **Equal cross scale at first tick** is checked by default.
-- One two-point ruler opens a Uniform review by default. The review explains that 2-D coordinates assume equal scale in both directions.
+- For one ruler, Auto checks every adjacent interval and fits the longitudinal observations first. A two-point ruler or a multi-tick ruler consistent with constant scale within the click uncertainty defaults to Uniform; a supported gradient defaults to Ruler-based 2D. Both default 2-D choices disclose their transverse-scale assumption.
+- Missing interval lengths or inconsistent clicks leave Auto selected with no candidate. The main canvas keeps the active calibration. Correct the reported interval or point while the review stays open; it then recalculates. A manual transverse measurement or reversed along-ruler direction is not silently discarded.
 - Multiple rulers in different directions allow Auto to compare Uniform, Affine and Homography. If Uniform already satisfies the error requirements and a more complex model does not provide a meaningful improvement beyond observation uncertainty, Uniform is preferred.
 - If the evidence is insufficient or candidates disagree materially inside the measurement region, the application keeps the active calibration and reports the issue instead of applying an unresolvable model.
 - Auto never silently falls back to Local field. Select Local field explicitly when it is intended.
@@ -77,7 +77,7 @@ If the longitudinal fit fails, the transverse default may still be shown as a pr
 1. Click **2D compare** and choose Auto, Uniform, Affine or Homography at the top of the review window.
 2. The application calculates candidates automatically. Changing the model, tolerances or measurement area triggers a new calculation; **Recalculate** is also available.
 3. **A valid candidate is previewed on the main canvas, not inside the review window.** The Grid, Axis and ruler on the main canvas temporarily use the candidate.
-4. The review window reports the active model, the model previewed on the main canvas, each length/angle residual, matrix rank, condition, held-out validation and model disagreement.
+4. The active and previewed models are always shown. Expand **Show advanced settings and diagnostics** to see individual length/angle residuals, rank, condition, held-out validation and model disagreement.
 5. If no usable candidate exists, the main canvas continues to show the active model. Diagnostics explain why, and **Apply selection** remains disabled.
 6. Click **Revert preview** to restore the active model. Only **Apply selection** commits a new geometry revision; previewing does not modify saved data.
 
@@ -91,7 +91,7 @@ Keep these three regions separate:
 - **Observation area**: the region covered by actual ruler points and constraints. It describes where direct calibration evidence exists.
 - **Grid coverage**: a display-only setting. It controls where grid lines are drawn and does not change the measurement region or turn extrapolated coordinates into measured coordinates.
 
-In **Set measurement area**, choose manual entry, Current view, Video coverage, Expanded canvas, or Draw area. Numeric bounds are left, top, right and bottom in Scale reference pixels. Choose the range based on the actual research region and model assumptions, not just to make the grid fill the screen.
+Expand **Show advanced settings and diagnostics**. In **Set measurement area**, choose manual entry, Current view, Video coverage, Expanded canvas, or Draw area. Numeric bounds are left, top, right and bottom in Scale reference pixels. Choose the range based on the actual research region and model assumptions, not just to make the grid fill the screen.
 
 In **Display → Metric grid**:
 
@@ -112,7 +112,7 @@ Local field is an explicitly selected local-scale model, not an automatic fallba
 
 1. Click **Local field**.
 2. Check ruler lengths, directions, anchors and fit diagnostics.
-3. Use **Set measurement area** to choose the valid domain. The minimum x/y corner of the entered pixel bounds sets the integration reference.
+3. Expand **Show advanced settings and diagnostics** and use **Set measurement area** to choose the valid domain. The minimum x/y corner of the entered pixel bounds sets the integration reference.
 4. Recalculate and inspect the Grid on the main canvas for continuity, folds or invalid regions.
 5. Where the mapping is mathematically valid, Local field can provide 2-D centimetre coordinates and applicable 2-D metrics. Results retain `exploratory_local_field` or the relevant legacy quality label.
 6. Points in folded, singular, non-finite or non-unique inverse regions cannot be used as valid metric coordinates. The quality label alone does not prohibit analysis.
@@ -129,7 +129,7 @@ Local field is an explicitly selected local-scale model, not an automatic fallba
 
 **Update (Geometry revision)** is not the ordinary ruler-edit button. It is enabled when the application finds an older geometry version or evidence that needs review. It reviews the Camera/Scale algorithm version and evidence saved in a historical project and creates a comparable candidate revision.
 
-1. Open the historical SQLite file. If an older geometry version or geometry evidence requiring review is found, the **Update** button in the Scale panel becomes enabled. Click it to open the non-modal **Geometry revision** window while the main canvas remains usable.
+1. Open the historical SQLite file. When manual review is needed, the non-modal **Geometry revision** window usually opens automatically. If you previously kept the old version, use **Update** in the Scale panel to reopen it. Equivalent historical uniform scales may be inherited in the session without another confirmation. The main canvas stays usable.
 2. The window identifies the active and candidate models. Selecting a candidate previews its Grid, Axis and ruler on the main canvas.
 3. Compare measurement region, extrapolation region, trajectory-coordinate changes and affected record counts.
 4. If evidence points need correction, click **Edit rulers** and modify them on the main canvas. The review window stays open and recalculates after edits.
@@ -140,9 +140,9 @@ Historical models, including Projective 1D and Local field, remain available for
 
 ## 9.11 Troubleshooting
 
-**Why does Auto propose Ruler-based 2D?** A single ruler with three or more ticks defines a longitudinal gradient. Auto adds the default first-tick transverse equal-scale assumption to make an actionable 2-D candidate. Choose Ruler 1D if only along-ruler measurements are needed.
+**Why does Auto propose Ruler-based 2D?** Only a complete ruler fit showing a scale gradient requires the default gradient plane. Constant-scale rulers normally use Uniform. Choose Ruler 1D if only along-ruler measurements are needed.
 
-**Why is Apply selection disabled?** There is no candidate that passed the basic numeric checks. Read the diagnostics and locate the specific ruler point before changing tolerances.
+**Why is Apply selection disabled?** No candidate passed the numerical checks. For a missing interval 2, click the segment between the second and third ticks in ruler edit mode and enter its real length in cm. For a point residual, locate and adjust the point. Leave the review window open so Auto recalculates; do not raise tolerances simply to obtain a result.
 
 **Why does the Grid cover only part of the image?** Check whether Grid coverage is Entire canvas, then check the model's own valid domain. Measurement rectangle and Grid coverage are different settings.
 

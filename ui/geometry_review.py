@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QFormLayout, QHBoxLayout, QPlainTextEdit, QRubberB
 from app.i18n import tr
 from core.annotation_geometry import registered_annotation_rows
 from core.camera_geometry import camera_geometry_fingerprint, saved_camera_motion
-from core.scale_calibration import RulerObservationError, calibration_to_json_value, normalize_calibration
+from core.scale_calibration import RulerIntervalError, RulerObservationError, calibration_to_json_value, normalize_calibration
 from ui.widgets import QCheckBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton
 
 
@@ -41,7 +41,7 @@ class GeometryReviewDialog(QDialog):
         modes = QHBoxLayout()
         body.addLayout(modes)
         self.model = QComboBox(self)
-        choices = [('saved', 'Active geometry'), ('auto', '2D fit · Auto'), ('uniform', 'Uniform'),
+        choices = [('saved', 'Active geometry'), ('auto', 'Auto'), ('uniform', 'Uniform'),
                    ('ruler_1d', 'Ruler 1D'), ('restricted', 'Ruler-based 2D'), ('affine', 'Affine'),
                    ('homography', 'Homography'), ('local_field', 'Local field')]
         if report is not None and report.get('activated'):
@@ -59,6 +59,9 @@ class GeometryReviewDialog(QDialog):
         self.reset_preview.clicked.connect(lambda: self.select_model('saved'))
         modes.addWidget(self.reset_preview)
 
+        self.advanced = QCheckBox(tr('Show advanced settings and diagnostics'))
+        body.addWidget(self.advanced)
+        self.advanced.toggled.connect(self.advanced_changed)
         self.form = QFormLayout()
         body.addLayout(self.form)
         self.inputs = {}
@@ -135,20 +138,30 @@ class GeometryReviewDialog(QDialog):
 
     def solve_mode(self):
         mode = self.model.currentData()
-        return self.reviewer.automatic_scale_review_mode() if mode == 'auto' else mode
+        return self.reviewer.automatic_scale_review_mode(self.settings()) if mode == 'auto' else mode
 
     def set_field_visibility(self, key):
-        planar = key in ('auto', 'uniform', 'affine', 'homography')
-        use_assumption = bool(self.cross_axis_assumption.isChecked())
+        # Keep single-ruler controls available even when incomplete evidence has
+        # no recommendation yet. Never hide a field needed to repair a failure.
+        evidence, _ = self.reviewer.scale_review_observations()
+        single_auto = self.model.currentData() == 'auto' and len(evidence) == 1
+        planar = key in ('auto', 'uniform', 'affine', 'homography') and not single_auto
+        ruler = key in ('ruler_1d', 'restricted') or single_auto
+        advanced = self.advanced.isChecked()
+        use_assumption = self.cross_axis_assumption.isChecked()
         for name, field in self.inputs.items():
-            advanced_cross = name in ('angle', 'scale', 'reference', 'basis') and key == 'restricted' and not use_assumption
-            visible = (name == 'roi' and key in ('auto', 'uniform', 'affine', 'homography', 'restricted', 'local_field')
-                       or name in ('direction', 'sigma') and key in ('ruler_1d', 'restricted')
-                       or advanced_cross
+            manual_cross = name in ('angle', 'scale', 'reference', 'basis') and (key == 'restricted' or single_auto) and not use_assumption
+            visible = (advanced and (name == 'roi' and key in ('auto', 'uniform', 'affine', 'homography', 'restricted', 'local_field')
+                       or name in ('direction', 'sigma') and (ruler or len(evidence) == 1 and key == 'uniform')
                        or name in ('click_sigma_px', 'length_rel_tol', 'angle_deg_tol', 'model_disagreement_rel') and planar)
+                       or manual_cross)
             self.form.setRowVisible(field, visible)
         self.form.setRowVisible(self.extents, self.form.isRowVisible(self.inputs['roi']))
-        self.form.setRowVisible(self.cross_axis_assumption, key == 'restricted')
+        self.form.setRowVisible(self.cross_axis_assumption, key == 'restricted' or single_auto)
+
+    def advanced_changed(self, *_):
+        self.set_field_visibility(self.solve_mode())
+        self.diagnostics.setVisible(self.advanced.isChecked() or self.preview is None or not self.preview.get('ready'))
 
     def settings(self):
         values = {name: (field.currentIndex() if isinstance(field, QComboBox) else field.text())
@@ -288,10 +301,6 @@ class GeometryReviewDialog(QDialog):
                     if not ready:
                         details.append(tr('Camera can be previewed. Re-register the rulers from their source observations before applying.'))
                 else:
-                    if mode == 'auto':
-                        details.append(tr('Auto recommends: {model}', model=tr({
-                            'restricted': 'Ruler-based 2D', 'uniform': 'Uniform', 'ruler_1d': 'Ruler 1D',
-                            'auto': 'compare 2-D models'}.get(solve_mode, solve_mode))))
                     if solve_mode == 'restricted' and self.cross_axis_assumption.isChecked():
                         try:
                             preset = w.scale_ruler_preset(float(self.inputs['sigma'].text()))
@@ -303,8 +312,10 @@ class GeometryReviewDialog(QDialog):
                                 details.append(tr(str(preset['basis'])))
                         except (ValueError, ArithmeticError) as exc:
                             details.append(tr(str(exc)))
-                    proposed, result = w.solve_scale_review(solve_mode, self.settings())
+                    proposed, result = w.solve_scale_review(mode, self.settings())
                     ready = proposed is not None
+                    if ready and mode == 'auto':
+                        details.append(tr('Auto recommends: {model}', model=w.scale_model_name(proposed)))
                     details.extend(self.fit_details(result))
                 if proposed is not None or camera is not None or mode == 'previous':
                     self.preview = dict(calibration=proposed, camera=camera, ready=ready)
@@ -313,7 +324,11 @@ class GeometryReviewDialog(QDialog):
                         motion.key = ('geometry-review', camera_geometry_fingerprint(camera))
                         self.preview['motion'] = motion
             except (TypeError, ValueError, ArithmeticError, np.linalg.LinAlgError) as exc:
-                if isinstance(exc, RulerObservationError):
+                if isinstance(exc, RulerIntervalError):
+                    details.append(tr('{ruler}: enter lengths for intervals {intervals}.', ruler=exc.ruler_id,
+                                      intervals=', '.join(str(i + 1) for i in exc.missing_segments)))
+                    failed_ruler_point = (exc.ruler_id, exc.missing_segments[0])
+                elif isinstance(exc, RulerObservationError):
                     failed_ruler_point = (exc.ruler_id, exc.point_index)
                     details.append(tr('{ruler} point {point} · total {total:.3f} px · along {along:.3f} px · off-line {off_line:.3f} px · 3σ limit {limit:.3f} px',
                                       ruler=exc.ruler_id, point=exc.point_index + 1, total=exc.total_px,
@@ -338,17 +353,29 @@ class GeometryReviewDialog(QDialog):
                 key = bar['id']
                 self.locate.addItem(key if key in ids else tr('{ruler} (excluded)', ruler=key), key)
             if failed_ruler_point is not None:
-                self.locate.addItem(tr('Locate {ruler} point {point} (residual too high)',
+                self.locate.addItem(tr('Locate {ruler} point {point} (check evidence)',
                                        ruler=failed_ruler_point[0], point=failed_ruler_point[1] + 1),
                                     failed_ruler_point)
         self.locate.setVisible(bool(bars) or failed_ruler_point is not None)
         details.append(tr('Rulers in fit: {ids}', ids=', '.join(bar['id'] for bar in evidence) or '—'))
         self.diagnostics.setPlainText('\n'.join(str(line) for line in details))
+        # Failed candidates always expose diagnostics and relevant input fields;
+        # a successful default workflow remains compact.
+        if not ready and mode not in ('saved', 'previous', 'camera'):
+            with QSignalBlocker(self.advanced):
+                self.advanced.setChecked(True)
+            self.set_field_visibility(solve_mode)
+        self.diagnostics.setVisible(self.advanced.isChecked() or not ready)
         saved = w.scale_model_name(active)
         candidate = w.scale_model_name(proposed) if self.preview else tr('Active geometry shown')
         self.status.setText(tr('Active: {active} · Main canvas preview: {candidate}', active=saved, candidate=candidate))
         if self.preview is not None:
-            self.summary.setText(self.preview_summary(ready))
+            summary = self.preview_summary(ready)
+            if isinstance(proposed, dict) and proposed.get('cross_scale_assumption') == 'equal_at_first_tick':
+                summary = str(summary) + '\n' + str(tr('Assume equal along-ruler and perpendicular scales at the first tick.'))
+            elif solve_mode == 'uniform' and len(evidence) == 1:
+                summary = str(summary) + '\n' + str(tr('Uniform assumes equal scale in both directions across the measurement area.'))
+            self.summary.setText(summary)
         elif mode == 'saved':
             self.summary.setText(tr('Choose a model to preview it on the main canvas.'))
         else:

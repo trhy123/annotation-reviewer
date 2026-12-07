@@ -1567,36 +1567,94 @@ def calibration_metric_evidence(value):
                     'camera_geometry_fingerprint') if key in data})
 
 
-def _uniform_plane_candidate(lengths, constraints, lines, weights, length_tol, angle_tol, click_sigma):
+def _uniform_matrix(lengths, weights):
     ratios = np.asarray([obs['px_per_cm'] for obs in lengths])
     squared = np.square(weights[:len(lengths)])
     cm_per_px = float(np.dot(ratios, squared) / np.dot(np.square(ratios), squared))
+    return np.diag([cm_per_px, cm_per_px, 1.])
+
+
+def _uniform_plane_candidate(lengths, constraints, lines, weights, length_tol, angle_tol, click_sigma):
     directions = np.asarray([obs['delta'] / obs['pixel_length'] for obs in lengths])
     spatial = np.linalg.svd(directions, compute_uv=False)
     independent = len(spatial) == 2 and spatial[-1] > max(
         .05, 4 * click_sigma / max(obs['pixel_length'] for obs in lengths))
-    matrix = np.diag([cm_per_px, cm_per_px, 1.])
+    matrix = _uniform_matrix(lengths, weights)
     summary = _constraint_fit_summary(matrix, lengths, constraints, lines)
     report = _candidate_report(dict(summary, converged=True, condition=1.), 1, 1, length_tol, angle_tol)
     if not independent:
         report['rejection_reasons'].append('insufficient_directional_evidence')
-    holdouts = []
-    for line_id in sorted({obs['line_id'] for obs in lengths}):
-        train = [i for i, obs in enumerate(lengths) if obs['line_id'] != line_id]
-        if not train:
-            continue
-        factor = float(np.dot(ratios[train], squared[train]) / np.dot(np.square(ratios[train]), squared[train]))
-        for obs in lengths:
-            if obs['line_id'] != line_id:
-                continue
-            predicted = obs['pixel_length'] * factor
-            holdouts.append(dict(line=line_id, segment=obs['segment'], expected_cm=obs['cm'],
-                                 predicted_cm=predicted, error_pct=abs(predicted / obs['cm'] - 1.) * 100.))
-    report.update(domain_valid=True, matrix_px_to_cm=matrix.tolist(), objective='observation_uncertainty',
-                  cv_length_predictions=holdouts, cv_n_holdouts=len(holdouts))
-    if holdouts:
-        report['cv_max_length_error_pct'] = max(entry['error_pct'] for entry in holdouts)
+    report.update(domain_valid=True, matrix_px_to_cm=matrix.tolist(), objective='observation_uncertainty')
     return report
+
+
+def _validate_plane_rulers(model, lengths, angles, lines, weights, support, seed):
+    """Withhold every measured interval and angle associated with one ruler."""
+    ids = sorted({row['line_id'] for row in lengths} | {c[key] for c in angles for key in ('line_a', 'line_b')})
+    length_rows, angle_rows, rulers, invalid = [], [], [], 0
+    if len(ids) > 12:
+        ids = [ids[i] for i in np.linspace(0, len(ids) - 1, 12, dtype=int)]
+    n = len(lengths)
+    required = dict(uniform=1, affine=3, homography=5)[model]
+    for ruler in ids:
+        length_held = np.array([row['line_id'] == ruler for row in lengths])
+        angle_held = np.array([ruler in (row['line_a'], row['line_b']) for row in angles], dtype=bool)
+        train = [row for row, held in zip(lengths, length_held) if not held]
+        train_angles = [row for row, held in zip(angles, angle_held) if not held]
+        if not train or len(train) + len(train_angles) < required:
+            continue
+        train_weights = weights[~np.r_[length_held, angle_held]]
+        if model == 'uniform':
+            matrix = _uniform_matrix(train, train_weights)
+        else:
+            design = _finite_difference_jacobian(seed, model, train, train_angles, lines) * train_weights[:, None]
+            rank, condition, _ = _rank_condition(design, required)
+            if _condition_label(condition, rank, required) not in ('Good', 'Weak'):
+                continue
+            fitted = _lm_fit(model, train, train_angles, lines, seed, weights=train_weights)
+            if (not fitted['converged']
+                    or _condition_label(fitted['condition'], fitted['rank'], required) not in ('Good', 'Weak')):
+                invalid += 1
+                continue
+            matrix = fitted['matrix']
+        if not _same_projection_branch(matrix, support, (0., 0.)).all():
+            invalid += 1
+            continue
+        measured = [row for row, held in zip(lengths, length_held) if held]
+        measured_angles = [row for row, held in zip(angles, angle_held) if held]
+        validation = _constraint_fit_summary(matrix, measured, measured_angles, lines)
+        if validation['invalid_count']:
+            invalid += 1
+            continue
+        rulers.append(ruler)
+        for row, weight in zip(validation['length_residuals'], weights[:n][length_held]):
+            relative = abs(row['error_cm']) / row['expected_cm']
+            length_rows.append(dict(row, error_pct=100. * relative, normalized_error=relative * weight))
+        for row, weight in zip(validation['angle_residuals'], weights[n:][angle_held]):
+            angle_rows.append(dict(row, normalized_error=abs(row['error_deg']) / 45. * weight))
+    return dict(cv_length_predictions=length_rows, cv_angle_predictions=angle_rows, cv_rulers=rulers,
+                cv_n_rulers=len(rulers), cv_invalid_holdouts=invalid, cv_n_holdouts=len(length_rows),
+                cv_max_length_error_pct=max((row['error_pct'] for row in length_rows), default=None),
+                cv_max_angle_error_deg=max((abs(row['error_deg']) for row in angle_rows), default=None))
+
+
+def _plane_roi_disagreement(m0, m1, roi):
+    a, b = [_apply_matrix(m, roi) for m in (m0, m1)]
+    first, second = np.triu_indices(len(roi), 1)
+    da = np.linalg.norm(a[first] - a[second], axis=1)
+    db = np.linalg.norm(b[first] - b[second], axis=1)
+    distance = float(np.max(np.abs(da - db) / np.maximum(np.minimum(da, db), 1e-12)))
+    local = []
+    for x, y in np.vstack((roi, roi.mean(axis=0), (roi + np.roll(roi, -1, axis=0)) / 2)):
+        j0, j1 = (_matrix_jacobian_px_to_cm(m, x, y) for m in (m0, m1))
+        if j0 is None or j1 is None:
+            return distance, math.inf
+        try:
+            values = np.linalg.svd(np.linalg.solve(j0.T, j1.T).T, compute_uv=False)
+        except np.linalg.LinAlgError:
+            return distance, math.inf
+        local.append(float(np.max(np.maximum(values, 1. / values) - 1.)))
+    return distance, max(local)
 
 
 def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1.,
@@ -1664,14 +1722,19 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
         fitted, report, weighting = min(trials, key=lambda item: len(item[1]['rejection_reasons']))
         fits[model] = fitted
         candidates[model] = dict(report, tried_objectives=[trial_report for _, trial_report, _ in trials])
-        candidates[model].update(_cross_validate_matrix_lengths(model, lengths, cons, normalized, fitted['params'],
-            weights=weighting, include_angles=True, support=(support - center) / span))
     for name, report in candidates.items():
-        if name == 'uniform':
-            validated = report.get('cv_n_holdouts', 0) and report['cv_max_length_error_pct'] <= length_rel_tol * 100
-        else:
-            validated = (report.get('cv_n_holdouts', 0) > 0 or bool(report.get('cv_angle_predictions'))) and not report.get('cv_invalid_holdouts', 0)
-        report['validation_status'] = 'held_out' if validated else 'insufficient_validation'
+        report['validation_status'] = 'insufficient_validation'
+        if report['rejection_reasons']:
+            continue
+        report.update(_validate_plane_rulers(name, lengths, cons, normalized, weights, (support - center) / span,
+                                             fits.get(name, {}).get('params')))
+        for quantity in ('length', 'angle'):
+            if any(row['normalized_error'] > 1. for row in report[f'cv_{quantity}_predictions']):
+                report['rejection_reasons'].append(f'held_out_{quantity}_residual')
+        if report['rejection_reasons']:
+            report['validation_status'] = 'held_out_mismatch'
+        elif report['cv_n_rulers'] >= 2 and not report['cv_invalid_holdouts']:
+            report['validation_status'] = 'held_out'
     accepted = [model for model, report in candidates.items() if not report['rejection_reasons']]
     result = dict(calibration=None, candidates=candidates, status='no_compatible_plane',
                   assumptions=dict(click_sigma_px=click_sigma_px, length_rel_tol=length_rel_tol,
@@ -1681,35 +1744,20 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
         accepted = [name for name in accepted if name == requested]
     if not accepted:
         return result
-    if len(accepted) > 1 and 'uniform' in accepted and candidates['uniform']['validation_status'] == 'held_out':
-        accepted = ['uniform']
     if len(accepted) > 1:
-        m0, m1 = [np.asarray(candidates[model]['matrix_px_to_cm']) for model in (accepted[0], accepted[-1])]
-        a, b = [_apply_matrix(m, roi) for m in (m0, m1)]
-        first, second = np.triu_indices(len(roi), 1)
-        da = np.linalg.norm(a[first] - a[second], axis=1)
-        db = np.linalg.norm(b[first] - b[second], axis=1)
-        disagreement = float(np.max(np.abs(da - db) / np.maximum(da, 1e-12)))
+        comparisons = [_plane_roi_disagreement(np.asarray(candidates[a]['matrix_px_to_cm']),
+                       np.asarray(candidates[b]['matrix_px_to_cm']), roi)
+                       for i, a in enumerate(accepted) for b in accepted[i + 1:]]
+        disagreement, local_max = map(max, zip(*comparisons))
         result['max_roi_relative_distance_disagreement'] = disagreement
-        samples = np.vstack((roi, roi.mean(axis=0), (roi + np.roll(roi, -1, axis=0)) / 2))
-        local_disagreements = []
-        for x, y in samples:
-            j0, j1 = (_matrix_jacobian_px_to_cm(m, x, y) for m in (m0, m1))
-            if j0 is None or j1 is None:
-                local_disagreements.append(math.inf)
-            else:
-                try:
-                    relative = np.linalg.solve(j0.T, j1.T).T
-                    local_disagreements.append(float(np.max(np.abs(np.linalg.svd(relative, compute_uv=False) - 1.))))
-                except np.linalg.LinAlgError:
-                    local_disagreements.append(math.inf)
-        local_max = max(local_disagreements)
         result['max_roi_relative_local_scale_disagreement'] = local_max if math.isfinite(local_max) else None
         if max(disagreement, local_max) > model_disagreement_rel:
             result['status'] = 'model_ambiguous'
             return result
     model = accepted[0]
     result['status'] = 'constraints_compatible'
+    result['validation_level'] = ('cross_validated' if candidates[model]['validation_status'] == 'held_out'
+                                  else 'conditional_minimum_constraints')
     diag = calibration_diagnostics_from_parts(lines, cons, lengths_native, selected_type=model,
                                               affine_fit=fits.get('affine'), homography_fit=fits.get('homography'))
     diag.update({k: v for k, v in result.items() if k != 'calibration'}, fit_status=result['status'])
@@ -1722,6 +1770,15 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
         matrix_px_to_cm=candidates[model]['matrix_px_to_cm'], geometry_engine_version='plane-v2',
         measurement_roi_px=roi.tolist(), diagnostics=diag))
     return result
+
+
+class RulerIntervalError(ValueError):
+    """Incomplete ruler evidence, with the exact missing adjacent intervals."""
+    def __init__(self, ruler_id, missing_segments):
+        self.ruler_id = ruler_id
+        self.missing_segments = tuple(missing_segments)
+        super().__init__(f"{ruler_id}: missing lengths for intervals " +
+                         ", ".join(str(i + 1) for i in self.missing_segments))
 
 
 class RulerObservationError(ValueError):
@@ -1740,8 +1797,11 @@ class RulerObservationError(ValueError):
 def fit_ruler_line(line, *, positive_direction_px, click_sigma_px=1.):
     """Determine the signed along-ruler metric from measured consecutive ticks."""
     normalized = normalize_line(line)
-    if normalized is None or len(_length_map(normalized)) != len(normalized['points']) - 1:
-        raise ValueError('A ruler needs a length for every measured interval')
+    if normalized is None:
+        raise ValueError('A ruler with at least two points is required.')
+    missing = sorted(set(range(len(normalized['points']) - 1)) - _length_map(normalized).keys())
+    if missing:
+        raise RulerIntervalError(normalized['id'], missing)
     fits = line_metric_fits(normalized)
     if not fits or fits[0]['end_point'] != len(normalized['points']) - 1:
         raise ValueError('The ruler has no nondegenerate continuous measured run')
@@ -1812,6 +1872,17 @@ def ruler_line_calibration(line, *, positive_direction_px, click_sigma_px=1.):
                                positive_direction_px=ruler['positive_direction_px'], click_sigma_px=click_sigma_px,
                                diagnostics=dict(absolute_scale=True, line_count=1, length_count=len(points)-1,
                                                 fit_status=ruler['type'], residual_px=ruler['residual_px']))
+
+
+def single_ruler_auto_mode(ruler, *, equal_cross_scale=True, reverse_direction=False):
+    """Choose only after the measured ruler has passed its numerical fit.
+
+    A manual transverse scale or a reversed along-axis convention must not be
+    silently discarded by switching to the image-aligned Uniform model.
+    """
+    if ruler['ruler_fit']['type'] == 'uniform_1d' and equal_cross_scale and not reverse_direction:
+        return 'uniform'
+    return 'restricted'
 
 
 def ruler_axis_positions(value, points):

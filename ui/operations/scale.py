@@ -31,7 +31,7 @@ from core.scale_calibration import fit_bar
 from core.scale_calibration import fit_planar_calibration
 from core.scale_calibration import (FIT_ANGLE_DEG_TOL, FIT_LENGTH_REL_TOL,
                                     restricted_ruler_calibration, ruler_cross_axis_preset,
-                                    ruler_line_calibration, unreviewed_scale_evidence)
+                                    ruler_line_calibration, single_ruler_auto_mode, unreviewed_scale_evidence)
 from core.scale_calibration import fixed_local_field
 from core.scale_calibration import nice_tick_step_cm
 from core.scale_calibration import normalize_calibration
@@ -383,21 +383,23 @@ class OperationsScaleMixin:
         return basis in {'Assume equal along-ruler and perpendicular scales at the first tick.',
                          '假定首刻度处的横向比例等于该处的沿尺比例。'}
 
-    def automatic_scale_review_mode(self):
-        """Choose an actionable default review for the evidence currently entered."""
+    def automatic_scale_review_mode(self, options=None):
+        """A UI hint only; Auto itself stays selected and the solver checks all inputs."""
         lines, _ = self.scale_review_observations()
-        if len(lines) == 1:
-            line = normalize_line(lines[0]) or {}
-            points = len(line.get('points', []))
-            measured = len(line.get('lengths_cm', []))
-            if points >= 3:
-                if measured >= 2:
-                    return 'restricted'  # Default 2-D extension with an explicit first-tick assumption.
-                return 'ruler_1d'  # Do not invent a 2-D model from incomplete interval evidence.
-            if points >= 2 and measured >= 1:
-                return 'uniform'
-            return 'ruler_1d'
-        return 'auto'
+        if len(lines) != 1:
+            return 'auto'
+        try:
+            if options is None:
+                options = {k: v for k, _, v in self.scale_review_fields()}
+                options['cross_axis_equal_first_tick'] = self.scale_ruler_assumption_default()
+            line, = self.scale_lines_at_reference(lines, strict=True)
+            reverse = bool(int(options['direction']))
+            direction = np.subtract(line['points'][-1], line['points'][0]) * (-1 if reverse else 1)
+            ruler = ruler_line_calibration(line, positive_direction_px=direction, click_sigma_px=float(options['sigma']))
+            return single_ruler_auto_mode(ruler, equal_cross_scale=options['cross_axis_equal_first_tick'],
+                                          reverse_direction=reverse)
+        except (TypeError, ValueError, ArithmeticError, np.linalg.LinAlgError):
+            return 'auto'
 
     def scale_review_fields(self):
         cal = self.current_committed_scale_calibration()
@@ -484,14 +486,18 @@ class OperationsScaleMixin:
         lines = self.scale_lines_at_reference(raw, strict=True)
         ids = {line['id'] for line in lines}
         active_angles = [con for con in constraints if {con['line_a'], con['line_b']} <= ids]
-        rect, corners = self.scale_review_rectangle(options['roi'])
-        if mode in ('ruler_1d', 'restricted') or len(lines) == 1 and mode == 'uniform':
+        # One-dimensional measurement does not depend on a 2-D ROI.
+        rect, corners = (None, None) if mode == 'ruler_1d' else self.scale_review_rectangle(options['roi'])
+        if mode in ('ruler_1d', 'restricted') or len(lines) == 1 and mode in ('uniform', 'auto'):
             if len(lines) != 1:
                 raise ValueError('Use one measured ruler for this model.')
             line, = lines
             direction = np.subtract(line['points'][-1], line['points'][0]) * (-1 if int(options['direction']) else 1)
             sigma = float(options['sigma'])
             ruler = ruler_line_calibration(line, positive_direction_px=direction, click_sigma_px=sigma)
+            if mode == 'auto':
+                mode = single_ruler_auto_mode(ruler, equal_cross_scale=options.get('cross_axis_equal_first_tick', False),
+                                              reverse_direction=bool(int(options['direction'])))
             if mode == 'ruler_1d':
                 cal = ruler
             elif mode == 'uniform':
@@ -519,7 +525,7 @@ class OperationsScaleMixin:
                     cross_scale_px_per_cm=transverse_scale, cross_scale_reference_px=reference_px, pixel_corners=corners)
                 cal['cross_scale_basis'] = basis
                 cal['cross_scale_assumption'] = 'equal_at_first_tick' if equal else 'measured'
-            result = dict(status=cal['diagnostics']['fit_status'] if mode != 'uniform' else 'confirmed_isotropic')
+            result = dict(status=cal['diagnostics']['fit_status'] if mode != 'uniform' else 'confirmed_isotropic', selected_mode=mode)
         elif mode == 'local_field':
             current = dict(type='local_field', lines=lines, constraints=active_angles)
             cal = fixed_local_field(current, anchor_px=rect[:2], domain_px=rect)
@@ -613,8 +619,8 @@ class OperationsScaleMixin:
             lines, _ = self.scale_review_observations()
             if mode == 'ruler_1d':
                 target = 'ruler_1d'
-            elif len(lines) == 1:
-                target = 'restricted'
+            elif mode in ('restricted', 'uniform') and len(lines) == 1:
+                target = mode
             else:
                 target = 'auto'
             return self.open_geometry_review(target)
@@ -626,8 +632,6 @@ class OperationsScaleMixin:
     def review_planar_scale(self, *, interactive=False):
         if interactive:
             model = self.scale_model_combo.currentData()
-            if model == 'auto':
-                model = self.automatic_scale_review_mode()
             return self.open_geometry_review(model if model in ('uniform', 'affine', 'homography', 'restricted', 'ruler_1d') else 'auto')
         calibration, _ = self.solve_scale_review('auto')
         if calibration is not None:
@@ -969,7 +973,7 @@ class OperationsScaleMixin:
                     and (self.scale_evidence_signature() != self._scale_edit_start_evidence
                          or self.scale_model_combo.currentData() != 'auto' or self._excluded_scale_ids)):
                 mode = self.scale_model_combo.currentData()
-                self.open_geometry_review(self.automatic_scale_review_mode() if mode == 'auto' else mode)
+                self.open_geometry_review(mode)
                 return False
         calibration = normalize_calibration(
             calibration,

@@ -8,6 +8,22 @@ from core import scale_calibration as scale
 
 
 class ScaleRevisionTests(unittest.TestCase):
+    def test_outside_ruler_cluster_disagreement_survives_uniform_holdout(self):
+        rng = np.random.default_rng(73)
+        rulers = []
+        for i in range(9):
+            p0, p1 = rng.uniform(20., 190., (2, 2))
+            points = np.array([p0, (p0 + p1) / 2, p1])
+            mapped = .1 * points / (1. + points @ np.array([.00012, .00009]))[:, None]
+            rulers.append(dict(id=f'L{i}', points=points.tolist(),
+                               segments_cm=np.linalg.norm(np.diff(mapped, axis=0), axis=1).tolist()))
+        result = scale.fit_planar_calibration(rulers, [], length_rel_tol=.025,
+                                              pixel_corners=[[0, 0], [630, 0], [630, 500], [0, 500]])
+        self.assertEqual(result['candidates']['uniform']['validation_status'], 'held_out')
+        self.assertEqual(result['candidates']['homography']['cv_n_rulers'], 9)
+        self.assertEqual(result['status'], 'model_ambiguous')
+        self.assertIsNone(result['calibration'])
+
     def test_auto_accepts_uniform_with_independent_directions(self):
         bars = [dict(id=str(i), points=[[0., 0.], end], length_cm=length)
                 for i, (end, length) in enumerate([([100., 0.], 10.), ([0., 100.], 10.),
@@ -50,6 +66,27 @@ class ScaleRevisionTests(unittest.TestCase):
         line = dict(id='L1', points=[[0, 0], [50, 10], [100, 0]], segments_cm=[5, 5])
         with self.assertRaisesRegex(ValueError, r'L1 point 2: combined residual .* off-line .* 3-sigma limit'):
             scale.fit_ruler_line(line, positive_direction_px=[1, 0], click_sigma_px=.5)
+
+    def test_auto_single_ruler_fits_complete_evidence_before_choosing(self):
+        for segments, expected in [([4., 4., 4.], 'uniform'), ([4., 4., 6.], None)]:
+            line = dict(id='L1', points=[[0., 0.], [40., 0.], [80., 0.], [120., 0.]], segments_cm=segments)
+            if expected is None:
+                # No globally consistent one-dimensional projective fit at low click uncertainty.
+                with self.assertRaises(ValueError):
+                    scale.ruler_line_calibration(line, positive_direction_px=[1, 0], click_sigma_px=.01)
+                continue
+            ruler = scale.ruler_line_calibration(line, positive_direction_px=[1, 0])
+            self.assertEqual(scale.single_ruler_auto_mode(ruler), expected)
+            self.assertEqual(scale.single_ruler_auto_mode(ruler, equal_cross_scale=False), 'restricted')
+            self.assertEqual(scale.single_ruler_auto_mode(ruler, reverse_direction=True), 'restricted')
+        incomplete = dict(id='L1', points=[[0, 0], [40, 0], [80, 0], [120, 0]],
+                          lengths_cm=[dict(segment=0, cm=4), dict(segment=2, cm=4)])
+        with self.assertRaises(scale.RulerIntervalError) as error:
+            scale.fit_ruler_line(incomplete, positive_direction_px=[1, 0])
+        self.assertEqual(error.exception.missing_segments, (1,))
+        gradient = dict(id='L1', points=[[0, 0], [120, 0], [170, 0]], segments_cm=[15, 5])
+        ruler = scale.ruler_line_calibration(gradient, positive_direction_px=[1, 0])
+        self.assertEqual(scale.single_ruler_auto_mode(ruler), 'restricted')
 
     def test_grid_opacity_percent_migrates_legacy_alpha(self):
         from core.display_settings import legacy_qt_alpha_to_opacity_percent, opacity_percent_to_qt_alpha
@@ -329,6 +366,18 @@ class MigrationTests(unittest.TestCase):
             report = inspect_revision(dict(legacy, scale_calibration=dict(type=typ, mean=10.)))
             self.assertEqual(report['status'], 'legacy')
             self.assertIn('missing_scale_observations', report['issues'])
+
+    def test_invalid_legacy_ruler_retains_original_and_review_diagnostic(self):
+        from core.geometry_revision import inspect_revision
+        points = [[10., 10.], [60., 20.], [110., 10.]]
+        old = dict(type='projective_1d', mean=10., lines=[dict(id='L1', points=points,
+                   segments_cm=[5., 5.], raw_observations=[dict(frame=1, source_px=p) for p in points])])
+        meta = dict(scale_calibration=old, info_video=dict(size=[200, 120]))
+        result = inspect_revision(meta)
+        self.assertEqual(result['status'], 'legacy')
+        self.assertIn('ruler_review_required', result['issues'])
+        self.assertEqual(result['previous']['scale_calibration'], old)
+        self.assertEqual(result['candidate']['scale_calibration'], old)
 
     def test_batch_revision_backups_and_retry(self):
         import json

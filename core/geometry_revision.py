@@ -94,7 +94,7 @@ def inspect_revision(metadata):
                       timeline=old_review.get('timeline') or metadata.get('geometry_timeline') or dict(fps=video.get('fps')))
         before = saved_camera_motion(camera)
         revised = dict(camera, geometry_engine_version=CAMERA_ENGINE_V2, review=review,
-                       geometry_reference_frame=before.bounds[0])
+                       geometry_reference_frame=getattr(before, 'reference_frame', before.bounds[0]))
         after = saved_camera_motion(revised)
         frames = range(1, int(video.get('total_frames') or before.bounds[1]) + 1)
         comparison = compare_camera_revision(before, after, frames, review['roi_px'])
@@ -130,14 +130,17 @@ def inspect_revision(metadata):
                     issues.append(f"missing_observation_{line.get('id')}_{i + 1}")
         if not any(item.startswith(('missing_', 'legacy_canvas')) for item in issues):
             motion = saved_camera_motion(candidate['camera_anchor_keyframes'] or {})
-            reference = motion.bounds[0] if motion.bounds else 1
+            reference = motion.reference_frame or 1
             projected = []
             for line in lines:
                 raw = line['raw_observations']
                 points = motion.to_reference([r['frame'] for r in raw], [r['source_px'] for r in raw])
                 if not np.isfinite(points).all():
                     return dict(report, status='legacy', issues=issues + ['unregistered_scale'])
-                projected.append(dict(line, points=points.tolist(), reference_frame=reference))
+                # Raw observations are authoritative; do not reuse an older
+                # raw_click_points array in a newly registered coordinate space.
+                projected.append(dict(line, points=points.tolist(), raw_click_points=points.tolist(),
+                                      reference_frame=reference))
             if scale['type'] == 'local_field':
                 fit = fixed_local_field(dict(scale, lines=projected), anchor_px=[0, 0], domain_px=[0, 0, width, height])
                 if fit['field_domain_review'] != 'sampled_no_fold':
@@ -145,7 +148,10 @@ def inspect_revision(metadata):
             elif len(projected) == 1:
                 line = projected[0]
                 direction = np.subtract(line['points'][-1], line['points'][0])
-                fit = ruler_line_calibration(line, positive_direction_px=direction)
+                try:
+                    fit = ruler_line_calibration(line, positive_direction_px=direction)
+                except ValueError as exc:
+                    return dict(report, status='legacy', issues=issues + ['ruler_review_required', str(exc)])
                 issues.append('review_transverse_assumption')
             else:
                 result = fit_planar_calibration(projected, scale.get('constraints'), pixel_corners=corners)

@@ -48,6 +48,32 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                     self.assertEqual(w.export_metric_grid()['style']['alpha'], alpha)
                     self.assertEqual(w.display_settings_values()['display/metric_grid_opacity_percent'], percent)
 
+    def test_grid_raster_composites_percent_opacity_once(self):
+        # Thick solid line avoids fractional antialias coverage at the test pixel.
+        # This verifies actual blending, not just the settings-to-alpha conversion.
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QImage, QPainter
+        from rendering.metric_grid import draw_metric_grid, metric_grid_path
+        from core.display_settings import opacity_percent_to_qt_alpha
+
+        path = metric_grid_path([[(5., 16.), (27., 16.)]])
+        for background in (0, 60, 190):
+            for percent in (0, 10, 20, 50, 80, 100):
+                with self.subTest(background=background, percent=percent):
+                    image = QImage(32, 32, QImage.Format.Format_RGB32)
+                    image.fill(QColor(background, background, background))
+                    painter = QPainter(image)
+                    try:
+                        draw_metric_grid(painter, path, dict(color=[255, 255, 255],
+                            alpha=opacity_percent_to_qt_alpha(percent), width=4.,
+                            outline_width=0., style='solid'), QRectF(0, 0, 32, 32))
+                    finally:
+                        painter.end()
+                    a = opacity_percent_to_qt_alpha(percent) / 255.
+                    expected = round(background * (1-a) + 255*a)
+                    self.assertLessEqual(abs(image.pixelColor(16, 16).red() - expected), 1)
+                    self.assertEqual(image.pixelColor(16, 5).red(), background)
+
     def test_canvas_mode_has_one_selected_button_and_retains_preference_on_cancel(self):
         with tempfile.TemporaryDirectory() as folder, self.window(Path(folder) / 'settings.ini') as w:
             self.assertTrue(w.camera_canvas_fixed_video_check.isChecked())
@@ -236,7 +262,8 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 w.show_frame(7, update_panels=False, frame_override=image)
                 w.write_scale_length_map(w.scale_pending_bars[0], {0: 4})
                 self.assertFalse(w.apply_scale_edit())
-                self.assertEqual(w._geometry_review_dialog.model.currentData(), 'uniform')
+                self.assertEqual(w._geometry_review_dialog.model.currentData(), 'auto')
+                self.assertEqual(w._geometry_review_dialog.preview['calibration']['type'], 'uniform')
                 self.assertTrue(w._geometry_review_dialog.apply_choice())
                 from core.reviewer_core import EditCommand
                 w.session.add_command(EditCommand('set_hive', {'x': 50, 'y': 30, 'frame': 3}))
@@ -359,7 +386,8 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                     w.move_scale_point_to(0,i,*point,source_point=(x,30))
                 w.write_scale_length_map(w.scale_pending_bars[0], {0: 3})
                 self.assertFalse(w.apply_scale_edit())
-                self.assertEqual(w._geometry_review_dialog.model.currentData(), 'uniform')
+                self.assertEqual(w._geometry_review_dialog.model.currentData(), 'auto')
+                self.assertEqual(w._geometry_review_dialog.preview['calibration']['type'], 'uniform')
                 self.assertTrue(w._geometry_review_dialog.apply_choice())
                 w.show_frame(4, update_panels=False, frame_override=image)
                 w.edit_tabs.setCurrentWidget(w.markers_tab_widget)
