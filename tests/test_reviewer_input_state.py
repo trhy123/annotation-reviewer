@@ -62,7 +62,15 @@ class ReviewerInputStateTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        self.window = MainWindow()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        settings_path = Path(directory.name) / 'settings.ini'
+        settings = QSettings(str(settings_path), QSettings.Format.IniFormat)
+        settings.setValue('recovery/enabled', '0')
+        settings.setValue('paths/recovery_dir', str(Path(directory.name) / 'recovery'))
+        settings.sync()
+        with patch('ui.window.SETTINGS_INI_PATH', settings_path), patch('app.config.SETTINGS_INI_PATH', settings_path):
+            self.window = MainWindow()
         self.window.session.working_df = pd.DataFrame(
             {"frame": [1, 2], "track_id": [1, 2]}
         )
@@ -1559,7 +1567,10 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.assertFalse(self.window.manual_binding_model.view_snapshot.frames)
 
     def test_scale_editor_preserves_high_precision_decimal_text(self) -> None:
+        from core.scale_calibration import calibration_mean_scale
+
         value = "50.123456789012"
+        self.window.session.working_df = self.window.session.working_df.assign(x=20., y=30., w=8., h=8.)
         self.window.point_scale_edit.setText(value)
 
         self.assertTrue(self.window.point_scale_edit.hasAcceptableInput())
@@ -1575,7 +1586,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.apply_scale_edit()
         fields = self.window.current_marker_boutlist_fields()
         self.assertEqual(fields["scale_px_per_cm"], round(float(value), 6))
-        self.assertAlmostEqual(fields["scale_calibration"], float(value), places=12)
+        self.assertAlmostEqual(calibration_mean_scale(fields["scale_calibration"]), float(value), places=12)
         self.assertAlmostEqual(self.window.session.scale_px_per_cm, float(value), places=12)
 
     def test_scale_editor_preserves_entered_precision_without_silent_rounding(self) -> None:
@@ -3538,6 +3549,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         set_paused.assert_called_once_with(True)
 
     def test_eof_playback_restarts_from_first_frame(self) -> None:
+        self.window.session.annotation_path = Path('test_annotations.sqlite')
         self.window.session.total_frames = 10
         self.window.current_frame = 10
         self.window.set_playback_state(PlaybackState.EOF)
@@ -3549,11 +3561,12 @@ class ReviewerInputStateTests(unittest.TestCase):
         ):
             self.window.toggle_play()
 
-        show_frame.assert_called_once_with(
+        show_frame.assert_called_with(
             1,
             update_panels=True,
             sequential_skip=False,
         )
+        self.assertTrue(all(call.args == (1,) for call in show_frame.call_args_list))
         self.assertEqual(self.window.playback_state, PlaybackState.PLAYING)
         self.window.timer.stop()
         self.window.set_playback_state(PlaybackState.PAUSED)

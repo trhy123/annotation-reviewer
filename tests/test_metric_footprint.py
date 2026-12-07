@@ -42,6 +42,20 @@ def test_voronoi_uses_nonconvex_multipart_and_counts_duplicates_once():
     assert mf.decode_polygon(mf.encode_polygon(shape)).equals(shape)
 
 
+def test_voronoi_rebuilds_invalid_engine_cells_from_the_same_sites(monkeypatch):
+    from shapely.geometry import GeometryCollection
+
+    footprint = box(0., 0., 10., 8.).difference(box(4., 2., 6., 6.))
+    crossed = Polygon([(0., 0.), (6., 8.), (0., 8.), (6., 0.)])
+    monkeypatch.setattr(mf.shapely, 'voronoi_polygons',
+                        lambda *args, **kwargs: GeometryCollection([crossed, box(5., 0., 10., 8.)]))
+    left, right = mf.clipped_voronoi(footprint, [(2., 4.), (8., 4.)])
+    assert left.area == pytest.approx(36.)
+    assert right.area == pytest.approx(36.)
+    assert left.intersection(right).area == pytest.approx(0.)
+    assert left.union(right).equals(footprint)
+
+
 def test_scale_measurement_fov_is_distinct_from_visible_projection():
     source = [[0, 0], [200, 0], [200, 100], [0, 100]]
     uniform = mf.measurement_footprint(10., source, (20, 40))

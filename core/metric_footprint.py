@@ -198,6 +198,8 @@ def measurement_footprint(calibration, source, origin, *, engine=None, tolerance
                                      tolerance_cm=tolerance_cm)
     except FootprintError as error:
         return MetricFootprint(None, None, str(error))
+    except shapely.GEOSException:
+        return MetricFootprint(None, None, 'unavailable_footprint_topology')
     visible = measured
     if partial:
         visible = None
@@ -206,7 +208,7 @@ def measurement_footprint(calibration, source, origin, *, engine=None, tolerance
                 _check_branch(engine, cal, source, origin)
                 visible = project_footprint(source, lambda xy: engine.planar_metric_points(cal, xy, origin),
                                             inverse, planar=True, tolerance_cm=tolerance_cm)
-            except FootprintError:
+            except (FootprintError, shapely.GEOSException):
                 pass
     status = ('partial_measurement_domain' if partial else
               'planar_coordinate_chart' if planar else 'sampled_coordinate_chart')
@@ -215,6 +217,8 @@ def measurement_footprint(calibration, source, origin, *, engine=None, tolerance
 
 def clipped_voronoi(footprint, sites):
     """Clip one cell per distinct in-domain observation; duplicates are explicitly unassigned."""
+    if not footprint.is_valid:
+        raise FootprintError('invalid_voronoi_footprint')
     points = np.asarray(sites, dtype=float).reshape(-1, 2)
     cells = [None] * len(points)
     valid = np.flatnonzero(np.isfinite(points).all(axis=1))
@@ -223,10 +227,50 @@ def clipped_voronoi(footprint, sites):
     if len(unique) == 1:
         cells[valid[indices[0]]] = footprint
     elif len(unique) > 1:
-        raw = shapely.voronoi_polygons(shapely.MultiPoint(unique), extend_to=footprint.envelope, ordered=True)
-        for index, geometry in zip(valid[indices], shapely.intersection(raw.geoms, footprint)):
+        tolerance = 1.e-7 * max(1., footprint.area)
+        try:
+            raw = shapely.voronoi_polygons(shapely.MultiPoint(unique), extend_to=footprint.envelope, ordered=True)
+            clipped = shapely.intersection(raw.geoms, footprint)
+        except shapely.GEOSException:
+            clipped = None
+        if (clipped is None or len(clipped) != len(unique) or not shapely.is_valid(clipped).all()
+                or abs(float(shapely.area(clipped).sum()) - footprint.area) > tolerance):
+            clipped = _clip_bisector_cells(footprint, unique, tolerance)
+        for index, geometry in zip(valid[indices], clipped):
             cells[index] = _polygonal(geometry)
     return cells
+
+
+def _clip_bisector_cells(footprint, sites, tolerance):
+    """Rebuild problematic cells from their bisectors, preserving the measurement footprint."""
+    envelope = np.asarray(footprint.envelope.exterior.coords)[:-1]
+    cells = []
+    for i, site in enumerate(sites):
+        polygon = envelope.copy()
+        for other in np.delete(sites, i, axis=0):
+            normal = other - site
+            normal /= np.linalg.norm(normal)
+            distances = ((site + other) / 2. - polygon) @ normal
+            after = np.roll(polygon, -1, axis=0)
+            next_distances = np.roll(distances, -1)
+            crossing = (distances > 0) & (next_distances < 0) | (distances < 0) & (next_distances > 0)
+            cut = polygon[crossing] + ((after - polygon)[crossing] *
+                (distances[crossing] / (distances - next_distances)[crossing])[:, None])
+            index = np.flatnonzero(crossing)
+            polygon = np.insert(polygon, index + 1, cut, axis=0)
+            polygon = polygon[np.insert(distances >= 0, index + 1, True)]
+            if len(polygon) < 3:
+                break
+        cells.append(Polygon(polygon) if len(polygon) >= 3 else Polygon())
+    try:
+        clipped = shapely.intersection(cells, footprint, grid_size=1.e-8)
+        coverage = float(shapely.area(shapely.union_all(clipped, grid_size=1.e-8)))
+    except shapely.GEOSException as error:
+        raise FootprintError('invalid_voronoi_partition') from error
+    if (not shapely.is_valid(clipped).all() or abs(coverage-footprint.area) > tolerance
+            or abs(float(shapely.area(clipped).sum()) - coverage) > tolerance):
+        raise FootprintError('invalid_voronoi_partition')
+    return clipped
 
 
 def signed_boundary_distances(polygon, sites):

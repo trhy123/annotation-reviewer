@@ -437,6 +437,7 @@ class SaveButtonsTests(unittest.TestCase):
                 store.save(rows())
             with SettingsRoundtripTests.window(self, root/'settings.ini') as window, \
                  patch.object(window, 'schedule_recovery_snapshot'), \
+                 patch.object(window, 'confirm_boutlist_update', return_value=False), \
                  patch('ui.operations.file.QMessageBox.question', return_value=QMessageBox.No), \
                  patch('ui.operations.file.QMessageBox.information'), \
                  patch('ui.operations.file.QMessageBox.critical') as failed:
