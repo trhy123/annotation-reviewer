@@ -673,8 +673,9 @@ def ensure_settings_ini() -> None:
         "display/axis_label_outline_width": "0.5",
         "display/metric_grid_enabled": "0",
         "display/metric_grid_color": "255,255,255",
-        "display/metric_grid_width": "1.0",
-        "display/metric_grid_alpha": "120",
+        "display/metric_grid_width": "1.5",
+        "display/metric_grid_opacity_percent": "80",
+        "display/metric_grid_alpha": "204",
         "display/metric_grid_style": "solid",
         "display/metric_grid_size_cm": "5.0",
         "display/metric_grid_outline_width": "0.0",
@@ -778,6 +779,11 @@ def ensure_settings_ini() -> None:
             defaults['display/hud_'+name+'_'+field] = str(value)
     settings.remove("ui/command_panel_max_height")
     settings.remove("display/overlay_export_backend")
+    if settings.contains('display/metric_grid_alpha'):
+        from core.display_settings import legacy_qt_alpha_to_opacity_percent
+
+        defaults['display/metric_grid_opacity_percent'] = str(
+            legacy_qt_alpha_to_opacity_percent(settings.value('display/metric_grid_alpha')))
     for key, value in defaults.items():
         if settings.value(key, None) is None:
             settings.setValue(key, value)

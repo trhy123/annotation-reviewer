@@ -10,8 +10,8 @@ from PySide6.QtWidgets import QFormLayout, QHBoxLayout, QPlainTextEdit, QRubberB
 from app.i18n import tr
 from core.annotation_geometry import registered_annotation_rows
 from core.camera_geometry import camera_geometry_fingerprint, saved_camera_motion
-from core.scale_calibration import calibration_to_json_value, normalize_calibration
-from ui.widgets import QComboBox, QDialog, QLabel, QLineEdit, QPushButton
+from core.scale_calibration import RulerObservationError, calibration_to_json_value, normalize_calibration
+from ui.widgets import QCheckBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton
 
 
 class GeometryReviewDialog(QDialog):
@@ -35,6 +35,9 @@ class GeometryReviewDialog(QDialog):
         self.status = QLabel()
         self.status.setWordWrap(True)
         body.addWidget(self.status)
+        self.preview_hint = QLabel(tr('A valid candidate is previewed on the main canvas. This window is for choosing a model and reviewing diagnostics; previewing does not change the saved calibration.'))
+        self.preview_hint.setWordWrap(True)
+        body.addWidget(self.preview_hint)
         modes = QHBoxLayout()
         body.addLayout(modes)
         self.model = QComboBox(self)
@@ -77,9 +80,11 @@ class GeometryReviewDialog(QDialog):
             self.extents.addItem(tr(label), key)
         self.extents.activated.connect(self.select_extent)
         self.form.addRow(self.extents)
-        self.ruler_preset = QPushButton(tr('Use first-tick estimate'), self)
-        self.ruler_preset.clicked.connect(self.use_ruler_preset)
-        self.form.addRow(self.ruler_preset)
+        self.cross_axis_assumption = QCheckBox(tr('Equal cross scale at first tick'))
+        self.cross_axis_assumption.setChecked(window.scale_ruler_assumption_default())
+        self.cross_axis_assumption.setToolTip(tr('Assume that the perpendicular scale at the first tick equals the along-ruler scale there.'))
+        self.cross_axis_assumption.stateChanged.connect(self.mode_changed)
+        self.form.addRow(self.cross_axis_assumption)
         self.locate = QComboBox(self)
         self.locate.activated.connect(self.locate_ruler)
         self.form.addRow(self.locate)
@@ -125,21 +130,31 @@ class GeometryReviewDialog(QDialog):
         self.mode_changed()
 
     def mode_changed(self):
-        key = self.model.currentData()
-        planar = key in ('auto', 'uniform', 'affine', 'homography')
-        for name, field in self.inputs.items():
-            visible = (name == 'roi' and key in ('auto', 'uniform', 'affine', 'homography', 'restricted', 'local_field')
-                       or name in ('direction', 'sigma') and key in ('ruler_1d', 'restricted')
-                       or name in ('angle', 'scale', 'reference', 'basis') and key == 'restricted'
-                       or name in ('click_sigma_px', 'length_rel_tol', 'angle_deg_tol', 'model_disagreement_rel') and planar)
-            self.form.setRowVisible(field, visible)
-        self.form.setRowVisible(self.extents, self.inputs['roi'].isVisibleTo(self))
-        self.form.setRowVisible(self.ruler_preset, key == 'restricted')
+        self.set_field_visibility(self.solve_mode())
         self.schedule()
 
+    def solve_mode(self):
+        mode = self.model.currentData()
+        return self.reviewer.automatic_scale_review_mode() if mode == 'auto' else mode
+
+    def set_field_visibility(self, key):
+        planar = key in ('auto', 'uniform', 'affine', 'homography')
+        use_assumption = bool(self.cross_axis_assumption.isChecked())
+        for name, field in self.inputs.items():
+            advanced_cross = name in ('angle', 'scale', 'reference', 'basis') and key == 'restricted' and not use_assumption
+            visible = (name == 'roi' and key in ('auto', 'uniform', 'affine', 'homography', 'restricted', 'local_field')
+                       or name in ('direction', 'sigma') and key in ('ruler_1d', 'restricted')
+                       or advanced_cross
+                       or name in ('click_sigma_px', 'length_rel_tol', 'angle_deg_tol', 'model_disagreement_rel') and planar)
+            self.form.setRowVisible(field, visible)
+        self.form.setRowVisible(self.extents, self.form.isRowVisible(self.inputs['roi']))
+        self.form.setRowVisible(self.cross_axis_assumption, key == 'restricted')
+
     def settings(self):
-        return {name: (field.currentIndex() if isinstance(field, QComboBox) else field.text())
-                for name, field in self.inputs.items()}
+        values = {name: (field.currentIndex() if isinstance(field, QComboBox) else field.text())
+                  for name, field in self.inputs.items()}
+        values['cross_axis_equal_first_tick'] = self.cross_axis_assumption.isChecked()
+        return values
 
     def evidence_key(self):
         return self.reviewer.geometry_review_key(), self.model.currentData(), tuple(self.settings().items())
@@ -168,28 +183,27 @@ class GeometryReviewDialog(QDialog):
             w.begin_scale_edit()
             self.owns_scale_edit = True
 
-    def use_ruler_preset(self):
-        try:
-            fields = self.reviewer.scale_ruler_preset(float(self.inputs['sigma'].text()))
-        except (ValueError, ArithmeticError) as exc:
-            self.diagnostics.setPlainText(tr(str(exc)))
-            return
-        for name, value in fields.items():
-            self.inputs[name].setText(str(value))
-
     def locate_ruler(self, index):
+        if index <= 0:
+            return
         identity = self.locate.itemData(index)
         self.locate.setCurrentIndex(0)
         if identity is None or not self.owns_project():
             return
+        line_id, point_index = identity if isinstance(identity, tuple) else (identity, None)
         self.open_rulers()
         w = self.reviewer
         for i, line in enumerate(w.scale_pending_bars):
-            if line['id'] == identity:
+            if line['id'] == line_id:
                 w.scale_selected_lines = [i]
-                w.scale_selected_point = None
-                w.show_frame(int(line.get('placement_frame') or line.get('reference_frame') or w.current_frame))
-                w.refresh_scale_bar_overlay()
+                w.scale_selected_point = (i, int(point_index)) if point_index is not None else None
+                observations = line.get('raw_observations') or []
+                observed = observations[int(point_index)] if point_index is not None and int(point_index) < len(observations) else None
+                observed = observed or {}
+                frame = (observed.get('source_observation_frame') or observed.get('frame')
+                         or line.get('placement_frame') or line.get('reference_frame') or w.current_frame)
+                w.show_frame(int(frame))
+                w.refresh_scale_bar_overlay(interactive=True)
                 break
 
     def select_extent(self, index):
@@ -240,8 +254,11 @@ class GeometryReviewDialog(QDialog):
         self.signature = self.evidence_key()
         self.preview = None
         mode = self.model.currentData()
+        solve_mode = self.solve_mode()
+        self.set_field_visibility(solve_mode)
         active = w.current_committed_scale_calibration()
         details, proposed, camera = [], None, None
+        failed_ruler_point = None
         ready = False
         if mode == 'saved':
             if self.report:
@@ -271,16 +288,24 @@ class GeometryReviewDialog(QDialog):
                     if not ready:
                         details.append(tr('Camera can be previewed. Re-register the rulers from their source observations before applying.'))
                 else:
-                    proposed, result = w.solve_scale_review(mode, self.settings())
+                    if mode == 'auto':
+                        details.append(tr('Auto recommends: {model}', model=tr({
+                            'restricted': 'Ruler-based 2D', 'uniform': 'Uniform', 'ruler_1d': 'Ruler 1D',
+                            'auto': 'compare 2-D models'}.get(solve_mode, solve_mode))))
+                    if solve_mode == 'restricted' and self.cross_axis_assumption.isChecked():
+                        try:
+                            preset = w.scale_ruler_preset(float(self.inputs['sigma'].text()))
+                            details.append(tr('Default transverse assumption: equal scale at the first tick; angle {angle:.3f}°, scale {scale:.4g} px/cm, reference ({x}, {y}).',
+                                angle=preset['angle'], scale=preset['scale'],
+                                x=preset['reference'].split(',')[0].strip(),
+                                y=preset['reference'].split(',')[1].strip()))
+                            if preset.get('provisional'):
+                                details.append(tr(str(preset['basis'])))
+                        except (ValueError, ArithmeticError) as exc:
+                            details.append(tr(str(exc)))
+                    proposed, result = w.solve_scale_review(solve_mode, self.settings())
                     ready = proposed is not None
                     details.extend(self.fit_details(result))
-                    if not ready and mode in ('affine', 'homography', 'uniform'):
-                        candidate = result.get('candidates', {}).get(mode, {})
-                        if candidate.get('domain_valid'):
-                            matrix = candidate['matrix_px_to_cm']
-                            proposed = normalize_calibration(dict(type=mode, matrix_px_to_cm=matrix, lines=[],
-                                mean=1. / np.linalg.norm(np.asarray(matrix)[:2, 0]),
-                                measurement_roi_px=result.get('measurement_roi_px')))
                 if proposed is not None or camera is not None or mode == 'previous':
                     self.preview = dict(calibration=proposed, camera=camera, ready=ready)
                     if camera is not None:
@@ -288,34 +313,46 @@ class GeometryReviewDialog(QDialog):
                         motion.key = ('geometry-review', camera_geometry_fingerprint(camera))
                         self.preview['motion'] = motion
             except (TypeError, ValueError, ArithmeticError, np.linalg.LinAlgError) as exc:
-                details.append(tr(str(exc)))
+                if isinstance(exc, RulerObservationError):
+                    failed_ruler_point = (exc.ruler_id, exc.point_index)
+                    details.append(tr('{ruler} point {point} · total {total:.3f} px · along {along:.3f} px · off-line {off_line:.3f} px · 3σ limit {limit:.3f} px',
+                                      ruler=exc.ruler_id, point=exc.point_index + 1, total=exc.total_px,
+                                      along=exc.along_px, off_line=exc.off_line_px, limit=exc.limit_px))
+                else:
+                    details.append(tr(str(exc)))
                 ready = False
                 self.preview = None
         evidence, _ = w.scale_review_observations()
         if self.preview is not None and isinstance(proposed, dict):
-            if mode == 'restricted':
+            if solve_mode == 'restricted':
                 details.append(tr('Cross-axis assumption: {basis}', basis=proposed['cross_scale_basis']))
-            elif mode == 'uniform' and len(evidence) == 1:
+            elif solve_mode == 'uniform' and len(evidence) == 1:
                 details.append(tr('Uniform assumes equal scale in both directions across the measurement area.'))
         ids = {bar['id'] for bar in evidence}
         bars = w.scale_pending_bars if w.scale_edit_active else evidence + (
             active.get('excluded_lines', []) if isinstance(active, dict) else [])
         with QSignalBlocker(self.locate):
             self.locate.clear()
-            self.locate.addItem(tr('Locate ruler'), None)
+            self.locate.addItem(tr('Locate ruler/point'), None)
             for bar in bars:
                 key = bar['id']
                 self.locate.addItem(key if key in ids else tr('{ruler} (excluded)', ruler=key), key)
-        self.locate.setVisible(bool(bars))
+            if failed_ruler_point is not None:
+                self.locate.addItem(tr('Locate {ruler} point {point} (residual too high)',
+                                       ruler=failed_ruler_point[0], point=failed_ruler_point[1] + 1),
+                                    failed_ruler_point)
+        self.locate.setVisible(bool(bars) or failed_ruler_point is not None)
         details.append(tr('Rulers in fit: {ids}', ids=', '.join(bar['id'] for bar in evidence) or '—'))
         self.diagnostics.setPlainText('\n'.join(str(line) for line in details))
         saved = w.scale_model_name(active)
-        candidate = w.scale_model_name(proposed) if self.preview else tr('Active geometry')
-        self.status.setText(tr('Active: {active} · Preview: {candidate}', active=saved, candidate=candidate))
+        candidate = w.scale_model_name(proposed) if self.preview else tr('Active geometry shown')
+        self.status.setText(tr('Active: {active} · Main canvas preview: {candidate}', active=saved, candidate=candidate))
         if self.preview is not None:
             self.summary.setText(self.preview_summary(ready))
+        elif mode == 'saved':
+            self.summary.setText(tr('Choose a model to preview it on the main canvas.'))
         else:
-            self.summary.setText(tr('Preview a model, then apply to change the active geometry.'))
+            self.summary.setText(tr('No candidate preview. The main canvas shows the active geometry. Correct the evidence or select another model.'))
         self.confirm_button.setEnabled(ready)
         w.refresh_geometry_review_preview()
 
@@ -339,10 +376,10 @@ class GeometryReviewDialog(QDialog):
 
     def preview_summary(self, ready):
         if not ready:
-            return tr('Diagnostic preview. Resolve the evidence or choose a usable model before applying.')
+            return tr('Diagnostic candidate is shown on the main canvas when mathematically drawable. It cannot be applied until the listed issues are resolved.')
         rows = self.session.working_df
         if rows.empty:
-            return tr('Preview only. Apply selection can change research coordinates.')
+            return tr('Preview is shown on the main canvas only. Apply selection commits a new geometry revision and may change research coordinates.')
         frames = np.sort(rows['frame'].dropna().unique())
         centers = frames[np.linspace(0, len(frames) - 1, min(4, len(frames)), dtype=int)]
         chosen = (centers[:, None] + np.array([-1, 0, 1])).ravel()
@@ -351,7 +388,7 @@ class GeometryReviewDialog(QDialog):
         camera = w.compact_camera_state()
         metadata = dict(self.session.metadata, info_points=w.compact_session_metadata(), camera_anchor_keyframes=camera)
         try:
-            old, _ = registered_annotation_rows(subset, dict(metadata, scale_calibration=w.compact_scale_calibration()))
+            old, old_contract = registered_annotation_rows(subset, dict(metadata, scale_calibration=w.compact_scale_calibration()))
             updated, contract = registered_annotation_rows(subset, dict(metadata,
                 scale_calibration=calibration_to_json_value(self.preview['calibration']),
                 camera_anchor_keyframes=self.preview['camera'] if self.preview['camera'] is not None else camera))
@@ -379,9 +416,10 @@ class GeometryReviewDialog(QDialog):
                 return f'{max(values):.4g}' if len(values) else '—'
 
             shifts = np.linalg.norm(after[valid] - before[valid], axis=1)
-            qc = ', '.join(f'{tr(status)} {n}' for status, n in contract['qc'].items())
-            return tr('Sample: {count} rows · {qc}. Maximum changes for valid pairs: position {position} cm ({points}), distance {distance} cm ({pairs}), speed {speed} cm/s ({steps}).',
-                      count=len(subset), qc=qc, position=maximum(shifts), points=len(shifts),
+            counts = [', '.join(f'{tr(status)} {n}' for status, n in item['qc'].items())
+                      for item in (old_contract, contract)]
+            return tr('Sample of {count} rows · Active {before} → Preview {after}. Maximum changes for valid pairs · Position {position} cm ({points}), distance {distance} cm ({pairs}), speed {speed} cm/s ({steps}).',
+                      count=len(subset), before=counts[0], after=counts[1], position=maximum(shifts), points=len(shifts),
                       distance=maximum(distances), pairs=len(distances), speed=maximum(speeds), steps=len(speeds))
         except (TypeError, ValueError, KeyError, ArithmeticError):
             return tr('Preview only. Apply selection can change research coordinates.')

@@ -184,7 +184,7 @@ WINDOW_HELP = {
     'metric_grid_check': 'Show a metric grid using the current spatial calibration.',
     'metric_grid_color_btn': 'Choose the metric grid line color.',
     'metric_grid_width_spin': 'Width of metric grid lines in display pixels.',
-    'metric_grid_alpha_spin': 'Metric grid opacity from 0 (transparent) to 255 (opaque).',
+    'metric_grid_opacity_spin': 'Opacity percentage, not Qt alpha: 0% is transparent, 100% is opaque. 80 means 80% opacity (Qt alpha 204/255). Use 75-90% for visible grid lines.',
     'metric_grid_style_combo': 'Choose solid, dashed, dotted or dash-dot grid lines.',
     'metric_grid_size_spin': 'Grid cell spacing in centimeters. Requires a valid spatial scale.',
     'metric_grid_outline_spin': 'Outline width around metric grid lines.',

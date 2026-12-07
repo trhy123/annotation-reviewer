@@ -46,6 +46,41 @@ class ScaleRevisionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             scale.fit_ruler_line(line, positive_direction_px=[1, 0])
 
+    def test_ruler_residual_identifies_the_specific_tick(self):
+        line = dict(id='L1', points=[[0, 0], [50, 10], [100, 0]], segments_cm=[5, 5])
+        with self.assertRaisesRegex(ValueError, r'L1 point 2: combined residual .* off-line .* 3-sigma limit'):
+            scale.fit_ruler_line(line, positive_direction_px=[1, 0], click_sigma_px=.5)
+
+    def test_grid_opacity_percent_migrates_legacy_alpha(self):
+        from core.display_settings import legacy_qt_alpha_to_opacity_percent, opacity_percent_to_qt_alpha
+        self.assertEqual(legacy_qt_alpha_to_opacity_percent(120), 80)
+        self.assertEqual(legacy_qt_alpha_to_opacity_percent(0), 0)
+        self.assertEqual(legacy_qt_alpha_to_opacity_percent(255), 100)
+        self.assertEqual(opacity_percent_to_qt_alpha(80), 204)
+        self.assertEqual(opacity_percent_to_qt_alpha(0), 0)
+        self.assertEqual(opacity_percent_to_qt_alpha(100), 255)
+
+    def test_default_cross_axis_estimate_uses_first_interval_when_fit_needs_correction(self):
+        line = dict(id='L1', points=[[10, 10], [60, 18], [110, 10], [160, 10]], segments_cm=[5, 5, 7])
+        preset = scale.ruler_cross_axis_preset(line, click_sigma_px=.5)
+        self.assertTrue(preset['provisional'])
+        self.assertAlmostEqual(preset['scale_px_per_cm'], 10.)
+        self.assertAlmostEqual(preset['angle_deg'], -90.)
+        self.assertEqual(preset['reference_px'], [10., 10.])
+
+    def test_ruler_fit_reports_off_line_click_after_normalization(self):
+        line = dict(id='L1', points=[[10, 10], [60, 18], [110, 10], [160, 10]], segments_cm=[5, 5, 5])
+        with self.assertRaisesRegex(ValueError, r'L1 point 2: combined residual .* off-line .* 3-sigma limit'):
+            scale.fit_ruler_line(line, positive_direction_px=[1, 0], click_sigma_px=.5)
+
+    def test_raw_click_points_survive_repeated_line_normalization(self):
+        original = [[10, 10], [60, 18], [110, 10], [160, 10]]
+        normalized = scale.normalize_line(dict(id='L1', points=original, segments_cm=[5, 5, 5]))
+        self.assertNotEqual(normalized['points'][1], original[1])
+        self.assertEqual(normalized['raw_click_points'], original)
+        again = scale.normalize_line(normalized)
+        self.assertEqual(again['raw_click_points'], original)
+
 
 from core.camera_geometry import CAMERA_ENGINE_V2, CAMERA_REVIEW_POLICY, saved_camera_motion
 

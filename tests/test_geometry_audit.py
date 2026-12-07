@@ -349,6 +349,82 @@ class GeometryGuiTests(unittest.TestCase):
         self.app.processEvents()
         self.assertFalse(isValid(self.window))
 
+    def test_auto_three_tick_review_defaults_to_an_explicit_transverse_assumption(self):
+        w = self.window
+        w.session.width, w.session.height = 320, 240
+        w.begin_scale_edit()
+        w.scale_pending_bars = [dict(id='L1', points=[[40., 25.], [40., 145.], [40., 195.]],
+                                     lengths_cm=[dict(segment=0, cm=15.), dict(segment=1, cm=5.)],
+                                     reference_frame=1)]
+        count = len(w.session.commands)
+        self.assertFalse(w.apply_scale_edit())
+        dialog = w._geometry_review_dialog
+        self.assertEqual(dialog.model.currentData(), 'restricted')
+        self.assertTrue(dialog.cross_axis_assumption.isChecked())
+        self.assertFalse(dialog.form.isRowVisible(dialog.inputs['scale']))
+        self.assertTrue(dialog.confirm_button.isEnabled(), dialog.diagnostics.toPlainText())
+        self.assertEqual(dialog.preview['calibration']['cross_scale_assumption'], 'equal_at_first_tick')
+        self.assertEqual(len(w.session.commands), count)
+        dialog.cross_axis_assumption.setChecked(False)
+        self.assertTrue(dialog.form.isRowVisible(dialog.inputs['scale']))
+        dialog.select_model('ruler_1d')
+        dialog.recalculate()
+        self.assertEqual(dialog.preview['calibration']['type'], 'ruler_1d')
+        dialog.reject()
+        self.assertEqual(len(w.session.commands), count)
+
+    def test_off_line_tick_is_retained_and_can_be_located_in_its_observation_frame(self):
+        w = self.window
+        w.session.width, w.session.height = 320, 240
+        w.begin_scale_edit()
+        line = dict(id='L1', points=[[20., 20.], [70., 20.], [120., 20.]],
+                    lengths_cm=[dict(segment=0, cm=5.), dict(segment=1, cm=5.)],
+                    reference_frame=1, placement_frame=1)
+        w.scale_pending_bars = [line]
+        w.current_frame = 6
+        self.assertTrue(w.move_scale_point_to(0, 1, 70., 30., source_point=(70., 30.)))
+        self.assertEqual(line['points'][1], [70., 20.])
+        self.assertEqual(line['raw_click_points'][1], [70., 30.])
+        self.assertEqual(line['raw_observations'][1]['frame'], 6)
+        dialog = w.open_geometry_review('restricted')
+        self.assertFalse(dialog.confirm_button.isEnabled())
+        self.assertIn('L1', dialog.diagnostics.toPlainText())
+        self.assertIn('10.000', dialog.diagnostics.toPlainText())
+        self.assertIsNone(dialog.preview)
+        with patch.object(w, 'show_frame', wraps=w.show_frame) as seek:
+            point_choice = next(i for i in range(dialog.locate.count()) if dialog.locate.itemData(i) == ('L1', 1))
+            dialog.locate.activated.emit(point_choice)
+            seek.assert_called_with(6)
+        self.assertEqual(w.scale_selected_point, (0, 1))
+        self.assertTrue(w.move_scale_point_to(0, 1, 70., 20., source_point=(70., 20.)))
+        dialog.recalculate()
+        self.assertTrue(dialog.confirm_button.isEnabled(), dialog.diagnostics.toPlainText())
+        dialog.reject()
+
+    def test_endpoint_reflow_keeps_middle_evidence_in_its_source_frame(self):
+        w = self.window
+        w.session.total_frames, w.session.width, w.session.height = 3, 320, 240
+        w.load_camera_motion_from_working_df(compact_override=dict(
+            enabled=True, model='translation', anchor_count=1, geometry_engine_version=CAMERA_ENGINE_V2,
+            keyframes={'1': [[30., 30.]], '3': [[40.5, 35.25]]}))
+        w.current_frame = 1
+        w.begin_scale_edit()
+        w.add_scale_bar()
+        line = w.scale_pending_bars[0]
+        mid = np.mean(line['points'], axis=0).tolist()
+        line['points'].insert(1, mid)
+        line['raw_observations'].insert(1, w.geometry_observation(mid))
+        w.current_frame = 3
+        x, y = line['points'][0]
+        self.assertTrue(w.move_scale_point_to(0, 0, x, y + 1.))
+        click = line['raw_observations'][1]
+        self.assertEqual(click['frame'], 3)
+        self.assertEqual(click['derived'], 'endpoint_move')
+        np.testing.assert_allclose(click['source_px'], np.add(line['points'][1], [10.5, 5.25]))
+        registered, = w.scale_lines_at_reference([line], strict=True)
+        np.testing.assert_allclose(registered['points'], line['points'])
+        w.cancel_scale_edit()
+
     def test_short_scale_controls_fit_four_rows_in_the_actual_edit_panel(self):
         from PySide6.QtCore import QPoint
         from PySide6.QtWidgets import QGridLayout
@@ -468,12 +544,15 @@ class GeometryGuiTests(unittest.TestCase):
         w.review_planar_scale(interactive=True)
         dialog = w._geometry_review_dialog
         self.assertEqual(dialog.windowModality(), Qt.WindowModality.NonModal)
+        dialog.select_model('affine')
         dialog.recalculate()
         self.assertFalse(dialog.confirm_button.isEnabled())
+        self.assertIsNone(dialog.preview)
         self.assertIn('a', dialog.diagnostics.toPlainText())
         self.assertFalse(w.apply_scale_edit())
         self.assertEqual(w.session.scale_calibration, 10.)
         w.scale_pending_bars.append(dict(id='b', points=[[10., 10.], [10., 110.]], length_cm=10.))
+        dialog.select_model('auto')
         dialog.recalculate()
         self.assertTrue(dialog.isVisible())
         self.assertTrue(dialog.confirm_button.isEnabled())
@@ -483,7 +562,7 @@ class GeometryGuiTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(len(w.session.commands), before)
         self.assertTrue(dialog.isVisible())
-        self.assertFalse(dialog.confirm_button.isEnabled())
+        self.assertEqual(dialog.solve_mode(), 'uniform')
         dialog.reject()
         self.assertEqual(w.session.scale_calibration, 10.)
 
@@ -641,7 +720,9 @@ class GeometryGuiTests(unittest.TestCase):
         points = [[20., 30.], [20., 180.], [20., 245.]]
         window.scale_pending_bars = [dict(id='r', points=points, reference_frame=1,
             lengths_cm=[dict(segment=0, cm=15.), dict(segment=1, cm=5.)])]
-        self.assertTrue(window.apply_scale_edit())
+        window.scale_model_combo.setCurrentIndex(window.scale_model_combo.findData('ruler_1d'))
+        self.assertFalse(window.apply_scale_edit())
+        self.assertTrue(window._geometry_review_dialog.apply_choice())
         ruler = window.session.scale_calibration
         self.assertEqual(ruler['geometry_engine_version'], 'ruler-line-v2')
         np.testing.assert_allclose(ruler_axis_positions(ruler, points), [0, 15, 20], atol=1e-9)
@@ -653,6 +734,7 @@ class GeometryGuiTests(unittest.TestCase):
         window.review_ruler_btn.click()
         dialog = window._geometry_review_dialog
         dialog.select_model('restricted')
+        dialog.cross_axis_assumption.setChecked(False)
         for key in ('sigma', 'angle', 'scale', 'reference', 'basis', 'roi'):
             dialog.inputs[key].setText(settings[key])
         dialog.recalculate()
@@ -665,6 +747,12 @@ class GeometryGuiTests(unittest.TestCase):
         plane = reopened.scale_calibration
         self.assertEqual(plane['geometry_engine_version'], 'restricted-ruler-v2')
         self.assertEqual(plane['cross_scale_basis'], 'Synthetic assumption')
+        self.assertEqual(plane['cross_scale_assumption'], 'measured')
+        dialog = window.open_geometry_review('restricted')
+        self.assertFalse(dialog.cross_axis_assumption.isChecked())
+        self.assertEqual(float(dialog.inputs['scale'].text()), 10.)
+        self.assertEqual(dialog.inputs['basis'].text(), 'Synthetic assumption')
+        dialog.reject()
         metric = pixels_to_metric(plane, np.array([*points, [500., 500.]]), origin_px=(20., 30.))
         np.testing.assert_allclose(metric[:3, 1], [0., 15., 20.], atol=1e-9)
         self.assertTrue(np.isnan(metric[3]).all())
@@ -751,13 +839,20 @@ class GeometryGuiTests(unittest.TestCase):
         dialog = w._geometry_review_dialog
         self.assertEqual(dialog.model.currentData(), 'uniform')
         self.assertTrue(dialog.confirm_button.isEnabled())
+        self.assertIn('both directions', dialog.diagnostics.toPlainText())
         dialog.reject()
         w.scale_model_combo.setCurrentIndex(w.scale_model_combo.findData('ruler_1d'))
-        self.assertEqual(w.selected_scale_fit()['type'], 'ruler_1d')
+        self.assertFalse(w.apply_scale_edit())
+        dialog = w._geometry_review_dialog
+        self.assertEqual(dialog.preview['calibration']['type'], 'ruler_1d')
+        dialog.reject()
         w.scale_pending_bars += [dict(line, id='b', points=[[10., 10.], [10., 110.]]),
                                  dict(line, id='c', points=[[10., 10.], [70., 90.]])]
         w.scale_model_combo.setCurrentIndex(0)
-        self.assertEqual(w.selected_scale_fit()['type'], 'uniform')
+        self.assertFalse(w.apply_scale_edit())
+        dialog = w._geometry_review_dialog
+        self.assertEqual(dialog.preview['calibration']['type'], 'uniform')
+        dialog.reject()
         w.cancel_scale_edit()
 
     def test_gui_fixed_field_is_an_explicit_scale_revision(self):

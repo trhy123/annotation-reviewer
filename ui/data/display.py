@@ -1,6 +1,7 @@
 from __future__ import annotations
 from PySide6.QtWidgets import QCheckBox as _I18nNativeQCheckBox
 from app.i18n import tr
+from core.display_settings import legacy_qt_alpha_to_opacity_percent, opacity_percent_to_qt_alpha
 from app.constants import PERFORMANCE_DEFAULTS
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import Qt, QProcess, QTimer, QSettings
@@ -293,21 +294,21 @@ class DataDisplayMixin:
         self.metric_grid_color_btn = QPushButton(tr("Grid color"))
         self.metric_grid_color_btn.clicked.connect(lambda: self.pick_plain_color("metric_grid"))
         self.update_color_button(self.metric_grid_color_btn, self.metric_grid_color)
-        self.metric_grid_width_spin = dspin(1.0, 0.1, 12.0)
-        self.metric_grid_alpha_spin = spin(120, 0, 255)
+        self.metric_grid_width_spin = dspin(1.5, 0.1, 12.0)
+        self.metric_grid_opacity_spin = spin(80, 0, 100)
         self.metric_grid_style_combo = QComboBox()
         self.metric_grid_style_combo.addItems(["solid", "dash", "dot", "dash-dot"])
         self.metric_grid_style_combo.currentIndexChanged.connect(self.refresh_display)
         self.metric_grid_size_spin = dspin(5.0, 0.001, 1000000.0)
         self.metric_grid_outline_spin = dspin(0.0, 0.0, 8.0)
-        for widget in (self.metric_grid_width_spin, self.metric_grid_alpha_spin, self.metric_grid_size_spin, self.metric_grid_outline_spin):
+        for widget in (self.metric_grid_width_spin, self.metric_grid_opacity_spin, self.metric_grid_size_spin, self.metric_grid_outline_spin):
             widget.valueChanged.connect(self.refresh_display)
         mg.addWidget(self.metric_grid_check, 0, 0)
         mg.addWidget(self.metric_grid_color_btn, 0, 1)
         mg.addWidget(QLabel(tr("Width:")), 0, 2, alignment=Qt.AlignRight)
         mg.addWidget(self.metric_grid_width_spin, 0, 3)
-        mg.addWidget(QLabel(tr("Alpha:")), 0, 4, alignment=Qt.AlignRight)
-        mg.addWidget(self.metric_grid_alpha_spin, 0, 5)
+        mg.addWidget(QLabel(tr("Opacity (%):")), 0, 4, alignment=Qt.AlignRight)
+        mg.addWidget(self.metric_grid_opacity_spin, 0, 5)
         mg.addWidget(QLabel(tr("Size (cm):")), 1, 0, alignment=Qt.AlignRight)
         mg.addWidget(self.metric_grid_size_spin, 1, 1)
         mg.addWidget(QLabel(tr("Style:")), 1, 2, alignment=Qt.AlignRight)
@@ -1832,8 +1833,7 @@ class DataDisplayMixin:
                 (self.axis_tick_min_spacing_spin, "display/axis_tick_min_spacing", 55.0),
                 (self.axis_label_font_spin, "display/axis_label_font_size", 10.0),
                 (self.axis_label_outline_spin, "display/axis_label_outline_width", 0.5),
-                (self.metric_grid_width_spin, "display/metric_grid_width", 1.0),
-                (self.metric_grid_alpha_spin, "display/metric_grid_alpha", 120),
+                (self.metric_grid_width_spin, "display/metric_grid_width", 1.5),
                 (self.metric_grid_size_spin, "display/metric_grid_size_cm", 5.0),
                 (self.metric_grid_outline_spin, "display/metric_grid_outline_width", 0.0),
                 (self.before_trail_frames_spin, "display/trail_before_frames", 500),
@@ -1873,6 +1873,13 @@ class DataDisplayMixin:
                                   (controls['outline'], 'display/hud_'+name+'_outline_width', 2)]
             for widget, key, default in numeric_items:
                 self.set_widget_value_quietly(widget, safe_float(s.value(key, str(default)), float(default)))
+            # New UI uses an unambiguous 0-100 opacity percentage. Older builds
+            # stored Qt alpha in 0-255; preserve custom values and upgrade the
+            # former default (120/255) to the clearer 80% recommended default.
+            opacity_value = s.value('display/metric_grid_opacity_percent', None)
+            if opacity_value is None:
+                opacity_value = legacy_qt_alpha_to_opacity_percent(s.value('display/metric_grid_alpha', 120))
+            self.set_widget_value_quietly(self.metric_grid_opacity_spin, max(0, min(100, safe_int(opacity_value, 80))))
             worker_settings = load_overlay_worker_settings(s)
             self.set_widget_value_quietly(self.overlay_preview_workers_spin, worker_settings.preview_workers)
             self.set_widget_value_quietly(self.overlay_export_workers_spin, worker_settings.export_workers)
@@ -2083,7 +2090,8 @@ class DataDisplayMixin:
             "display/metric_grid_enabled": int(self.metric_grid_check.isChecked()),
             "display/metric_grid_color": self.color_setting(self.metric_grid_color),
             "display/metric_grid_width": f"{float(self.metric_grid_width_spin.value()):.3f}",
-            "display/metric_grid_alpha": int(self.metric_grid_alpha_spin.value()),
+            "display/metric_grid_opacity_percent": int(self.metric_grid_opacity_spin.value()),
+            "display/metric_grid_alpha": opacity_percent_to_qt_alpha(self.metric_grid_opacity_spin.value()),
             "display/metric_grid_style": self.metric_grid_style_combo.currentText().strip().lower(),
             "display/metric_grid_size_cm": f"{float(self.metric_grid_size_spin.value()):.6f}",
             "display/metric_grid_outline_width": f"{float(self.metric_grid_outline_spin.value()):.3f}",
@@ -2706,7 +2714,7 @@ class DataDisplayMixin:
                 [
                     self.metric_grid_color_btn,
                     self.metric_grid_width_spin,
-                    self.metric_grid_alpha_spin,
+                    self.metric_grid_opacity_spin,
                     self.metric_grid_style_combo,
                     self.metric_grid_size_spin,
                     self.metric_grid_outline_spin,

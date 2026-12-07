@@ -169,6 +169,16 @@ def normalize_line(line: Any, *, fallback_id: str | None = None) -> dict[str, An
     points = [point for point in raw_points if point is not None]
     if len(points) < 2:
         return None
+    saved_clicks = line.get('raw_click_points')
+    if isinstance(saved_clicks, (list, tuple)):
+        if len(saved_clicks) == len(raw_points):
+            saved_clicks = [click for click, point in zip(saved_clicks, raw_points) if point is not None]
+        if len(saved_clicks) == len(points):
+            points_before_projection = [(_point(click) or point) for click, point in zip(saved_clicks, points)]
+        else:
+            points_before_projection = points
+    else:
+        points_before_projection = points
     points = _straighten_line_points(points)
     line_id = str(line.get("id", fallback_id or "") or fallback_id or "").strip()
     if not line_id:
@@ -193,10 +203,12 @@ def normalize_line(line: Any, *, fallback_id: str | None = None) -> dict[str, An
                     for i, length in enumerate(pix)
                 ]
     out = {k: copy.deepcopy(v) for k, v in line.items() if k not in {
-        'id', 'points', 'lengths_cm', 'segments_cm', 'segment_cm', 'length_cm', 'fit',
+        'id', 'points', 'raw_click_points', 'lengths_cm', 'segments_cm', 'segment_cm', 'length_cm', 'fit',
         'raw_observations', 'reference_frame', 'placement_frame',
     }}
     out.update(id=line_id, points=points)
+    if not np.allclose(points_before_projection, points, atol=1e-10, rtol=0.):
+        out['raw_click_points'] = points_before_projection
     if lengths:
         out["lengths_cm"] = lengths
     for key in ("reference_frame", "placement_frame"):
@@ -1550,7 +1562,8 @@ def calibration_metric_evidence(value):
                 roi_px=data.get('measurement_roi_px'), field_domain_px=data.get('field_domain_px'),
                 observation_hull_px=calibration_observation_hull(cal),
                 assumptions={key: data[key] for key in ('positive_direction_px', 'cross_direction_px',
-                    'cross_scale_px_per_cm', 'cross_scale_reference_px', 'cross_scale_basis', 'uniform_basis', 'field_anchor_px',
+                    'cross_scale_px_per_cm', 'cross_scale_reference_px', 'cross_scale_basis', 'cross_scale_assumption',
+                    'uniform_basis', 'field_anchor_px',
                     'camera_geometry_fingerprint') if key in data})
 
 
@@ -1711,6 +1724,19 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
     return result
 
 
+class RulerObservationError(ValueError):
+    def __init__(self, ruler_id, point_index, along_px, off_line_px, limit_px):
+        self.ruler_id = ruler_id
+        self.point_index = point_index
+        self.along_px = float(along_px)
+        self.off_line_px = float(off_line_px)
+        self.limit_px = limit_px
+        self.total_px = math.hypot(self.along_px, self.off_line_px)
+        super().__init__(f'{ruler_id} point {point_index + 1}: combined residual {self.total_px:.3f} px '
+                         f'(along {self.along_px:.3f} px, off-line {self.off_line_px:.3f} px) '
+                         f'exceeds the 3-sigma limit {limit_px:.3f} px')
+
+
 def fit_ruler_line(line, *, positive_direction_px, click_sigma_px=1.):
     """Determine the signed along-ruler metric from measured consecutive ticks."""
     normalized = normalize_line(line)
@@ -1734,15 +1760,47 @@ def fit_ruler_line(line, *, positive_direction_px, click_sigma_px=1.):
     if 1 + c * s[-1] <= 1e-9 or a - b * c <= 0 or np.any(np.diff(q) <= 0):
         raise ValueError('The fitted ruler is not monotonic over the observed interval')
     residual = q - (a * s + b) / (1 + c * s)
-    clicks = np.asarray(line['points'], dtype=float)
+    clicks = np.asarray(normalized.get('raw_click_points', normalized['points']), dtype=float)
     if clicks.shape != points.shape or not np.isfinite(clicks).all():
         raise ValueError('Invalid ruler observation')
-    off_line = clicks - points[0] - q[:, None] * np.asarray(fit['unit_px'])
-    if np.max(np.hypot(residual, np.linalg.norm(off_line, axis=1))) > 3 * click_sigma_px:
-        raise ValueError('Ruler observations exceed the declared click uncertainty')
+    axis = np.asarray(fit['unit_px'])
+    raw_delta = clicks - points[0]
+    along_residual = raw_delta @ axis - (a * s + b) / (1 + c * s)
+    off_line = np.abs(raw_delta @ [-axis[1], axis[0]])
+    residual_norm = np.hypot(along_residual, off_line)
+    worst = int(residual_norm.argmax())
+    limit_px = 3 * click_sigma_px
+    if residual_norm[worst] > limit_px:
+        raise RulerObservationError(normalized['id'], worst, abs(along_residual[worst]), off_line[worst], limit_px)
     return dict(fit, positive_direction_px=positive.tolist(), axis_sign=float(np.sign(direction)),
                 click_sigma_px=click_sigma_px, residual_px=residual.tolist(),
                 line=normalized)
+
+
+def ruler_cross_axis_preset(line, *, click_sigma_px=1.):
+    """Suggest a transverse ratio. An incomplete fit supplies only a display estimate."""
+    line = normalize_line(line)
+    if line is None:
+        raise ValueError('A ruler with at least two points is required.')
+    points = np.asarray(line['points'])
+    direction = points[-1] - points[0]
+    length = np.linalg.norm(direction)
+    if length <= 1e-9:
+        raise ValueError('The ruler direction is degenerate.')
+    unit = direction / length
+    try:
+        fit = fit_ruler_line(line, positive_direction_px=direction, click_sigma_px=click_sigma_px)
+        a, b, c = fit['coeff']
+        scale = float(a - b * c)
+        provisional = False
+    except ValueError:
+        first_cm = _length_map(line).get(0)
+        scale = float((points[1] - points[0]) @ unit / first_cm) if first_cm else math.nan
+        provisional = True
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError('A valid first interval is needed for the transverse estimate.')
+    return dict(angle_deg=math.degrees(math.atan2(-unit[0], unit[1])), scale_px_per_cm=scale,
+                reference_px=points[0].tolist(), provisional=provisional)
 
 
 def ruler_line_calibration(line, *, positive_direction_px, click_sigma_px=1.):
@@ -2076,13 +2134,19 @@ def calibration_local_scale_array(value: Any, x: Any, y: Any, fallback: Any = ma
             inside = calibration_measurement_domain(cal, np.column_stack((xx.ravel(), yy.ravel())))
             out[~inside.reshape(out.shape)] = np.nan
         return out
+    return _local_field_scale_array(cal, xx, yy, _local_field_scale_fits(cal),
+                                    calibration_mean_scale(cal, fallback))
+
+
+def _local_field_scale_fits(cal):
     fits = _metric_line_fits(cal)
     # Include isolated known segments as local uniform runs.
     for line in cal.get("lines", []) or []:
         known = _length_map(line); pts = line.get("points", [])
-        covered = ({idx for fit in line_metric_fits(line) for idx in range(fit['start_point'], fit['end_point'])}
+        runs = line_metric_fits(line)
+        covered = ({idx for fit in runs for idx in range(fit['start_point'], fit['end_point'])}
                    if cal.get('geometry_engine_version') == FIXED_LOCAL_FIELD
-                   else {int(f['start_point']) for f in line_metric_fits(line)})
+                   else {int(f['start_point']) for f in runs})
         for idx, cm in known.items():
             if idx in covered:
                 continue
@@ -2094,8 +2158,11 @@ def calibration_local_scale_array(value: Any, x: Any, y: Any, fallback: Any = ma
                 "type": "uniform_1d", "origin_px": p0.tolist(), "unit_px": unit.tolist(),
                 "coeff": [pix / cm, 0.0, 0.0], "length_cm": cm,
             })
+    return fits
+
+
+def _local_field_scale_array(cal, xx, yy, fits, mean):
     if not fits:
-        mean = calibration_mean_scale(cal, fallback)
         return np.full(xx.shape, mean, dtype=float)
     soft_px = float(cal.get('field_softening_px', 24.0))
     weighted = np.zeros(xx.shape, dtype=float); weights = np.zeros(xx.shape, dtype=float)
@@ -2106,7 +2173,6 @@ def calibration_local_scale_array(value: Any, x: Any, y: Any, fallback: Any = ma
         valid = np.isfinite(scale) & (scale > 0) & np.isfinite(weight)
         weighted[valid] += scale[valid] * weight[valid]
         weights[valid] += weight[valid]
-    mean = calibration_mean_scale(cal, fallback)
     out = np.divide(weighted, weights, out=np.full(xx.shape, mean, dtype=float), where=weights > 0)
     out[~np.isfinite(out) | (out <= 0)] = mean
     return out
@@ -2238,16 +2304,20 @@ def pixels_to_metric(value: Any, xy: np.ndarray, *, origin_px: tuple[float, floa
             mapped[~calibration_measurement_domain(cal, pts)] = np.nan
         return mapped
     if cal.get('geometry_engine_version') == FIXED_LOCAL_FIELD:
+        mapped = np.full(pts.shape, np.nan)
         if cal['field_domain_review'] != 'sampled_no_fold' or not _field_domain_mask(cal, np.asarray([origin_px]))[0]:
-            return np.full(pts.shape, np.nan)
-        absolute = _local_field_integral(cal, np.vstack((origin_px, pts)), cal['field_anchor_px'], 64, chunk_size)
-        mapped = absolute[1:] - absolute[0]
+            return mapped
         inside = _field_domain_mask(cal, pts)
-        mapped[~inside] = np.nan
         if inside.any():
-            jac = _field_jacobian(cal, np.vstack((origin_px, pts[inside])))
+            supported, index = np.unique(np.vstack((origin_px, pts[inside])), axis=0, return_inverse=True)
+            absolute = _local_field_integral(cal, supported, cal['field_anchor_px'], 64, chunk_size)
+            jac = _field_jacobian(cal, supported)
             regular = np.isfinite(jac).all(axis=(1, 2)) & (np.linalg.det(jac) > 1e-12)
-            mapped[np.flatnonzero(inside)[~(regular[0] & regular[1:])]] = np.nan
+            index = index.ravel()
+            origin_index, point_indices = index[0], index[1:]
+            if regular[origin_index]:
+                valid = regular[point_indices]
+                mapped[np.flatnonzero(inside)[valid]] = absolute[point_indices[valid]] - absolute[origin_index]
         return mapped
     return _local_field_integral(cal, pts, origin_px, samples, chunk_size)
 
@@ -2256,14 +2326,16 @@ def _local_field_integral(cal, pts, origin_px, samples, chunk_size=20000):
     result = np.full(pts.shape, np.nan, dtype=float)
     ox, oy = float(origin_px[0]), float(origin_px[1])
     n = max(8, int(samples)); t = np.linspace(0.0, 1.0, n + 1)[None, :]
+    fits = _local_field_scale_fits(cal)
+    mean = calibration_mean_scale(cal)
     for start in range(0, len(pts), max(1, int(chunk_size))):
         block = pts[start : start + max(1, int(chunk_size))]
         x = block[:, 0:1]; y = block[:, 1:2]
         xp = ox + (x - ox) * t; yf = np.broadcast_to(y, xp.shape)
-        sx = calibration_local_scale_array(cal, xp, yf)
+        sx = _local_field_scale_array(cal, xp, yf, fits, mean)
         invx = np.divide(1.0, sx, out=np.full_like(sx, np.nan), where=np.isfinite(sx) & (sx > 0))
         yp = oy + (y - oy) * t; xf = np.broadcast_to(x, yp.shape)
-        sy = calibration_local_scale_array(cal, xf, yp)
+        sy = _local_field_scale_array(cal, xf, yp, fits, mean)
         invy = np.divide(1.0, sy, out=np.full_like(sy, np.nan), where=np.isfinite(sy) & (sy > 0))
         result[start:start+len(block), 0] = _trapezoid(invx, xp, axis=1)
         result[start:start+len(block), 1] = _trapezoid(invy, yp, axis=1)

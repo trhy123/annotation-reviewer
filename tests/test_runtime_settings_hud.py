@@ -12,6 +12,42 @@ import test_settings_roundtrip as fixtures
 
 
 class RuntimeSettingsHudTests(unittest.TestCase):
+    def test_startup_does_not_mask_a_custom_legacy_opacity(self):
+        from unittest.mock import patch
+        from app.config import ensure_settings_ini
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'settings.ini'
+            settings = QSettings(str(path), QSettings.IniFormat)
+            settings.setValue('display/metric_grid_alpha', 51)
+            settings.setValue('display/metric_grid_style', 'dot')
+            settings.sync()
+            with patch('app.config.SETTINGS_INI_PATH', path):
+                ensure_settings_ini()
+            settings.sync()
+            self.assertEqual(settings.value('display/metric_grid_opacity_percent', type=int), 20)
+            self.assertEqual(settings.value('display/metric_grid_style'), 'dot')
+
+    def test_grid_opacity_migrates_legacy_values_and_reaches_canvas_and_export(self):
+        for legacy, percent, alpha in ((None, 80, 204), (120, 80, 204), (51, 20, 51), (0, 0, 0), (255, 100, 255)):
+            with self.subTest(legacy=legacy), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / 'settings.ini'
+                settings = QSettings(str(path), QSettings.IniFormat)
+                if legacy is not None:
+                    settings.setValue('display/metric_grid_alpha', legacy)
+                    settings.setValue('display/metric_grid_style', 'dot')
+                settings.sync()
+                with self.window(path) as w:
+                    self.assertEqual(w.metric_grid_opacity_spin.value(), percent)
+                    self.assertEqual(w.metric_grid_style_combo.currentText(), 'solid' if legacy is None else 'dot')
+                    if legacy is None:
+                        self.assertAlmostEqual(w.metric_grid_width_spin.value(), 1.5)
+                    w.session.scale_calibration = 12.
+                    w.metric_grid_check.setChecked(True)
+                    w.refresh_metric_grid_overlay()
+                    self.assertEqual(w.canvas.metric_plane['style']['alpha'], alpha)
+                    self.assertEqual(w.export_metric_grid()['style']['alpha'], alpha)
+                    self.assertEqual(w.display_settings_values()['display/metric_grid_opacity_percent'], percent)
+
     def test_canvas_mode_has_one_selected_button_and_retains_preference_on_cancel(self):
         with tempfile.TemporaryDirectory() as folder, self.window(Path(folder) / 'settings.ini') as w:
             self.assertTrue(w.camera_canvas_fixed_video_check.isChecked())
@@ -57,7 +93,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder,self.window(Path(folder)/'settings.ini') as w:
             w.session.set_video_info('sample.mp4',fps=25,total_frames=9,width=200,height=100)
             w.session.scale_calibration={'type':'uniform','px_per_cm':20,'lines':[
-                {'id':'L1','points':[[10,20],[50,20],[90,20]],'length_cm':4,
+                {'id':'L1','points':[[10,20],[50,20],[90,20]],'segments_cm':[2., 2.],
                  'reference_frame':1,'placement_frame':1}]}
             w.session.scale_px_per_cm=20
             w.camera_motion_keyframes={1:[(30,40)],9:[(42,40)]}
@@ -66,13 +102,15 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
             w.show_frame(6,update_panels=False,frame_override=image)
             w.begin_scale_edit();w.move_scale_point_to(0,1,60,20)
-            self.assertTrue(w.apply_scale_edit())
+            self.assertFalse(w.apply_scale_edit())
+            self.assertTrue(w._geometry_review_dialog.apply_choice())
             line=w.session.scale_calibration['lines'][0]
             self.assertEqual(line['placement_frame'],6);self.assertEqual(line['reference_frame'],1)
             self.assertEqual(line['points'][0],[10.,20.]);self.assertEqual(line['points'][-1],[90.,20.])
             w.show_frame(8,update_panels=False,frame_override=image)
             w.begin_scale_edit();w.move_scale_point_to(0,0,5,20)
-            self.assertTrue(w.apply_scale_edit())
+            self.assertFalse(w.apply_scale_edit())
+            self.assertTrue(w._geometry_review_dialog.apply_choice())
             self.assertEqual(w.session.scale_calibration['lines'][0]['placement_frame'],8)
 
     def test_camera_hud_alias_and_scoped_save_roundtrip(self):
@@ -163,7 +201,8 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             self.assertNotIn('space', w.session.scale_calibration)
             w.begin_scale_edit()
             w.pin_scale_bar_btn.click()
-            self.assertTrue(w.apply_scale_edit())
+            self.assertFalse(w.apply_scale_edit())
+            self.assertTrue(w._geometry_review_dialog.apply_choice())
             self.assertEqual(w.session.scale_calibration.get('space', 'source'), 'source')
             self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 1)
             self.assertEqual(w.session.scale_calibration['lines'][0]['placement_frame'], 4)
