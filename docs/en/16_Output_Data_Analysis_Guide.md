@@ -420,3 +420,5 @@ Prefer `geometry_time_us` or video PTS from the contract. Use a reliable FPS onl
 ### 16.8.5 Bearing relative to a reference marker
 
 Represent the target and Hive/other reference markers in the same Origin coordinate system first. The relative vector is `target_global - reference_global`; its norm gives distance. Bearing can be measured from the global +X axis or from an optional direction line attached to that reference marker. The direction line defines a bearing reference only; it does not create a new coordinate system.
+
+For a frame-limited field analysis, project the observed image footprint through the same Camera, Scale and Origin chain as the tracks. Report the projected visible area separately from the part inside the measurement domain. Local field and legacy ruler results describe areas in their fitted coordinate chart. Where the chart fails its boundary, interior or inverse checks, treat that frame's footprint-dependent indicators as missing. Use the same footprint for boundary distances and clipped Voronoi cells, including holes and disconnected components.

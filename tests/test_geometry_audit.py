@@ -146,8 +146,11 @@ class FixedCalibrationTests(unittest.TestCase):
         roi = np.asarray([[0., 0.], [100., 0.], [100., 100.], [0., 100.]])
         transformed = [dict(line, points=(np.asarray(line['points']) * 2 + 10000).tolist()) for line in lines]
         for bars, corners in ((lines, roi), (transformed, 2 * roi + 10000)):
-            result = fit_planar_calibration(bars, [], pixel_corners=corners)
+            automatic = fit_planar_calibration(bars, [], pixel_corners=corners)
+            self.assertEqual(automatic['status'], 'complex_model_needs_independent_validation')
+            result = fit_planar_calibration(bars, [], pixel_corners=corners, requested='affine')
             self.assertEqual(result['status'], 'constraints_compatible')
+            self.assertEqual(result['validation_level'], 'conditional_minimum_constraints')
             actual = pixels_to_metric(result['calibration'], corners, origin_px=corners[0])
             np.testing.assert_allclose(np.linalg.norm(actual, axis=1), np.linalg.norm(roi @ truth.T, axis=1), atol=1e-9)
 
@@ -374,6 +377,42 @@ class GeometryGuiTests(unittest.TestCase):
         dialog.reject()
         self.assertEqual(len(w.session.commands), count)
 
+    def test_camera_revision_keeps_manual_scale_evidence_in_its_definition_frame(self):
+        from core.camera_geometry import CAMERA_ENGINE_V2, camera_geometry_fingerprint
+        from core.scale_calibration import ruler_line_calibration, restricted_ruler_calibration
+
+        w = self.window
+        camera = dict(enabled=True, model='translation', anchor_count=1, geometry_reference_frame=2,
+                      geometry_engine_version=CAMERA_ENGINE_V2, keyframes={1: [[0., 0.]], 2: [[7., 3.]]})
+        original = dict(id='L1', points=[[40., 25.], [40., 145.], [40., 195.]],
+                        lengths_cm=[dict(segment=0, cm=15.), dict(segment=1, cm=5.)],
+                        reference_frame=1, placement_frame=2,
+                        raw_observations=[dict(frame=1, source_px=[40., 25.]),
+                                          dict(frame=2, source_px=[47., 148.]),
+                                          dict(frame=2, source_px=[47., 198.])])
+        ruler = ruler_line_calibration(original, positive_direction_px=(0., 1.))
+        roi = [[0., 0.], [320., 0.], [320., 240.], [0., 240.]]
+        saved = restricted_ruler_calibration(ruler['ruler_fit'], cross_direction_px=(1., 0.),
+            cross_scale_px_per_cm=12., cross_scale_reference_px=(160., 100.), pixel_corners=roi)
+        saved['cross_scale_assumption'] = 'measured'
+        w.session.scale_calibration = saved
+        preview, ready = w.scale_for_camera_revision(saved, camera)
+        self.assertTrue(ready)
+        self.assertEqual(preview['measurement_roi_px'], roi)
+        self.assertEqual(preview['cross_scale_reference_px'], [160., 100.])
+        self.assertEqual(preview['cross_direction_px'], [1., 0.])
+        self.assertEqual(preview['lines'][0]['reference_frame'], 1)
+        np.testing.assert_allclose(preview['lines'][0]['points'], original['points'])
+        self.assertEqual(preview['camera_geometry_fingerprint'], camera_geometry_fingerprint(camera))
+        self.assertNotIn('camera_geometry_fingerprint', w.current_committed_scale_calibration())
+
+        field = fixed_local_field(dict(type='local_field', lines=[original]), anchor_px=(10., 15.),
+                                  domain_px=(0., 0., 320., 240.))
+        candidate, ready = w.scale_for_camera_revision(field, camera)
+        self.assertTrue(ready)
+        self.assertEqual(candidate['field_anchor_px'], [10., 15.])
+        self.assertEqual(candidate['field_domain_px'], [0., 0., 320., 240.])
+
     def test_auto_recalculates_missing_and_uniform_ruler_without_freezing_model(self):
         w = self.window
         w.session.width, w.session.height = 320, 240
@@ -387,6 +426,12 @@ class GeometryGuiTests(unittest.TestCase):
         self.assertFalse(dialog.confirm_button.isEnabled())
         self.assertIsNone(dialog.preview)
         self.assertIn('2', dialog.diagnostics.toPlainText())
+        item = next(i for i in range(dialog.locate.count()) if dialog.locate.itemData(i) == ('L1', 1, 'interval'))
+        self.assertGreater(item, 0)
+        with patch.object(w, 'open_scale_segment_editor') as editor:
+            dialog.locate.setCurrentIndex(item)
+            dialog.locate.activated.emit(item)
+        self.assertEqual(editor.call_args.args[:2], (0, 1))
         line['lengths_cm'].append(dict(segment=1, cm=4.))
         dialog.recalculate()
         self.assertTrue(dialog.confirm_button.isEnabled(), dialog.diagnostics.toPlainText())
@@ -844,7 +889,10 @@ class GeometryGuiTests(unittest.TestCase):
         updated = ruler_line_calibration(line, positive_direction_px=[1, 0])
         updated['camera_geometry_fingerprint'] = 'prior'
         window.session.scale_calibration = updated
-        revised = window.compact_scale_calibration()
+        self.assertEqual(window.compact_scale_calibration()['lines'][0]['points'][1], [120., 20.])
+        self.assertTrue(window.scale_revision_stale(updated))
+        revised, ready = window.scale_for_camera_revision(updated, window.compact_camera_state())
+        self.assertTrue(ready)
         self.assertEqual(revised['lines'][0]['points'][1], [110., 20.])
         self.assertEqual(revised['camera_geometry_fingerprint'], window.scale_camera_fingerprint())
 

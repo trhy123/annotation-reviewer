@@ -1557,8 +1557,12 @@ def calibration_metric_evidence(value):
         SCALE_EVIDENCE: 'observations_only',
     }.get(version, {'uniform': 'uniform_scale_assumption', 'local_field': 'legacy_local_field',
                    'projective_1d': 'legacy_cross_scale_assumption'}.get(model, 'legacy_unreviewed'))
+    validation_level = data.get('diagnostics', {}).get('validation_level')
+    if validation_level == 'conditional_minimum_constraints':
+        quality = 'conditional_plane_constraints'
     return dict(version=version, model=model, quality=quality,
                 fit_status=data.get('diagnostics', {}).get('fit_status', 'unreviewed'),
+                validation_level=validation_level,
                 roi_px=data.get('measurement_roi_px'), field_domain_px=data.get('field_domain_px'),
                 observation_hull_px=calibration_observation_hull(cal),
                 assumptions={key: data[key] for key in ('positive_direction_px', 'cross_direction_px',
@@ -1629,9 +1633,10 @@ def _validate_plane_rulers(model, lengths, angles, lines, weights, support, seed
         rulers.append(ruler)
         for row, weight in zip(validation['length_residuals'], weights[:n][length_held]):
             relative = abs(row['error_cm']) / row['expected_cm']
-            length_rows.append(dict(row, error_pct=100. * relative, normalized_error=relative * weight))
+            length_rows.append(dict(row, held_out_ruler=ruler, error_pct=100. * relative,
+                                    normalized_error=relative * weight))
         for row, weight in zip(validation['angle_residuals'], weights[n:][angle_held]):
-            angle_rows.append(dict(row, normalized_error=abs(row['error_deg']) / 45. * weight))
+            angle_rows.append(dict(row, held_out_ruler=ruler, normalized_error=abs(row['error_deg']) / 45. * weight))
     return dict(cv_length_predictions=length_rows, cv_angle_predictions=angle_rows, cv_rulers=rulers,
                 cv_n_rulers=len(rulers), cv_invalid_holdouts=invalid, cv_n_holdouts=len(length_rows),
                 cv_max_length_error_pct=max((row['error_pct'] for row in length_rows), default=None),
@@ -1755,6 +1760,9 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
             result['status'] = 'model_ambiguous'
             return result
     model = accepted[0]
+    if requested == 'auto' and model != 'uniform' and candidates[model]['validation_status'] != 'held_out':
+        result['status'] = 'complex_model_needs_independent_validation'
+        return result
     result['status'] = 'constraints_compatible'
     result['validation_level'] = ('cross_validated' if candidates[model]['validation_status'] == 'held_out'
                                   else 'conditional_minimum_constraints')

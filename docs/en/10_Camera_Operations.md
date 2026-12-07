@@ -148,4 +148,6 @@ An invalid expanded canvas is different from an invalid single-frame Camera tran
 4. If unregistered frames exist, decide whether source-fallback frames may remain in the export. They must not produce fabricated registered centimetre coordinates.
 5. Verify frame count, time order, canvas bounds and Camera status metadata after export. A short clip test does not replace full-video validation.
 
-The annotated video export writes frames at a constant rate fitted to the selected duration and omits the source audio track. Use the source video for playback with its original audio and frame intervals. Registered metric CSV retains the original exposure times when the source PTS index is available.
+In Export Video, choose **Source timing** to keep the intervals between displayed source frames. **Keep source audio** includes the first audio stream when the source has one. The selected frame ranges are joined in order, and each range keeps its own frame intervals. Export speed scales both frame intervals and audio.
+
+Choose **Constant frame rate** and enter an output rate when the source timing is incomplete or you need a silent, evenly spaced export. Both modes write each selected frame once. A source-fallback Camera frame keeps its position in the output timeline. MP4 and MOV exports include a `.timing.json` file with source frame numbers, source PTS where available, output timestamps and frame durations. Registered metric CSV keeps the source time basis for analysis.

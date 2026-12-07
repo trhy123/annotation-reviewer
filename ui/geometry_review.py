@@ -203,13 +203,14 @@ class GeometryReviewDialog(QDialog):
         self.locate.setCurrentIndex(0)
         if identity is None or not self.owns_project():
             return
-        line_id, point_index = identity if isinstance(identity, tuple) else (identity, None)
+        line_id, point_index = identity[:2] if isinstance(identity, tuple) else (identity, None)
+        interval = isinstance(identity, tuple) and len(identity) == 3 and identity[2] == 'interval'
         self.open_rulers()
         w = self.reviewer
         for i, line in enumerate(w.scale_pending_bars):
             if line['id'] == line_id:
                 w.scale_selected_lines = [i]
-                w.scale_selected_point = (i, int(point_index)) if point_index is not None else None
+                w.scale_selected_point = (i, int(point_index)) if point_index is not None and not interval else None
                 observations = line.get('raw_observations') or []
                 observed = observations[int(point_index)] if point_index is not None and int(point_index) < len(observations) else None
                 observed = observed or {}
@@ -217,6 +218,12 @@ class GeometryReviewDialog(QDialog):
                          or line.get('placement_frame') or line.get('reference_frame') or w.current_frame)
                 w.show_frame(int(frame))
                 w.refresh_scale_bar_overlay(interactive=True)
+                if interval and int(point_index) + 1 < len(line['points']):
+                    mid = np.mean(line['points'][int(point_index):int(point_index) + 2], axis=0)
+                    display = w.scale_space_point_to_display(*mid, space=w.scale_pending_space,
+                        frame_id=int(frame), reference_frame=line.get('reference_frame'))
+                    if display is not None:
+                        w.open_scale_segment_editor(i, int(point_index), *display)
                 break
 
     def select_extent(self, index):
@@ -272,6 +279,7 @@ class GeometryReviewDialog(QDialog):
         active = w.current_committed_scale_calibration()
         details, proposed, camera = [], None, None
         failed_ruler_point = None
+        missing_intervals = []
         ready = False
         if mode == 'saved':
             if self.report:
@@ -327,7 +335,7 @@ class GeometryReviewDialog(QDialog):
                 if isinstance(exc, RulerIntervalError):
                     details.append(tr('{ruler}: enter lengths for intervals {intervals}.', ruler=exc.ruler_id,
                                       intervals=', '.join(str(i + 1) for i in exc.missing_segments)))
-                    failed_ruler_point = (exc.ruler_id, exc.missing_segments[0])
+                    missing_intervals = [(exc.ruler_id, i, 'interval') for i in exc.missing_segments]
                 elif isinstance(exc, RulerObservationError):
                     failed_ruler_point = (exc.ruler_id, exc.point_index)
                     details.append(tr('{ruler} point {point} · total {total:.3f} px · along {along:.3f} px · off-line {off_line:.3f} px · 3σ limit {limit:.3f} px',
@@ -356,7 +364,10 @@ class GeometryReviewDialog(QDialog):
                 self.locate.addItem(tr('Locate {ruler} point {point} (check evidence)',
                                        ruler=failed_ruler_point[0], point=failed_ruler_point[1] + 1),
                                     failed_ruler_point)
-        self.locate.setVisible(bool(bars) or failed_ruler_point is not None)
+            for interval in missing_intervals:
+                self.locate.addItem(tr('Edit {ruler} interval {interval}', ruler=interval[0], interval=interval[1] + 1),
+                                    interval)
+        self.locate.setVisible(bool(bars) or bool(missing_intervals) or failed_ruler_point is not None)
         details.append(tr('Rulers in fit: {ids}', ids=', '.join(bar['id'] for bar in evidence) or '—'))
         self.diagnostics.setPlainText('\n'.join(str(line) for line in details))
         # Failed candidates always expose diagnostics and relevant input fields;
@@ -391,6 +402,13 @@ class GeometryReviewDialog(QDialog):
                               rank=item['rank'], required=item['required_rank'], reason=reasons))
             details.append(tr('Condition {cond} · held-out lengths {n} · {validation}', cond=f"{item.get('condition', math.nan):.3g}",
                               n=item.get('cv_n_holdouts', 0), validation=tr(item.get('validation_status', 'insufficient_validation'))))
+            if item.get('cv_n_rulers'):
+                details.append(tr('Held-out rulers {rulers} · angles {angles}',
+                                  rulers=item['cv_n_rulers'], angles=len(item.get('cv_angle_predictions', ()))))
+            for row in item.get('cv_length_predictions', []) + item.get('cv_angle_predictions', []):
+                if row['normalized_error'] > 1.:
+                    details.append(tr('Holding out {ruler} exceeded tolerance by a factor of {ratio}.',
+                                      ruler=row['held_out_ruler'], ratio=f"{row['normalized_error']:.3g}"))
             for row in item.get('length_residuals', []):
                 if row['predicted_cm'] is not None:
                     details.append(f"  {row['line']} / {row['segment'] + 1}: {row['expected_cm']:.4g} → {row['predicted_cm']:.4g} cm ({row['error_cm']:+.3g})")
