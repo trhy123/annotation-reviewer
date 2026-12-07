@@ -94,7 +94,8 @@ class Edit_CommandsMixin:
                     or getattr(self, '_active_document_load', None) is not None
                     or getattr(self, 'annotation_save_snapshot_pending', False))
 
-    def confirm_and_apply(self, command: EditCommand, *, confirm: bool = True, preview_override: str | None = None) -> bool:
+    def confirm_and_apply(self, command: EditCommand, *, confirm: bool = True,
+                          preview_override: str | None = None, sync_boutlist: bool = True) -> bool:
         if self.annotation_commit_busy() or not self.require_video_index():
             return False
         if getattr(self,'_preview_native_edit',False):
@@ -143,10 +144,11 @@ class Edit_CommandsMixin:
             return False
         finally:
             self.end_processing()
-        if applied:
+        if applied and sync_boutlist:
             boutlist_fields = self.boutlist_fields_for_command(command)
             if boutlist_fields:
-                self.prompt_update_boutlist_fields(boutlist_fields, reason=command.describe(),
+                reason = tr('Scale calibration changed.') if command.op in ('set_scale', 'set_scale_calibration') else command.describe()
+                self.prompt_update_boutlist_fields(boutlist_fields, reason=reason,
                     include_empty=command.op in ('set_window', 'set_capture', 'set_hive', 'set_info_points'))
         return applied
 

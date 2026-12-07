@@ -30,6 +30,98 @@ def spatial_scale(factor=0.05):
 
 
 class BoutlistMetadataTests(unittest.TestCase):
+    def test_replace_annotation_detaches_the_explicit_bout_even_with_the_same_filename(self):
+        files = []
+        for name, start in (('first', 2), ('second', 3)):
+            src = self.root / name / 'clip.sqlite'
+            src.parent.mkdir()
+            with ResultStore(src) as store:
+                store.save(rows(), metadata_values={'info_points': {'analysis_start_frame': start}})
+            files.append(src)
+        previous, replacement = files
+        path = self.root / 'bouts.csv'
+        path.write_text('trial_id,annotation_file,analysis_start_frame,scale_px_per_cm\n'
+                        'first,first/clip.sqlite,2,20\n', encoding='utf-8')
+        initial = path.read_bytes()
+        with (window_support.SettingsRoundtripTests.window(self, self.root / 'browse.ini') as w,
+              patch.object(QMessageBox, 'critical') as error):
+            w.auto_open_video_check.setChecked(False)
+            w.default_boutlist_edit.setText(str(path))
+            w.open_boutlist_dialog()
+            w.boutlist_dialog.selected_index = 0
+            w.open_selected_bout(w.boutlist_dialog)
+            error.assert_not_called()
+            self.assertEqual(w.session.annotation_path.resolve(), previous.resolve())
+            self.assertEqual(w.selected_boutlist_row_index, 0)
+            w.load_annotation(replacement, auto_open_video=False)
+
+            error.assert_not_called()
+            self.assertEqual(w.session.annotation_path.resolve(), replacement.resolve())
+            self.assertEqual(w.session.working_analysis_start_frame, 3)
+            self.assertIsNone(w.selected_boutlist_row_index)
+            self.assertIsNone(w.pending_bout_metadata)
+            self.assertIsNone(w.locate_current_boutlist_row(w.read_mapped_boutlist(path)))
+            self.assertFalse(w.prompt_update_boutlist_fields({'scale_px_per_cm': 22}, reason='Scale'))
+        self.assertEqual(path.read_bytes(), initial)
+
+    def test_exact_annotation_path_wins_when_bout_paths_have_the_same_basename(self):
+        path = self.root / 'bouts.csv'
+        for directory in ('a', 'b'):
+            (self.root / directory).mkdir()
+            with ResultStore(self.root / directory / 'clip.sqlite') as store:
+                store.save(rows())
+        path.write_text('trial_id,annotation_file,analysis_start_frame\na,a/clip.sqlite,2\nb,b/clip.sqlite,3\n',
+                        encoding='utf-8')
+        with (window_support.SettingsRoundtripTests.window(self, self.root / 'direct.ini') as w,
+              patch.object(QMessageBox, 'critical') as error):
+            w.default_boutlist_edit.setText(str(path))
+            w.load_annotation(self.root / 'b' / 'clip.sqlite', auto_open_video=False)
+            error.assert_not_called()
+            self.assertEqual(w.session.working_analysis_start_frame, 3)
+            self.assertEqual(w.locate_current_boutlist_row(w.read_mapped_boutlist(path)), 1)
+
+    def test_boutlist_confirmation_scrolls_and_lists_only_enabled_columns(self):
+        from PySide6.QtWidgets import QDialogButtonBox, QPlainTextEdit
+
+        path = self.root / 'bouts.csv'
+        path.write_text('trial_id,annotation_file,scale_px_per_cm,scale_calibration,analysis_start_frame\n'
+                        'A,clip.sqlite,10,keep-ruler,3\n', encoding='utf-8')
+        with window_support.SettingsRoundtripTests.window(self, self.root / 'dialog.ini') as w:
+            w._boutlist_field_mapping.update(scale_calibration='', analysis_start_frame='')
+            w.default_boutlist_edit.setText(str(path))
+            w.session.annotation_path = self.root / 'clip.sqlite'
+            completed = []
+
+            def observe_dialog():
+                dialog = QApplication.activeModalWidget()
+                if dialog is None:
+                    return
+                body = dialog.findChild(QPlainTextEdit)
+                footer = dialog.findChild(QDialogButtonBox)
+                if body is not None and footer is not None:
+                    completed.append((body.toPlainText(), body.verticalScrollBar().maximum(),
+                                      body.isReadOnly(), footer.isVisible()))
+                    dialog.accept()
+                else:
+                    dialog.reject()
+
+            QTimer.singleShot(0, observe_dialog)
+            with patch('ui.operations.file.QMessageBox.question', return_value=QMessageBox.Yes):
+                self.assertTrue(w.prompt_update_boutlist_fields(
+                    dict(scale_px_per_cm=20, scale_calibration={'type': 'affine'}, analysis_start_frame=7),
+                    reason='\n'.join(f'Context line {i}' for i in range(150)),
+                ))
+            self.assertEqual(len(completed), 1)
+            details, maximum, read_only, footer_visible = completed[0]
+            self.assertGreater(maximum, 0)
+            self.assertTrue(read_only and footer_visible)
+            self.assertIn('scale_px_per_cm', details)
+            self.assertNotIn('scale_calibration', details)
+            self.assertNotIn('analysis_start_frame', details)
+        with path.open(encoding='utf-8-sig', newline='') as source:
+            self.assertEqual(next(csv.DictReader(source)), dict(trial_id='A', annotation_file='clip.sqlite',
+                scale_px_per_cm='20', scale_calibration='keep-ruler', analysis_start_frame='3'))
+
     def test_capture_alignment_preserves_manual_frames_at_different_rates(self):
         from matching.manual_track_matching import resolve_manual_track_frames
         from app.config import canonical_boutlist_value
@@ -231,7 +323,7 @@ class BoutlistMetadataTests(unittest.TestCase):
             sync = w.prompt_update_boutlist_fields
             with patch.object(w, 'prompt_update_boutlist_fields', wraps=sync) as prompt, \
                  patch('ui.operations.file.QMessageBox.critical') as failed, \
-                 patch('ui.operations.file.QMessageBox.question', return_value=QMessageBox.Yes), \
+                 patch.object(w, 'confirm_boutlist_update', return_value=True), \
                  patch('ui.operations.file.QMessageBox.information') as saved:
                 w.save_current_annotations()
                 deadline = time.monotonic() + 8
@@ -258,8 +350,9 @@ class BoutlistMetadataTests(unittest.TestCase):
             w.session.boutlist_path=new.resolve()
             w.default_boutlist_edit.setText(str(old))
             w.selected_boutlist_path=new.resolve();w.selected_boutlist_row_index=0
+            w._boutlist_field_mapping['scale_calibration'] = 'scale_calibration'
             w.selected_boutlist_row_snapshot=w.read_mapped_boutlist(new).iloc[0].to_dict()
-            with patch('ui.operations.file.QMessageBox.question',return_value=QMessageBox.Yes):
+            with patch.object(w, 'confirm_boutlist_update', return_value=True):
                 w.prompt_update_boutlist_fields({'capture_frame':22,'nest_x_px':42,
                     'scale_calibration':{'type':'affine','matrix_px_to_cm':[[0.1,0,0],[0,0.1,0],[0,0,1]]},
                     'scale_px_per_cm':10},reason='review integration')
@@ -267,7 +360,8 @@ class BoutlistMetadataTests(unittest.TestCase):
         updated=read_boutlist(new)
         self.assertEqual(str(updated.iloc[0]['capture_frame']),'22')
         self.assertEqual(str(updated.iloc[0]['nest_x_px']),'42')
-        self.assertIn('affine',str(updated.iloc[0]['scale_calibration']))
+        self.assertEqual(json.loads(updated.iloc[0]['scale_calibration'])['matrix_px_to_cm'],
+                         [[.1, 0, 0], [0, .1, 0], [0, 0, 1]])
 
     def test_custom_review_sync_requires_saved_confirmation_and_json_cannot_bypass_it(self):
         path=self.root/'bouts.csv'
@@ -278,7 +372,7 @@ class BoutlistMetadataTests(unittest.TestCase):
             w._boutlist_field_mapping.update(custom_review='',info_points='points')
             w.default_boutlist_edit.setText(str(path));w.selected_boutlist_path=path.resolve();w.selected_boutlist_row_index=0
             w.selected_boutlist_row_snapshot=w.read_mapped_boutlist(path).iloc[0].to_dict()
-            with patch('ui.operations.file.QMessageBox.question',return_value=QMessageBox.Yes) as question,patch('ui.operations.file.update_boutlist_cells_preserve_text') as write:
+            with patch.object(w, 'confirm_boutlist_update', return_value=True) as question,patch('ui.operations.file.update_boutlist_cells_preserve_text') as write:
                 w.prompt_update_boutlist_fields({'custom_review':True,'info_points':{'custom_review':True}},reason='test')
                 question.assert_not_called();write.assert_not_called()
                 row['sync']=True;w._boutlist_field_mapping['custom_review']='custom_review'
@@ -359,7 +453,7 @@ class BoutlistMetadataTests(unittest.TestCase):
             key=window.verification_types[0]['key']
             saved=(window.session,getattr(window.session,'_document_generation',0),path.resolve(),0,{key:'1'},
                    window._annotation_revision, {})
-            with patch('ui.operations.file.QMessageBox.question') as question, \
+            with patch.object(w, 'confirm_boutlist_update') as question, \
                  patch('ui.operations.file.update_boutlist_cells_preserve_text') as write:
                 next(row for row in window.verification_types if row['key']==key)['enabled']=False
                 window.prompt_update_boutlist_fields(saved[4],reason='test',saved_review=saved)
@@ -895,7 +989,7 @@ class BoutlistMetadataTests(unittest.TestCase):
         with window_support.SettingsRoundtripTests.window(self, self.root / 'settings.ini') as window:
             window.default_boutlist_edit.setText(str(path))
             window.locate_or_choose_current_boutlist_row = lambda table: 0
-            with patch('ui.operations.file.QMessageBox.question') as question, \
+            with patch.object(w, 'confirm_boutlist_update') as question, \
                  patch('ui.operations.file.update_boutlist_cells_preserve_text') as write:
                 window.prompt_update_boutlist_fields({'scale_px_per_cm': 23.264302}, reason='test')
             question.assert_not_called()

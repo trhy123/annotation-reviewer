@@ -359,7 +359,7 @@ class MarkerTests(unittest.TestCase):
                   patch.object(w, 'locate_or_choose_current_boutlist_row', return_value=0),
                   patch('ui.operations.metadata.QMessageBox.information') as missing,
                   patch('ui.operations.metadata.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes),
-                  patch('ui.operations.file.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes)):
+                  patch.object(w, 'confirm_boutlist_update', return_value=True)):
                 w.sync_markers_from_boutlist()
                 self.assertEqual(marker_coordinate(w.session, 'entry'), dict(x=-5, y=70, frame=3))
                 self.assertIn('absent', missing.call_args.args[-1])
@@ -412,7 +412,7 @@ class MarkerTests(unittest.TestCase):
             w.selected_boutlist_row_index = 0
             with (patch('ui.operations.file.get_video_timeline', return_value=None),
                   patch.object(w, 'locate_or_choose_current_boutlist_row', return_value=0),
-                  patch('ui.operations.file.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes) as question):
+                  patch.object(w, 'confirm_boutlist_update', return_value=True) as question):
                 w.prompt_update_boutlist_fields({'analysis_start_frame': None}, reason='Clear Start', include_empty=True)
             question.assert_called_once()
             with path.open(encoding='utf-8-sig', newline='') as file:

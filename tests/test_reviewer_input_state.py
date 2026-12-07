@@ -1594,10 +1594,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             path.write_text("bout_id,scale_px_per_cm\nexample,\n", encoding="utf-8-sig")
             self.window.configured_boutlist_path = lambda: path
             self.window.locate_current_boutlist_row = lambda _table, **_kwargs: 0
-            with patch(
-                "PySide6.QtWidgets.QMessageBox.question",
-                return_value=QMessageBox.StandardButton.Yes,
-            ):
+            with patch.object(self.window, 'confirm_boutlist_update', return_value=True):
                 self.window.prompt_update_boutlist_fields(
                     {"scale_px_per_cm": 0.0},
                     reason="Scale test",
@@ -2091,10 +2088,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             )
             self.window.configured_boutlist_path = lambda: path
             self.window.locate_current_boutlist_row = lambda _table, **_kwargs: 0
-            with patch(
-                "PySide6.QtWidgets.QMessageBox.question",
-                return_value=QMessageBox.StandardButton.Yes,
-            ):
+            with patch.object(self.window, 'confirm_boutlist_update', return_value=True):
                 self.window.prompt_update_boutlist_fields(
                     {
                         "captor_id_at_capture": None,

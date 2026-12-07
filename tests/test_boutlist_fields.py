@@ -45,6 +45,20 @@ class BoutlistFieldTests(unittest.TestCase):
             self.assertEqual(rows,[])
             self.assertTrue(all(not column for column in mapping_from_catalog(rows,[]).values()))
 
+    def test_legacy_settings_enable_only_the_scale_summary_by_default(self):
+        from core.boutlist_fields import mapping_from_catalog
+        from core.type_catalog import load_catalog
+
+        with tempfile.TemporaryDirectory() as folder:
+            settings = QSettings(str(Path(folder) / 'settings.ini'), QSettings.IniFormat)
+            def mapping():
+                return mapping_from_catalog(load_catalog(settings, 'boutlist_sync', settings), [])
+
+            self.assertEqual(mapping()['scale_px_per_cm'], 'scale_px_per_cm')
+            self.assertEqual(mapping()['scale_calibration'], '')
+            settings.setValue('boutlist_fields/scale_calibration', 'Reviewed ruler')
+            self.assertEqual(mapping()['scale_calibration'], 'Reviewed ruler')
+
     def test_duplicate_columns_rejected_and_blank_disables(self):
         with self.assertRaises(ValueError):validate_mapping({'capture_frame':'Same','analysis_start_frame':'Same'})
         with tempfile.TemporaryDirectory() as folder:

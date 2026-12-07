@@ -32,7 +32,8 @@ def load_catalog(settings,group,template):
         settings.beginGroup('boutlist_fields')
         extra=settings.childKeys()
         settings.endGroup()
-        values={key:str(settings.value('boutlist_fields/'+key,DEFAULT_MAPPING.get(key,''))).strip()
+        fallback = {**DEFAULT_MAPPING, 'scale_calibration': ''}
+        values={key:str(settings.value('boutlist_fields/'+key,fallback.get(key,''))).strip()
                 for key in dict.fromkeys((*BOUTLIST_FIELDS,*extra))}
         defaults = {row['key']:row.get('tip','') for row in load_catalog(template,group,template)} if template.contains(group+'/_configured') else {}
         return validate_catalog([dict(key=key,enabled=bool(column),column=column,tip=defaults.get(key,''))

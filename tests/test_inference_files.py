@@ -187,7 +187,7 @@ class AnnotationFileTests(unittest.TestCase):
             main.selected_boutlist_row_snapshot = table.iloc[1].to_dict()
             main.pending_bout_metadata = table.iloc[1].to_dict()
             main.use_relative_path_check.setCheckState(Qt.CheckState.Checked)
-            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            with patch.object(main, 'confirm_boutlist_update', return_value=True):
                 main.prompt_update_boutlist_fields({'annotation_file': str(path.with_name('new.csv'))}, reason='Test')
                 main.prompt_update_boutlist_fields({'annotation_file': str(path.with_name('newer.csv'))}, reason='Test')
             self.assertEqual(read_boutlist(path).annotation_file.tolist(), ['old.csv', 'newer.csv'])

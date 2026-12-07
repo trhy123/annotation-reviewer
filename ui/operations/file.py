@@ -10,6 +10,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QCheckBox
 from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QDialogButtonBox, QPlainTextEdit, QVBoxLayout
 from PySide6.QtWidgets import QFileDialog
 from PySide6.QtWidgets import QGridLayout
 from PySide6.QtWidgets import QInputDialog
@@ -697,7 +698,9 @@ class OperationsFileMixin:
         try:
             path = dialog.editor.path
             table = self.read_mapped_boutlist(path)
-            if (getattr(self,'_bout_is_open',True)
+            if ((getattr(self, '_bout_is_open', True) or getattr(self.session, 'annotation_path', None)
+                 or self.session.video_path)
+                    and getattr(self, 'selected_boutlist_path', None) in (None, path)
                     and self.locate_current_boutlist_row(table, allow_changed=True) == dialog.selected_index):
                 return
             if not self.confirm_save_if_dirty("opening another bout"):
@@ -724,7 +727,8 @@ class OperationsFileMixin:
                 if self.is_raw_cache_file(annotation_path):
                     self.inference_ui.mount_cache(annotation_path)
                 else:
-                    self.load_annotation(annotation_path, metadata_override=row.to_dict(), preserve_manual=False)
+                    self.load_annotation(annotation_path, metadata_override=row.to_dict(),
+                                         preserve_manual=False, from_boutlist=True)
                 if generation != getattr(self,'_document_load_generation',0):
                     return
                 trk_path = self.resolve_trk_from_boutlist(str(row.get("manual_track_file", "")).strip(), path)
@@ -864,16 +868,27 @@ class OperationsFileMixin:
             self.default_boutlist_edit.setText(self.display_file_path(path))
             self.remember_dir("paths/last_boutlist_dir", path)
 
-    def configured_boutlist_path(self) -> Path | None:
+    def configured_boutlist_path(self, *, project=True) -> Path | None:
         review_target = getattr(self.session, 'review_queue_target', None)
-        if review_target is not None and review_target[1] is not None:
+        if project and review_target is not None and review_target[1] is not None:
             return review_target[1]
         text = self.default_boutlist_edit.text().strip() if hasattr(self, "default_boutlist_edit") else ""
         path = resolve_config_path(text, DEFAULT_BOUTLIST_PATH)
         if path.is_file():
             return path
+        if not project:
+            return None
         session_path = Path(getattr(self.session, "boutlist_path", "") or "")
         return session_path if session_path.is_file() else None
+
+    def clear_open_boutlist_row(self):
+        self.pending_bout_metadata = None
+        self.selected_boutlist_path = None
+        self.selected_boutlist_row_index = None
+        self.selected_boutlist_row_snapshot = None
+        self._bout_is_open = False
+        if self.boutlist_dialog is not None:
+            self.boutlist_dialog.table.set_open_source_row(None)
 
     def locate_current_boutlist_row(self, table: pd.DataFrame, *, allow_changed=False) -> int | None:
         self._ambiguous_boutlist_rows = []
@@ -925,6 +940,18 @@ class OperationsFileMixin:
         if self.pending_bout_metadata:
             meta.update(self.pending_bout_metadata)
         if self.session.annotation_path is not None and "annotation_file" in table.columns:
+            from core.boutlist_fields import annotation_candidates
+
+            source = table.attrs.get('source_path')
+            if source is not None:
+                table, exact = annotation_candidates(table, self.session.annotation_path, source)
+                if table.empty:
+                    return None
+                if exact:
+                    if len(table) == 1:
+                        return int(table.index[0])
+                    self._ambiguous_boutlist_rows = [int(index) for index in table.index]
+                    return None
             annotation_name = self.session.annotation_path.name.lower()
             annotation_stem = self.session.annotation_path.stem.lower()
             paths = table["annotation_file"].astype(str).str.strip()
@@ -981,6 +1008,27 @@ class OperationsFileMixin:
             self.selected_boutlist_row_snapshot = table.loc[index].to_dict()
         return index
 
+    def confirm_boutlist_update(self, path, row, reason, changes):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tr('Update boutlist?'))
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(tr('Review the Boutlist changes before updating.')))
+        details = QPlainTextEdit(dialog)
+        details.setReadOnly(True)
+        details.setPlainText(f"{path}\n{tr('CSV line {line}', line=row + 2)}\n\n{changes}\n\n{reason}")
+        layout.addWidget(details, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr('Update'))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setDefault(True)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        area = self.screen().availableGeometry()
+        dialog.resize(min(720, int(area.width() * .9)), min(480, int(area.height() * .8)))
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        dialog.deleteLater()
+        return accepted
+
     def prompt_update_boutlist_fields(
         self,
         fields: dict[str, Any],
@@ -1016,8 +1064,9 @@ class OperationsFileMixin:
                          if not row['enabled'] or not row['sync'] or not self._boutlist_field_mapping.get(key)}
         disabled_review.update(set(review_checks)-set(saved_review[4] if saved_review else ()))
         disabled_review.update(self.verification_keys()-review_checks.keys())
+        mapping = dict(self._boutlist_field_mapping)
         fields = {key: value for key, value in fields.items()
-                  if self._boutlist_field_mapping.get(key, key) and key not in disabled_review}
+                  if mapping.get(key) and key not in disabled_review}
         if not fields:
             return True
         book = get_video_timeline(self.session.video_path)
@@ -1100,18 +1149,20 @@ class OperationsFileMixin:
                 QMessageBox.information(self, tr("No changes"), tr(message))
             return True
         lines = "\n".join(
-            f"{self._boutlist_field_mapping.get(key, key)} ({key}): {boutlist_display_value(key, table.at[row_idx, key])} -> "
+            f"{mapping[key]} ({key}): {boutlist_display_value(key, table.at[row_idx, key])} -> "
             f"{boutlist_display_value(key, value)}"
             for key, value in updates.items()
         )
+        original = table.loc[row_idx].to_dict()
+        document = (self.session, self.session.annotation_path, self.session.video_path,
+                    getattr(self.session, '_document_generation', 0))
         if not saved_review and not sync_review_points:
-            answer = QMessageBox.question(
-                self,
-                tr("Update boutlist?"),
-                tr('{v0}\n\nUpdate these boutlist fields?\n{v1}', v0=(reason), v1=(lines)),
-            )
-            if answer != QMessageBox.StandardButton.Yes:
+            if not self.confirm_boutlist_update(path, row_idx, reason, lines):
                 return False
+        if (document != (self.session, self.session.annotation_path, self.session.video_path,
+                        getattr(self.session, '_document_generation', 0)) or mapping != self._boutlist_field_mapping):
+            self.statusBar().showMessage(tr('The document or Boutlist field settings changed. Review the update again.'), 6000)
+            return False
         try:
             editor = getattr(self, '_boutlist_editors', {}).get(Path(path).resolve())
             if editor is not None:
@@ -1133,7 +1184,10 @@ class OperationsFileMixin:
             if saved_review and any(key not in table.columns or str(table.at[row_idx, key]) != str(saved_review[6][key])
                                     for key in updates):
                 raise ValueError('The Boutlist verification changed. Review it again before saving.')
-            update_boutlist_cells_preserve_text(path, int(row_idx), updates, field_mapping=self._boutlist_field_mapping)
+            if not saved_review and any(not boutlist_values_equal(key, original.get(key),
+                    table.at[row_idx, key] if key in table else None, path) for key in updates):
+                raise ValueError('The proposed Boutlist fields changed. Review the update again.')
+            update_boutlist_cells_preserve_text(path, int(row_idx), updates, field_mapping=mapping)
             self.refresh_boutlist_editor(path)
         except Exception as exc:
             QMessageBox.warning(
@@ -1345,9 +1399,13 @@ class OperationsFileMixin:
             if getattr(self, '_active_document_load', None) is job:
                 self._active_document_load = None
 
-    def load_annotation(self, path: Path, metadata_override: dict[str, Any] | None = None, *, preserve_manual: bool = True, auto_open_video: bool = True) -> None:
+    def load_annotation(self, path: Path, metadata_override: dict[str, Any] | None = None, *,
+                        preserve_manual: bool = True, auto_open_video: bool = True, from_boutlist: bool = False) -> None:
         if not self.finish_tracking():
             return
+        path = Path(path)
+        previous = self.session.annotation_path
+        keep_boutlist = from_boutlist or (previous is not None and Path(previous).resolve() == path.resolve())
         if (review := getattr(self, '_geometry_review_dialog', None)) is not None:
             review.reject()
         active=getattr(self,'_active_document_load',None)
@@ -1371,12 +1429,16 @@ class OperationsFileMixin:
                         self.load_video(videos[0], refresh=False, auto_open_csv=False)
                 except (OSError, ValueError, sqlite3.Error):
                     pass
-            boutlist_path = (getattr(self, 'selected_boutlist_path', None) or self.configured_boutlist_path()
-                             or self.session.boutlist_path)
+            has_link = self.selected_boutlist_path is not None or getattr(self.session, 'review_queue_target', None)
+            if not keep_boutlist and has_link:
+                boutlist_path = self.configured_boutlist_path(project=False)
+            else:
+                boutlist_path = self.selected_boutlist_path or self.configured_boutlist_path()
             from workers.document_load import DocumentLoadJob
             loaded=V5AnnotationSession()
             loaded.default_marker_types = self.marker_types
-            loaded.boutlist_path=Path(boutlist_path) if boutlist_path is not None else self.session.boutlist_path
+            if boutlist_path is not None:
+                loaded.boutlist_path = Path(boutlist_path)
             loaded.boutlist_field_mapping=self._boutlist_field_mapping
             from core.boutlist_fields import verification_field_names
             loaded._verification_fields = verification_field_names(self.verification_types)
@@ -1459,6 +1521,8 @@ class OperationsFileMixin:
             self._manual_prepare_context = None
             self._manual_match_context = None
             self.session=loaded
+            if not keep_boutlist:
+                self.clear_open_boutlist_row()
             self._opened_annotation_paths.add(path)
             for name in ('_ids_table_refresh_key','_ids_table_data_key','_ids_summary_key','_track_table_refresh_key'):
                 setattr(self,name,None)
@@ -1544,7 +1608,8 @@ class OperationsFileMixin:
             self.update_window_title()
             self.statusBar().showMessage(tr('Loaded annotations: {v0} | {v1} {v2}', v0=(path.name), v1=(self.metadata_summary()), v2=(video_note)))
             self.show_metadata_conflicts(resolved_meta, alternative_meta, annotation_meta, {**bout_record, **bout_meta})
-            self.inspect_geometry_revision(path)
+            self.inspect_geometry_revision(path, scale_saved=bool(
+                {'scale_calibration', 'scale_px_per_cm'} & annotation_meta.keys()))
             QTimer.singleShot(250, lambda: self.schedule_recovery_snapshot("csv-loaded") if isValid(self) else None)
         except InterruptedError:
             return
@@ -1554,7 +1619,7 @@ class OperationsFileMixin:
             self.update_file_panel()
             self.end_loading()
 
-    def inspect_geometry_revision(self, path):
+    def inspect_geometry_revision(self, path, *, scale_saved=True):
         from core.geometry_revision import inspect_revision
         from core.scale_calibration import calibration_to_json_value
 
@@ -1577,7 +1642,8 @@ class OperationsFileMixin:
         self.session.geometry_revision_source = report.get('source')
         self.geometry_revision_button.setEnabled(report['status'] != 'current')
         if report['status'] == 'equivalent' and not report.get('activated'):
-            self.activate_equivalent_geometry()
+            if scale_saved:
+                self.activate_equivalent_geometry()
         elif report['status'] != 'current' and not report.get('activated') and self.isVisible():
             key = self.geometry_review_settings_key()
             if not self.settings.value(key, False, type=bool):
@@ -1597,20 +1663,21 @@ class OperationsFileMixin:
         if report and report['status'] == 'equivalent' and not report.get('activated'):
             if self.video_index_pending() and self.defer_until_picture_index('activate_equivalent_geometry'):
                 return
-            self.apply_geometry_revision()
+            self.apply_geometry_revision(sync_boutlist=False)
 
     def show_geometry_revision(self):
         report = getattr(self.session, 'geometry_revision', None)
         if report:
             return self.open_geometry_review('saved', report=report)
 
-    def apply_geometry_revision(self):
+    def apply_geometry_revision(self, *, sync_boutlist=True):
         report = self.session.geometry_revision
         target = report['previous' if report.get('activated') else 'candidate']
         return self.commit_geometry_selection(dict(calibration=target.get('scale_calibration'),
-            camera=target.get('camera_anchor_keyframes')), report, restore=bool(report.get('activated')))
+            camera=target.get('camera_anchor_keyframes')), report, restore=bool(report.get('activated')),
+            sync_boutlist=sync_boutlist)
 
-    def commit_geometry_selection(self, selection, report=None, *, restore=False):
+    def commit_geometry_selection(self, selection, report=None, *, restore=False, sync_boutlist=True):
         """Publish Scale, Camera and the active revision using a single History command."""
         from core.reviewer_core import EditCommand
         from core.scale_calibration import calibration_mean_scale, calibration_to_json_value
@@ -1643,7 +1710,7 @@ class OperationsFileMixin:
         if geometry_change:
             params['geometry_change'] = geometry_change
         command = EditCommand('set_scale_calibration', params, note='Geometry revision' if report else 'Scale calibration')
-        applied = self.confirm_and_apply(command, confirm=False)
+        applied = self.confirm_and_apply(command, confirm=False, sync_boutlist=sync_boutlist)
         if applied and self.scale_edit_active:
             self.finish_scale_edit_ui()
         return bool(applied)
@@ -1843,13 +1910,8 @@ class OperationsFileMixin:
         self._stash_input_source = 'range'
         self.inference_ui.result_path = self.inference_ui.result_video = None
         self.inference_ui.load_btn.setEnabled(False)
-        self.pending_bout_metadata = None
         self.browse_history.reset(selection_only=preserve_browse)
-        self.selected_boutlist_path = None
-        self.selected_boutlist_row_index = None
-        self.selected_boutlist_row_snapshot = None
-        if self.boutlist_dialog is not None:
-            self.boutlist_dialog.table.set_open_source_row(None)
+        self.clear_open_boutlist_row()
         self.current_frame = 1
         self.last_cap_frame = 0
         self.last_export_path = None

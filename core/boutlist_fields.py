@@ -1,6 +1,7 @@
 """Canonical bout metadata to CSV-column mapping (independent of Qt)."""
 import json
 from ast import literal_eval
+from pathlib import Path
 
 from app.constants import OBSOLETE_REVIEWER_METADATA_COLUMN, REVIEWER_METADATA_COLUMN, REVIEWER_METADATA_KEYS
 
@@ -38,6 +39,23 @@ def canonical_annotation_columns(table, columns):
             value = value.mask(current.eq(''), table[alias])
         result['annotation_file'] = value
     return result
+
+
+def annotation_candidates(table, annotation_path, boutlist_path):
+    """Prefer resolved identity and keep the name fallback for unresolved legacy names."""
+    if 'annotation_file' not in table:
+        return table, False
+    from app.config import resolve_boutlist_path
+
+    requested = Path(annotation_path).resolve()
+    names = table['annotation_file'].fillna('').astype(str).str.strip()
+    resolved = names.map(lambda value: resolve_boutlist_path(value, boutlist_path))
+    exact = resolved.eq(requested)
+    if exact.any():
+        return table.loc[exact], True
+    legacy = names.map(lambda value: not value or Path(value).name == value)
+    exists = resolved.map(lambda path: path is not None and path.exists())
+    return table.loc[legacy & ~exists], False
 
 MATCH_ALIGNMENT_FIELDS = (
     'trk_capture_frame', 'trk_video_reference', 'trk_align_first_frame', 'trk_align_last_frame',

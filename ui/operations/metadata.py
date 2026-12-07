@@ -406,7 +406,12 @@ class OperationsMetadataMixin:
         return keys
 
     def find_bout_metadata_for_annotation(self, annotation_path: Path, boutlist_path: Path, *, session=None) -> dict[str, Any]:
+        from core.boutlist_fields import annotation_candidates
+
         table = self.read_mapped_boutlist(boutlist_path)
+        table, exact = annotation_candidates(table, annotation_path, boutlist_path)
+        if exact:
+            return table.iloc[0].to_dict() if len(table) == 1 else {}
         if table.empty:
             return {}
         session = self.session if session is None else session

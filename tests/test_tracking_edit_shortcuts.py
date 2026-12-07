@@ -554,7 +554,7 @@ class TrackingEditShortcutTests(unittest.TestCase):
             path.write_text('bout_id,analysis_start_frame,notes\nother,0001,keep\ncurrent,0007,external\n', encoding='utf-8')
             with (patch('ui.operations.file.get_video_timeline', return_value=None),
                   patch.object(w, 'locate_or_choose_current_boutlist_row', side_effect=lambda table: table.index[table.bout_id.eq('current')][0]),
-                  patch('ui.operations.file.QMessageBox.question', return_value=QMessageBox.Yes),
+                  patch.object(w, 'confirm_boutlist_update', return_value=True),
                   patch('ui.operations.file.QMessageBox.warning') as failed):
                 w.prompt_update_boutlist_fields({'analysis_start_frame': 9}, reason='Update Start')
             failed.assert_not_called()
