@@ -46,38 +46,14 @@ from ui.widgets import QLineEdit
 
 class OperationsScaleMixin:
     def current_committed_scale_calibration(self) -> Any:
-        calibration = normalize_calibration(
+        return normalize_calibration(
             getattr(self.session, 'scale_calibration', None),
             getattr(self.session, "scale_px_per_cm", math.nan),
         )
-        if not isinstance(calibration, dict) or not calibration.get('geometry_engine_version'):
-            return calibration
-        if not self.scale_revision_stale(calibration):
-            return calibration
-        lines = calibration.get('lines', [])
-        if not lines or not all(line.get('raw_observations') and all(line['raw_observations']) for line in lines):
-            return calibration
-        key = self.scale_camera_fingerprint()
-        cached = getattr(self, '_scale_from_raw_cache', None)
-        if cached is not None and cached[0] == key and cached[1] is calibration:
-            return cached[2]
-        try:
-            projected = self.scale_lines_at_reference(lines, strict=True)
-            rebuilt = self.refit_scale_evidence(calibration, projected)
-        except (ValueError, np.linalg.LinAlgError):
-            return calibration
-        if rebuilt is None:
-            return calibration
-        rebuilt['camera_geometry_fingerprint'] = key
-        for name in ('excluded_lines', 'original_constraints', 'fit_tolerances'):
-            if name in calibration:
-                rebuilt[name] = calibration[name]
-        self._scale_from_raw_cache = (key, calibration, rebuilt)
-        return rebuilt
 
     def refit_scale_evidence(self, cal, lines):
         engine = cal['geometry_engine_version']
-        if engine == 'plane-v2':
+        if engine == 'plane-v2' or (engine == 'uniform-v2' and len(lines) > 1):
             return fit_planar_calibration(lines, cal.get('constraints'), pixel_corners=cal['measurement_roi_px'],
                                           requested=cal['type'], **cal.get('fit_tolerances', {}))['calibration']
         if engine == 'fixed-local-field-v2':
@@ -87,7 +63,10 @@ class OperationsScaleMixin:
         if len(lines) != 1:
             return None
         line, = lines
-        direction = cal.get('positive_direction_px', np.subtract(line['points'][-1], line['points'][0]))
+        direction = np.subtract(line['points'][-1], line['points'][0])
+        previous = cal['lines'][0]['points']
+        if np.dot(cal.get('positive_direction_px', direction), np.subtract(previous[-1], previous[0])) < 0:
+            direction = -direction
         sigma = cal.get('click_sigma_px', cal.get('diagnostics', {}).get('click_sigma_px', 1.))
         ruler = ruler_line_calibration(line, positive_direction_px=direction, click_sigma_px=sigma)
         if engine == 'ruler-line-v2':
@@ -552,26 +531,46 @@ class OperationsScaleMixin:
         return cal, result
 
     def scale_for_camera_revision(self, cal, camera):
-        """Re-register full source observations only when the existing model can be audited."""
+        """Refit in the same immutable source picture, preserving all evidence defined there."""
         from core.camera_geometry import saved_camera_motion
         if not isinstance(cal, dict) or not cal.get('lines'):
             return cal, True
-        if not cal.get('geometry_engine_version') or cal['geometry_engine_version'] in (
-                'restricted-ruler-v2', 'fixed-local-field-v2') or cal.get('space') != 'source':
+        references = {line.get('reference_frame') for line in cal['lines']}
+        if (not cal.get('geometry_engine_version') or cal.get('space', 'source') != 'source'
+                or len(references) != 1 or None in references):
             return cal, False
+        reference, = references
         motion = saved_camera_motion(camera)
+        reference_pose = motion.matrix(reference)
+        if not np.isfinite(inverse_camera_matrices([reference_pose], strict=True)).all():
+            return cal, False
+        timeline = self.geometry_timeline()
         lines = []
         for line in cal['lines']:
             raw = line.get('raw_observations', [])
             if len(raw) != len(line['points']) or not all(raw):
                 return cal, False
-            reference = int(line.get('reference_frame') or motion.reference_frame)
+            for observation in raw:
+                if any(observation.get(key) and timeline.get(key) and observation[key] != timeline[key]
+                       for key in ('width', 'height', 'video_sample_sha256')):
+                    return cal, False
+                times = timeline['pts_us']
+                if observation.get('timestamp_source') == 'pts' and (
+                        not times or not 1 <= observation['frame'] <= len(times)
+                        or times[observation['frame'] - 1] != observation.get('source_observation_pts')):
+                    return cal, False
             pixels = motion.to_reference([r['frame'] for r in raw], [r['source_px'] for r in raw])
-            points = transform_points_homography(pixels, motion.matrix(reference))
+            points = transform_points_homography(pixels, reference_pose)
             if not np.isfinite(points).all():
                 return cal, False
-            lines.append(dict(line, points=points.tolist(), raw_click_points=points.tolist(), reference_frame=reference))
-        fitted = self.refit_scale_evidence(cal, lines)
+            updated = normalize_line(dict(line, points=points.tolist(), raw_click_points=points.tolist()))
+            if updated is None or len(updated['points']) != len(raw):
+                return cal, False
+            lines.append(updated)
+        try:
+            fitted = self.refit_scale_evidence(cal, lines)
+        except (ValueError, ArithmeticError, np.linalg.LinAlgError):
+            return cal, False
         if fitted is None:
             return cal, False
         fitted['camera_geometry_fingerprint'] = camera_geometry_fingerprint(camera)
@@ -966,7 +965,7 @@ class OperationsScaleMixin:
             current_review = reviewed is not None and reviewed[0] == self.scale_evidence_signature()
             if not current_review and (self.scale_revision_stale(self.scale_edit_baseline)
                                        or self._scale_edit_camera_fingerprint != self.scale_camera_fingerprint()):
-                QMessageBox.warning(self, tr('Review Scale'), tr('Camera evidence changed. Review Scale again before applying.'))
+                self.open_geometry_review(self.scale_model_combo.currentData())
                 return False
             calibration = self.scale_pending_calibration()
             if (not current_review and self.scale_pending_space == 'source' and self.scale_pending_bars

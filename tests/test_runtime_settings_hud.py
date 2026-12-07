@@ -287,7 +287,10 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 self.assertEqual(before, expected)
                 w.begin_scale_edit()
                 w.pin_scale_bar_btn.click()
-                self.assertTrue(w.apply_scale_edit())
+                self.assertFalse(w.apply_scale_edit())
+                revision = w._geometry_review_dialog
+                self.assertTrue(revision.confirm_button.isEnabled(), revision.diagnostics.toPlainText())
+                self.assertTrue(revision.apply_choice())
                 self.assertEqual(w.current_frame, 9)
                 self.assertEqual(w.canvas.scale_bar_overlay[0]['points'], expected)
                 self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 1)

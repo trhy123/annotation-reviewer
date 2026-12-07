@@ -127,16 +127,20 @@ class AnnotationDirtyTests(unittest.TestCase):
         self.assertEqual(len(saved), 3)
         self.assertEqual(metadata["info_events"][0]["type"], "capture")
 
-    def test_undo_after_save_is_dirty_and_uses_safe_full_fallback(self):
+    def test_undo_after_save_persists_the_restored_row_and_redo(self):
         self.edit()
         self.session.save_edited_as(self.path)
+        edited, _ = load_annotations(self.path)
         self.session.undo()
         self.assertTrue(self.session.dirty)
-        snapshot, _ = self.session.prepare_save(self.path)
-        self.assertEqual(snapshot.save_mode, "full")
         self.session.save_edited_as(self.path)
         saved, _ = load_annotations(self.path)
         self.assertEqual(saved.loc[saved._review_uid.eq("row:2"), "x"].iloc[0], 12)
+        self.session.redo()
+        self.assertTrue(self.session.dirty)
+        self.session.save_edited_as(self.path)
+        redone, _ = load_annotations(self.path)
+        pd.testing.assert_series_equal(redone.set_index("_review_uid").x, edited.set_index("_review_uid").x)
 
     def test_save_as_clones_sparse_changes_and_untracked_restore_uses_full_snapshot(self):
         self.edit()

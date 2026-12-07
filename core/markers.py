@@ -207,3 +207,33 @@ def validate_marker_reference(key, target, coordinate_keys, values):
             raise ValueError('The reference must name an existing coordinate marker.')
         seen.add(target)
         target = reference_key(values.get(target))
+
+
+def reference_markers(info):
+    """Resolve saved aliases without moving the axis when Hive is independent."""
+    values = dict(info.get('markers') or {})
+    hive = values.get('hive')
+    if hive is None:
+        x, y = (info.get('hive_' + axis + '_px', info.get('nest_' + axis + '_px')) for axis in 'xy')
+        if x is not None and y is not None:
+            hive = dict(x=x, y=y, frame=info.get('hive_reference_frame'))
+    origin = values.get('origin') or info.get('axis_origin')
+    if not origin and isinstance(hive, dict):
+        origin, hive = hive, '${origin}'
+    values['origin'] = origin or dict(x=0., y=0., frame=1, basis='image_origin')
+    values['hive'] = hive or '${origin}'
+    resolved = {}
+    for key, value in values.items():
+        point = value
+        seen = {key}
+        while target := reference_key(point):
+            if target in seen:
+                point = None
+                break
+            seen.add(target)
+            point = values.get(target)
+        if isinstance(point, dict) and 'x' in point and 'y' in point:
+            resolved[key] = dict(observation=point, alias=value if isinstance(value, str) else None)
+        else:
+            resolved[key] = dict(observation=None, alias=value if isinstance(value, str) else None)
+    return resolved

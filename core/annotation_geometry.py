@@ -6,6 +6,8 @@ import json
 import numpy as np
 import pandas as pd
 
+from core.markers import reference_markers
+
 from core.camera_geometry import camera_geometry_fingerprint, saved_camera_motion, transform_points_homography
 from core.scale_calibration import (calibration_measurement_domain, calibration_metric_evidence,
                                     normalize_calibration, pixels_to_metric, planar_calibration_matrix,
@@ -22,38 +24,6 @@ REGISTERED_COLUMNS = ('registered_x_px', 'registered_y_px', 'registered_x_cm', '
 def geometry_fingerprint(value):
     payload = json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(',', ':'), allow_nan=False)
     return hashlib.sha256(payload.encode('ascii')).hexdigest()
-
-
-def reference_markers(info):
-    """Resolve saved aliases without moving the axis when Hive is independent."""
-    from core.markers import reference_key
-
-    values = dict(info.get('markers') or {})
-    hive = values.get('hive')
-    if hive is None:
-        x, y = (info.get('hive_' + axis + '_px', info.get('nest_' + axis + '_px')) for axis in 'xy')
-        if x is not None and y is not None:
-            hive = dict(x=x, y=y, frame=info.get('hive_reference_frame'))
-    origin = values.get('origin') or info.get('axis_origin')
-    if not origin and isinstance(hive, dict):
-        origin, hive = hive, '${origin}'
-    values['origin'] = origin or dict(x=0., y=0., frame=1, basis='image_origin')
-    values['hive'] = hive or '${origin}'
-    resolved = {}
-    for key, value in values.items():
-        point = value
-        seen = {key}
-        while target := reference_key(point):
-            if target in seen:
-                point = None
-                break
-            seen.add(target)
-            point = values.get(target)
-        if isinstance(point, dict) and 'x' in point and 'y' in point:
-            resolved[key] = dict(observation=point, alias=value if isinstance(value, str) else None)
-        else:
-            resolved[key] = dict(observation=None, alias=value if isinstance(value, str) else None)
-    return resolved
 
 
 def registered_annotation_rows(rows, metadata):
@@ -83,11 +53,33 @@ def registered_annotation_rows(rows, metadata):
     stable_to_scale = motion.matrix(reference) if reference is not None else np.eye(3)
     info = metadata.get('info_points') or {}
     markers = reference_markers(info)
+    frames = pd.to_numeric(rows['frame'], errors='coerce').to_numpy(float)
+    frame_ok = np.isfinite(frames) & (frames >= 1) & (frames == np.floor(frames))
+    offset_columns = ['camera_motion_dx', 'camera_motion_dy']
+    displacement_space = metadata.get('legacy_displacement_space')
+    offsets = None
+    if not camera and (displacement_space is not None or any(key in rows for key in offset_columns)):
+        offsets = rows.reindex(columns=offset_columns).apply(pd.to_numeric, errors='coerce')
+    legacy = offsets is not None and (displacement_space is not None or offsets.fillna(0).ne(0).any().any())
+    displacements = {}
+    if legacy and displacement_space == 'reference_to_source_px':
+        groups = offsets.loc[frame_ok].groupby(frames[frame_ok])
+        lower, upper = groups.min(), groups.max()
+        complete = groups.count().eq(groups.size(), axis=0).all(axis=1)
+        good = complete & np.isfinite(lower).all(axis=1) & lower.eq(upper).all(axis=1)
+        displacements = {str(int(fid)): point.tolist()
+                         for fid, point in zip(lower.index[good], lower.loc[good].to_numpy())}
 
     def marker_native(point, xy):
         if not point:
             return np.full(2, np.nan)
         frame = point.get('source_observation_frame', point.get('frame'))
+        if legacy:
+            if point.get('basis') == 'image_origin':
+                return np.asarray(xy, dtype=float)
+            fid = pd.to_numeric(frame, errors='coerce')
+            offset = displacements.get(str(int(fid))) if np.isfinite(fid) and fid == int(fid) else None
+            return np.asarray(xy, dtype=float) - offset if offset is not None else np.full(2, np.nan)
         if motion.samples and not frame and point.get('basis') != 'image_origin':
             return np.full(2, np.nan)
         try:
@@ -101,19 +93,13 @@ def registered_annotation_rows(rows, metadata):
         point = marker['observation']
         marker['native'] = marker_native(point, [point['x'], point['y']] if point else None)
     origin = markers['origin']['native']
-    frames = pd.to_numeric(rows['frame'], errors='coerce').to_numpy(float)
     xy = rows[['x', 'y']].apply(pd.to_numeric, errors='coerce').to_numpy(dtype=float)
-    valid = np.isfinite(xy).all(axis=1) & np.isfinite(frames) & (frames >= 1) & (frames == np.floor(frames))
+    valid = np.isfinite(xy).all(axis=1) & frame_ok
     stable = np.full(xy.shape, np.nan)
     stable[valid] = motion.to_reference(frames[valid].astype(int), xy[valid])
-    legacy = not camera and any(col in rows and pd.to_numeric(rows[col], errors='coerce').fillna(0).ne(0).any()
-                                for col in ('camera_motion_dx', 'camera_motion_dy'))
     if legacy:
-        if metadata.get('legacy_displacement_space') == 'reference_to_source_px':
-            offsets = rows.reindex(columns=['camera_motion_dx', 'camera_motion_dy'], fill_value=0)
-            stable -= offsets.apply(pd.to_numeric, errors='coerce').to_numpy(float)
-        else:
-            stable[:] = np.nan
+        stable[valid] = xy[valid] - np.asarray([displacements.get(str(int(fid)), (np.nan, np.nan))
+                                               for fid in frames[valid]], dtype=float).reshape(-1, 2)
     native = transform_points_homography(stable, stable_to_scale)
     mapped = valid & np.isfinite(native).all(axis=1)
     status = np.full(len(rows), 'invalid_source_point', dtype=object)
@@ -179,8 +165,8 @@ def registered_annotation_rows(rows, metadata):
     keys = np.unique(frames[valid]).astype(int)
     quality = {str(k): motion.frame_quality(k) for k in keys}
     if legacy:
-        label = 'legacy_displacement' if metadata.get('legacy_displacement_space') == 'reference_to_source_px' else 'unregistered'
-        quality = {str(k): dict(status=label) for k in keys}
+        quality = {str(k): dict(status='legacy_displacement' if str(k) in displacements else 'unregistered')
+                   for k in keys}
     camera_status = np.full(len(rows), 'unregistered', dtype=object)
     camera_status[valid] = [quality[str(int(k))]['status'] for k in frames[valid]]
     time_us = np.full(len(rows), np.nan)
@@ -205,6 +191,8 @@ def registered_annotation_rows(rows, metadata):
                     scale_status=scale_error or 'available', extrapolation_policy='label_separately',
                     position='projected_source_box_center', smoothing='none',
                     source_save_revision=metadata.get('save_revision'), qc=dict(zip(tags.tolist(), counts.tolist())))
+    if legacy:
+        contract['legacy_displacement_sha256'] = geometry_fingerprint([displacement_space, displacements])
     contract['id'] = geometry_fingerprint(contract)
     values = (*stable.T, *coordinates.T, ruler, status, contract['id'], dimension, unit, evidence['quality'],
               camera_status, camera_status, time_us, space, evidence['model'], evidence['version'], motion.key, *(native - origin).T)

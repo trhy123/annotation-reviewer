@@ -300,6 +300,20 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(data['camera_frame_status'][1], 'source_fallback')
         self.assertEqual(rows.x.tolist(), [1, 4, 6])
 
+    def test_legacy_displacement_registers_markers_and_isolates_conflicting_frames(self):
+        from core.annotation_geometry import registered_annotation_rows
+        rows = pd.DataFrame(dict(frame=[1, 2, 2, 3, 4], x=[30., 30., 31., 30., 40.], y=20.,
+                                 camera_motion_dx=[10., 5., 6., np.nan, 20.], camera_motion_dy=0.))
+        columns, contract = registered_annotation_rows(rows, dict(
+            legacy_displacement_space='reference_to_source_px', scale_calibration=10.,
+            info_points=dict(axis_origin=dict(x=20., y=10., frame=1),
+                             hive_x_px=35., hive_y_px=20., hive_reference_frame=4)))
+        np.testing.assert_allclose(columns['registered_x_cm'], [1., np.nan, np.nan, np.nan, 1.])
+        self.assertEqual(columns['camera_frame_status'].tolist(),
+                         ['legacy_displacement', 'unregistered', 'unregistered', 'unregistered', 'legacy_displacement'])
+        np.testing.assert_allclose(contract['markers']['hive']['position_cm'], [.5, 1.])
+        self.assertIn('legacy_displacement_sha256', contract)
+
 
 class MigrationTests(unittest.TestCase):
     def test_saved_uniform_bars_inherit_the_old_isotropic_scale(self):
