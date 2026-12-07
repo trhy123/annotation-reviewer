@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 import pandas as pd
 from core.annotation_store import load_annotations, metadata as project_metadata, read_history
-from PySide6.QtCore import Qt, QEvent, QPoint
+from PySide6.QtCore import Qt, QEvent, QPoint, QSettings
 from PySide6.QtGui import QImage, QKeyEvent, QPainter
 from PySide6.QtWidgets import QApplication
 from PySide6.QtTest import QTest
@@ -968,13 +968,23 @@ class CameraVideoTests(unittest.TestCase):
                 frame[50:66,40+2*i:56+2*i]=feature
                 writer.write(frame)
             writer.release()
-            w=MainWindow();w._recovery_enabled=False
+            ini = Path(folder) / 'settings.ini'
+            settings = QSettings(str(ini), QSettings.Format.IniFormat)
+            settings.setValue('recovery/enabled', '0')
+            settings.setValue('decoder/backend', 'opencv')
+            settings.sync()
+            with patch('ui.window.SETTINGS_INI_PATH', ini), patch('app.config.SETTINGS_INI_PATH', ini):
+                w = MainWindow(raster_only=True)
             ctrl=w.tracking_controller
             try:
                 w.render_mode_combo.setCurrentText('cpu_frames')
-                w.settings.setValue('decoder/backend','opencv')
+                w.decoder_hwaccel_combo.setCurrentText('none')
                 w.load_video(video,auto_open_csv=False)
-                self.pump(lambda: not w.video_index_pending())
+                try:
+                    self.pump(lambda: not w.video_index_pending())
+                except AssertionError as error:
+                    future = w.video_pts_future
+                    raise AssertionError((w._timeline_index_error, getattr(future, 'progress', None))) from error
                 w.session.base_df=pd.DataFrame([dict(frame=f,track_id=42,x=120.,y=100.,w=10.,h=10.,detected=True,confidence=1.,**{'class':'bee'}) for f in (1,12)])
                 w.session.original_columns=list(w.session.base_df)
                 w.session.rebuild()
