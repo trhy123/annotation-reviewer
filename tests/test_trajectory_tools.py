@@ -683,19 +683,21 @@ class TrajectoryGuiTests(unittest.TestCase):
         values = preview.edit_positions()
         values[2:4, 1] = [95, 100]
         preview.set_positions(values)
-        add = w.session.add_command
+        apply_edit = w.run_session_edit
         before = w.session.working_df.set_index('frame')['y'].copy()
         materialized = w.session.working_df
 
-        def apply(command):
+        def apply(method, command):
+            self.assertEqual(method, 'add_command')
             self.assertFalse(w.processing_bar.isHidden())
-            return add(command)
+            return apply_edit(method, command)
 
-        with patch.object(w.session, 'add_command', side_effect=apply):
+        with patch.object(w, 'run_session_edit', side_effect=apply) as runner:
             ctrl.apply_curve()
+        runner.assert_called_once()
         self.assertTrue(w.processing_bar.isHidden())
         self.assertTrue(w.session.last_incremental)
-        self.assertIs(w.session.working_df, materialized)
+        pd.testing.assert_series_equal(materialized.set_index('frame')['y'], before)
         after = w.session.working_df.set_index('frame')['y'].copy()
         np.testing.assert_allclose(after.loc[[1,5,7]], before.loc[[1,5,7]])
         self.assertEqual(after.loc[[4,6]].tolist(), [95,100])
