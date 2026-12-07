@@ -411,30 +411,40 @@ class GeometryGuiTests(unittest.TestCase):
             error.assert_not_called()
         self.assertEqual(w.session.geometry_revision['status'], 'legacy')
         w.show_geometry_revision()
-        dialog = next(d for d in w.findChildren(QMessageBox) if d.isVisible())
-        review = next(b for b in dialog.buttons() if b.text() == tr('Adjust grid'))
-        self.assertTrue(any(b.text() == tr('Use suggested grid') for b in dialog.buttons()))
-        self.assertTrue(any(b.text() == tr('Keep original') for b in dialog.buttons()))
-        details = next(b for b in dialog.buttons() if b.text() == tr('Details'))
-        details.click()
+        from PySide6.QtCore import Qt, QPoint
+        dialog = w._geometry_review_dialog
+        self.assertEqual(dialog.windowModality(), Qt.WindowModality.NonModal)
+        original_payload = w.compact_scale_calibration()
+        history = len(w.session.commands)
+        dirty = w.session.dirty
+        dialog.select_model('restricted')
+        dialog.recalculate()
+        self.assertEqual(w.canvas.metric_plane['calibration']['geometry_engine_version'], 'restricted-ruler-v2')
+        self.assertEqual(w.compact_scale_calibration(), original_payload)
+        self.assertEqual(len(w.session.commands), history)
+        self.assertEqual(w.session.dirty, dirty)
+        w.canvas.zoom_at(2., QPoint(20, 30))
         self.assertTrue(dialog.isVisible())
-        self.assertEqual(details.text(), tr('Hide details'))
-        details.click()
-        self.assertEqual(details.text(), tr('Details'))
+        dialog.reject()
+        self.assertEqual(w.compact_scale_calibration(), original_payload)
+        self.assertEqual(len(w.session.commands), history)
+        w.show_geometry_revision()
+        dialog = w._geometry_review_dialog
+        dialog.select_model('restricted')
+        dialog.recalculate()
+        self.assertTrue(dialog.confirm_button.isEnabled())
+        dialog.confirm_button.click()
+        self.app.processEvents()
+        self.assertEqual(len(w.session.commands), history + 1)
+        self.assertEqual(w.compact_scale_calibration()['geometry_engine_version'], 'restricted-ruler-v2')
+        with patch.object(w.session, 'rebuild', side_effect=AssertionError('Scale undo replayed the annotation history')):
+            self.assertTrue(w._undo_once())
+        self.assertEqual(w.compact_scale_calibration(), original_payload)
+        self.assertFalse(w.session.geometry_revision['activated'])
+        self.assertTrue(w._redo_once())
+        self.assertTrue(w.session.geometry_revision['activated'])
         w.metric_grid_check.setChecked(True)
-        settings = dict(direction=0, sigma='1', angle='0', scale='10', reference='20,30',
-                        basis='Independent transverse reference', roi='0,0,200,300')
-        with patch.object(w, 'scale_review_options', return_value=settings) as options:
-            review.click()
-            options.assert_not_called()
-            self.app.processEvents()
-        self.assertEqual(options.call_args.args[0], 'Ruler-based 2D')
-        self.assertTrue(w.scale_edit_active)
-        self.assertEqual(w.scale_pending_calibration()['geometry_engine_version'], 'restricted-ruler-v2')
-        self.assertEqual(w.current_committed_scale_calibration()['type'], 'projective_1d')
-        self.assertTrue(w.apply_scale_edit())
         self.assertEqual(w.export_metric_grid()['calibration']['geometry_engine_version'], 'restricted-ruler-v2')
-        self.assertIn(tr('Ruler-based 2D'), w.scale_metric_status_label.text())
         self.assertTrue(src.samefile(w.session.geometry_revision_source))
         with self.assertRaisesRegex(ValueError, 'new file'):
             w.session.save_edited_as(src)
@@ -445,6 +455,83 @@ class GeometryGuiTests(unittest.TestCase):
         w.load_annotation(revised, metadata_override={}, auto_open_video=False)
         self.assertEqual(w.export_metric_grid()['calibration']['geometry_engine_version'], 'restricted-ruler-v2')
         self.assertTrue(src.samefile(w.session.geometry_revision_source))
+
+    def test_failed_planar_review_stays_open_and_preserves_the_active_scale(self):
+        from PySide6.QtCore import Qt
+
+        w = self.window
+        w.session.width, w.session.height = 320, 240
+        w.session.scale_calibration = 10.
+        w.show()
+        w.begin_scale_edit()
+        w.scale_pending_bars = [dict(id='a', points=[[0., 30.], [120., 30.]], length_cm=12.)]
+        w.review_planar_scale(interactive=True)
+        dialog = w._geometry_review_dialog
+        self.assertEqual(dialog.windowModality(), Qt.WindowModality.NonModal)
+        dialog.recalculate()
+        self.assertFalse(dialog.confirm_button.isEnabled())
+        self.assertIn('a', dialog.diagnostics.toPlainText())
+        self.assertFalse(w.apply_scale_edit())
+        self.assertEqual(w.session.scale_calibration, 10.)
+        w.scale_pending_bars.append(dict(id='b', points=[[10., 10.], [10., 110.]], length_cm=10.))
+        dialog.recalculate()
+        self.assertTrue(dialog.isVisible())
+        self.assertTrue(dialog.confirm_button.isEnabled())
+        before = len(w.session.commands)
+        w._excluded_scale_ids.add('b')
+        dialog.confirm_button.click()
+        self.app.processEvents()
+        self.assertEqual(len(w.session.commands), before)
+        self.assertTrue(dialog.isVisible())
+        self.assertFalse(dialog.confirm_button.isEnabled())
+        dialog.reject()
+        self.assertEqual(w.session.scale_calibration, 10.)
+
+    def test_reviewed_camera_warps_the_preview_only_and_undo_restores_both_models(self):
+        from core.annotation_store import ResultStore
+        from PySide6.QtWidgets import QMessageBox
+
+        w = self.window
+        src = self.project_folder / 'camera.sqlite'
+        rows = pd.DataFrame({'frame': [1, 2, 3], 'track_id': [1] * 3, 'class': ['bee'] * 3,
+                             'x': [50., 50.5, 51.], 'y': [30.] * 3, 'w': [3.] * 3, 'h': [3.] * 3,
+                             'detected': [1] * 3, 'confidence': [95.] * 3})
+        camera = dict(enabled=True, model='translation', threshold=0, anchor_count=1,
+                      keyframes={'1': [[20., 40.]], '3': [[21., 40.]]})
+        with ResultStore(src) as store:
+            store.save(rows, metadata_values=dict(scale_calibration=10., camera_anchor_keyframes=camera,
+                info_video=dict(size=[200, 150], total_frames=3, fps=25)))
+        with patch.object(QMessageBox, 'critical') as load_error:
+            w.load_annotation(src, metadata_override={}, auto_open_video=False)
+            load_error.assert_not_called()
+        w.set_camera_canvas_mode('fixed_canvas', refresh=False)
+        saved = w.compact_camera_state()
+        history = len(w.session.commands)
+        baseline = w.camera_motion_matrix_for_frame(2).copy()
+        dialog = w.show_geometry_revision()
+        dialog.select_model('camera')
+        dialog.recalculate()
+        self.assertTrue(dialog.confirm_button.isEnabled(), dialog.diagnostics.toPlainText())
+        w.show_frame(2)
+        np.testing.assert_allclose(w.camera_motion_matrix_for_frame(2), baseline)
+        self.assertEqual(w.compact_camera_state(), saved)
+        self.assertEqual(len(w.session.commands), history)
+        np.testing.assert_allclose(w.canvas.video_to_display_matrix[:2, 2],
+                                   w._camera_canvas_cache['offset'] - np.array([.5, 0.]), atol=1e-9)
+        dialog.reject()
+        w.show_frame(2)
+        np.testing.assert_allclose(w.canvas.video_to_display_matrix[:2, 2],
+                                   w.camera_canvas_geometry(frame_id=2)['matrices'][2][:2, 2])
+        dialog = w.show_geometry_revision()
+        dialog.select_model('camera')
+        dialog.recalculate()
+        self.assertTrue(dialog.apply_choice())
+        self.assertEqual(len(w.session.commands), history + 1)
+        self.assertEqual(w.compact_camera_state()['review']['policy'], CAMERA_REVIEW_POLICY)
+        self.assertTrue(w._undo_once())
+        self.assertEqual(w.compact_camera_state(), saved)
+        self.assertTrue(w._redo_once())
+        self.assertEqual(w.compact_camera_state()['review']['policy'], CAMERA_REVIEW_POLICY)
 
     def test_camera_review_shares_status_row(self):
         from PySide6.QtCore import QPoint
@@ -475,6 +562,7 @@ class GeometryGuiTests(unittest.TestCase):
 
     def test_open_equivalent_legacy_scale_updates_display_without_a_button(self):
         from core.annotation_store import ResultStore
+        from PySide6.QtWidgets import QMessageBox
 
         w = self.window
         src = self.project_folder / 'uniform.sqlite'
@@ -484,9 +572,10 @@ class GeometryGuiTests(unittest.TestCase):
             store.save(rows, metadata_values=dict(scale_calibration=10., info_video=dict(size=[200, 300])))
         original = src.read_bytes()
         w.metric_grid_check.setChecked(True)
-        with patch.object(w, 'show_geometry_revision') as prompt:
+        with patch.object(w, 'show_geometry_revision') as prompt, patch.object(QMessageBox, 'critical') as load_error:
             w.load_annotation(src, metadata_override={}, auto_open_video=False)
             prompt.assert_not_called()
+            load_error.assert_not_called()
         self.assertEqual(w.session.geometry_revision['status'], 'equivalent')
         self.assertTrue(w.session.geometry_revision['activated'])
         self.assertEqual(w.export_metric_grid()['calibration']['geometry_engine_version'], 'uniform-v2')
@@ -560,8 +649,14 @@ class GeometryGuiTests(unittest.TestCase):
         window.begin_scale_edit()
         settings = dict(mode=1, direction=0, sigma='1', angle='0', scale='10', reference='20,30',
                         basis='Synthetic assumption', roi='0,0,200,300')
-        with patch.object(window, 'scale_review_options', return_value=settings):
-            window.review_ruler_btn.click()
+        window.scale_model_combo.setCurrentIndex(window.scale_model_combo.findData('restricted'))
+        window.review_ruler_btn.click()
+        dialog = window._geometry_review_dialog
+        dialog.select_model('restricted')
+        for key in ('sigma', 'angle', 'scale', 'reference', 'basis', 'roi'):
+            dialog.inputs[key].setText(settings[key])
+        dialog.recalculate()
+        self.assertTrue(dialog.confirm_button.isEnabled())
         self.assertTrue(window.apply_scale_edit())
         saved = self.project_folder / 'plane.sqlite'
         window.session.save_edited_as(saved)
@@ -651,15 +746,18 @@ class GeometryGuiTests(unittest.TestCase):
         line = dict(id='a', points=[[10., 10.], [110., 10.]], length_cm=10.)
         w.scale_pending_bars = [line]
         self.assertEqual(w.scale_model_combo.currentData(), 'auto')
-        with patch('ui.operations.scale.QMessageBox.question', return_value=0):
-            self.assertFalse(w.apply_scale_edit())
+        self.assertFalse(w.apply_scale_edit())
         self.assertTrue(w.scale_edit_active)
+        dialog = w._geometry_review_dialog
+        self.assertEqual(dialog.model.currentData(), 'uniform')
+        self.assertTrue(dialog.confirm_button.isEnabled())
+        dialog.reject()
         w.scale_model_combo.setCurrentIndex(w.scale_model_combo.findData('ruler_1d'))
         self.assertEqual(w.selected_scale_fit()['type'], 'ruler_1d')
         w.scale_pending_bars += [dict(line, id='b', points=[[10., 10.], [10., 110.]]),
                                  dict(line, id='c', points=[[10., 10.], [70., 90.]])]
         w.scale_model_combo.setCurrentIndex(0)
-        self.assertEqual(w.selected_scale_fit()['type'], 'affine')
+        self.assertEqual(w.selected_scale_fit()['type'], 'uniform')
         w.cancel_scale_edit()
 
     def test_gui_fixed_field_is_an_explicit_scale_revision(self):

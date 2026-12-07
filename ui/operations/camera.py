@@ -1712,6 +1712,15 @@ class OperationsCameraMixin:
 
     def camera_motion_for_frame(self, frame_id: int) -> dict[str, Any]:
         frame_id = int(frame_id)
+        review = getattr(self, '_display_geometry_review', None)
+        if review is not None and review.get('motion') is not None:
+            camera = review['motion']
+            matrix = camera.matrix(frame_id)
+            finite = np.isfinite(matrix).all()
+            return dict(active=finite and not np.allclose(matrix, np.eye(3), atol=1e-9),
+                        dx=float(matrix[0, 2]) if finite else 0., dy=float(matrix[1, 2]) if finite else 0.,
+                        homography=matrix.tolist(), scale=self.camera_motion_hud_scale(),
+                        camera_status=camera.frame_quality(frame_id)['status'])
         if self.camera_motion_keyframes:
             self.compile_camera_motion_interpolator()
         motion = dict(self.camera_motion_by_frame.get(frame_id, {}))
@@ -1763,12 +1772,19 @@ class OperationsCameraMixin:
                 motion["keyframe_label"] = f"Key {position} - {position + 1}"
         return motion
 
+    def camera_enabled_for_display(self) -> bool:
+        review = getattr(self, '_display_geometry_review', None)
+        if review is not None and review.get('camera') is not None:
+            return bool(review['camera'] and review['camera'].get('enabled', True))
+        return bool(hasattr(self, 'camera_motion_enable_check') and self.camera_motion_enable_check.isChecked())
+
     def camera_expanded_canvas_enabled(self) -> bool:
+        review = getattr(self, '_display_geometry_review', None)
+        motion = None if review is None else review.get('motion')
         return bool(
             self.camera_canvas_mode() == 'fixed_canvas'
-            and hasattr(self, "camera_motion_enable_check")
-            and self.camera_motion_enable_check.isChecked()
-            and (self.camera_motion_keyframes or self.camera_motion_by_frame)
+            and self.camera_enabled_for_display()
+            and (motion.samples if motion is not None else self.camera_motion_keyframes or self.camera_motion_by_frame)
         )
 
     def camera_motion_matrix_for_frame(self, frame_id: int) -> np.ndarray:
@@ -1794,11 +1810,14 @@ class OperationsCameraMixin:
             id(self.camera_motion_by_frame), len(self.camera_motion_by_frame))
         size = (self.session.annotation_view_size() if self.session.video_path is None else
                 (max(1, int(self.session.width or 1)), max(1, int(self.session.height or 1))))
+        review = getattr(self, '_display_geometry_review', None)
+        motion = None if review is None else review.get('motion')
         return (
             max(1, int(self.session.max_frame or 1)),
             *size,
             self.camera_interpolator_signature(),
             legacy_motion,
+            motion,
         )
 
     def camera_canvas_geometry(self, *, frame_id: int | None = None, include_inactive=False) -> dict[str, Any] | None:
@@ -1817,7 +1836,10 @@ class OperationsCameraMixin:
         if self.camera_motion_keyframes:
             self.compile_camera_motion_interpolator()
             samples = [(keys, points) for keys, points in self._camera_anchor_samples_cache if keys]
-        if len(samples) == 1 and self.camera_review_options() is None:
+        preview_motion = signature[-1]
+        if preview_motion is not None:
+            inverses = inverse_camera_matrices(preview_motion.matrices(frames), strict=True)
+        elif len(samples) == 1 and self.camera_review_options() is None:
             keys, points = samples[0]
             positions = interpolate_camera_points(frames, keys, points, floating=self.camera_geometry_version() == CAMERA_ENGINE_V2)
             inverses = translation_matrices(np.asarray(points[0]) - positions)
@@ -1927,12 +1949,12 @@ class OperationsCameraMixin:
     def camera_reference_matrix(self, reference_frame, frame_id=None, *, expanded=None):
         frame = int(self.current_frame if frame_id is None else frame_id)
         reference = int(reference_frame or 1)
-        if not self.camera_motion_enable_check.isChecked():
+        if not self.camera_enabled_for_display():
             return np.eye(3)
         expanded = self.camera_expanded_canvas_enabled() if expanded is None else expanded
         canvas = self.camera_canvas_geometry(frame_id=frame, include_inactive=True) if expanded else None
         key = (self.camera_interpolator_signature(), reference, frame, bool(expanded),
-               self.camera_canvas_signature() if expanded else None,
+               self.camera_canvas_signature(),
                canvas['offset'] if canvas is not None else None)
         cached = getattr(self, '_camera_reference_matrix_cache', None)
         if cached is not None and cached[0] == key:

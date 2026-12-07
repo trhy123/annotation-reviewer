@@ -2021,6 +2021,21 @@ class _VideoCanvasMixin:
         plane = self.metric_plane
         path = self._metric_grid_cache.path(plane, bounds, plane['transform'])
         draw_metric_grid(painter, view.map(path), plane['style'], clip)
+        outline = plane.get('preview_bounds')
+        if outline is not None:
+            from core.camera_geometry import projection_domain_mask, transform_points_homography
+            if len(outline) == 4 and np.ndim(outline) == 1:
+                x1, y1, x2, y2 = outline
+                outline = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+            if projection_domain_mask([plane['transform']], outline)[0]:
+                polygon = QPolygonF([view.map(QPointF(x, y))
+                                     for x, y in transform_points_homography(outline, plane['transform'])])
+                painter.save()
+                painter.setClipRect(clip, Qt.ClipOperation.IntersectClip)
+                painter.setPen(QPen(QColor(255, 195, 55), 1.5, Qt.PenStyle.DashLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPolygon(polygon)
+                painter.restore()
 
     def draw_scale_bar_overlay(self, painter: QPainter) -> None:
         if not self.scale_bar_overlay_visible or self.picture_size is None:

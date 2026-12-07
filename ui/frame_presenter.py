@@ -23,8 +23,20 @@ class Frame_PresenterMixin:
         frame_override: np.ndarray | None = None,
         force_gl_video: bool = False,
     ) -> None:
+        preview = self.preview_geometry()
+        previous = getattr(self, '_display_geometry_review', None)
+        self._display_geometry_review = preview
+        try:
+            self._show_frame(frame_id, update_panels=update_panels, sequential_skip=sequential_skip,
+                             frame_override=frame_override, force_gl_video=force_gl_video)
+        finally:
+            self._display_geometry_review = previous
+
+    def _show_frame(self, frame_id, *, update_panels, sequential_skip, frame_override, force_gl_video):
         if self._closing:
             return
+        preview = self._display_geometry_review
+        camera_preview = preview is not None and preview.get('camera') is not None
         preview_frame = getattr(self, '_linear_change_preview_frame', None)
         if preview_frame is not None and preview_frame != int(frame_id):self.clear_linear_change_preview()
         if hasattr(self, "tracking_controller") and int(frame_id) != int(self.current_frame):
@@ -113,7 +125,7 @@ class Frame_PresenterMixin:
             manual_snapshot_ready = (
                 self.overlay_data_store.manual_snapshot_revision() == revision
             )
-            trail_snapshot_ready = self.overlay_snapshot_layer_revision("trail") == revision
+            trail_snapshot_ready = not camera_preview and self.overlay_snapshot_layer_revision("trail") == revision
             if lab_active:
                 manual_snapshot_ready = False
                 trail_snapshot_ready = False
@@ -140,7 +152,7 @@ class Frame_PresenterMixin:
                         f"trail_retained={int(trail_snapshot_ready)} "
                         f"trail_requested={int(self.trail_overlay_requested())}"
                     )
-            if gl_path and not (
+            if gl_path and not camera_preview and not (
                 auto_snapshot_ready
                 and manual_snapshot_ready
                 and (trail_snapshot_ready or not self.trail_overlay_requested())
@@ -249,12 +261,12 @@ class Frame_PresenterMixin:
                 video_info['info_events'] = []
             camera_motion = (
                 self.camera_motion_for_frame(frame_id)
-                if hasattr(self, "camera_motion_enable_check") and self.camera_motion_enable_check.isChecked() and self.camera_motion_hud_check.isChecked()
+                if self.camera_enabled_for_display() and self.camera_motion_hud_check.isChecked()
                 else {"active": False, "dx": 0.0, "dy": 0.0}
             )
             camera_marker = (
                 self.camera_marker_for_frame(frame_id)
-                if hasattr(self, "camera_motion_enable_check") and self.camera_motion_enable_check.isChecked() and self.camera_motion_marker_check.isChecked()
+                if self.camera_enabled_for_display() and self.camera_motion_marker_check.isChecked()
                 else None
             )
             camera_canvas_matrix = None
@@ -277,16 +289,19 @@ class Frame_PresenterMixin:
                                           for point, style in coordinate_markers]
             self.canvas.set_axis_origin_point(axis_origin_point)
             self.canvas.coordinate_markers = coordinate_markers
-            if self.camera_motion_enable_check.isChecked():
-                calibration = self.scale_calibration_for_display(self.current_committed_scale_calibration(), frame_id)
+            if self.camera_enabled_for_display() or preview is not None:
+                calibration = self.scale_calibration_for_display(self.current_display_scale_calibration(), frame_id,
+                                                                 reviewed=preview is not None)
                 video_info['scale_calibration'] = calibration
-                if calibration is None:
-                    video_info.update(scale=None, scale_px_per_cm=None)
+                if calibration is None or preview is not None:
+                    from core.scale_calibration import calibration_mean_scale
+                    mean = calibration_mean_scale(calibration)
+                    video_info.update(scale=mean, scale_px_per_cm=mean)
                 if self.camera_expanded_canvas_enabled():
                     geometry = self.camera_canvas_geometry(frame_id=frame_id)
                     if geometry is not None:
                         video_info['scale_picture_size'] = (geometry['width'], geometry['height'])
-            if self.camera_motion_enable_check.isChecked():
+            if self.camera_enabled_for_display():
                 video_info['camera_frame_status'] = self.camera_motion_for_frame(frame_id).get('camera_status')
             if camera_canvas_matrix is not None:
                 from core.camera_geometry import transform_points_homography
@@ -431,12 +446,13 @@ class Frame_PresenterMixin:
                         8000,
                     )
                 profile_mark("packet")
-                self.request_overlay_packet_prefetch(
-                    frame_id,
-                    generation=packet_generation,
-                    style=style,
-                    trail_config=packet_trail_config,
-                )
+                if not camera_preview:
+                    self.request_overlay_packet_prefetch(
+                        frame_id,
+                        generation=packet_generation,
+                        style=style,
+                        trail_config=packet_trail_config,
+                    )
             else:
                 self.canvas.clear_gl_overlay()
             arrow_enabled = hasattr(self, "selection_arrow_check") and self.selection_arrow_check.isChecked()
@@ -541,7 +557,7 @@ class Frame_PresenterMixin:
             self.update_sidebars()
             profile_mark("sidebars")
             self.restore_match_binding_fields_from_context()
-        if not (
+        if not camera_preview and not (
             self.opengl_overlay_requested()
             and self.overlay_data_store.snapshot_revision() == int(self._annotation_revision)
             and not self.camera_expanded_canvas_enabled()
@@ -550,7 +566,7 @@ class Frame_PresenterMixin:
         elif hasattr(self, "trail_prefetch_timer"):
             self.cancel_vector_trail_prefetch()
         if (
-            self.playback_state in {PlaybackState.PAUSED, PlaybackState.EOF}
+            not camera_preview and self.playback_state in {PlaybackState.PAUSED, PlaybackState.EOF}
             and self.mpv_gl_pending_frame is None
         ):
             self.schedule_idle_layer_cache(frame_id)

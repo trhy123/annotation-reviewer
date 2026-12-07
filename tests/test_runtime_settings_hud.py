@@ -163,8 +163,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             self.assertNotIn('space', w.session.scale_calibration)
             w.begin_scale_edit()
             w.pin_scale_bar_btn.click()
-            with patch("ui.operations.scale.QMessageBox.question", return_value=QMessageBox.Yes):
-                self.assertTrue(w.apply_scale_edit())
+            self.assertTrue(w.apply_scale_edit())
             self.assertEqual(w.session.scale_calibration.get('space', 'source'), 'source')
             self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 1)
             self.assertEqual(w.session.scale_calibration['lines'][0]['placement_frame'], 4)
@@ -197,8 +196,9 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 w.move_scale_point_to(0, 1, 90, 20)
                 w.show_frame(7, update_panels=False, frame_override=image)
                 w.write_scale_length_map(w.scale_pending_bars[0], {0: 4})
-                with patch('ui.operations.scale.QMessageBox.question', return_value=QMessageBox.Yes):
-                    self.assertTrue(w.apply_scale_edit())
+                self.assertFalse(w.apply_scale_edit())
+                self.assertEqual(w._geometry_review_dialog.model.currentData(), 'uniform')
+                self.assertTrue(w._geometry_review_dialog.apply_choice())
                 from core.reviewer_core import EditCommand
                 w.session.add_command(EditCommand('set_hive', {'x': 50, 'y': 30, 'frame': 3}))
                 w.session.save_edited_as(annotation)
@@ -221,8 +221,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 self.assertEqual(before, expected)
                 w.begin_scale_edit()
                 w.pin_scale_bar_btn.click()
-                with patch('ui.operations.scale.QMessageBox.question', return_value=QMessageBox.Yes):
-                    self.assertTrue(w.apply_scale_edit())
+                self.assertTrue(w.apply_scale_edit())
                 self.assertEqual(w.current_frame, 9)
                 self.assertEqual(w.canvas.scale_bar_overlay[0]['points'], expected)
                 self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 1)
@@ -320,8 +319,9 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                     point = w.scale_space_point_from_source(x,30)
                     w.move_scale_point_to(0,i,*point,source_point=(x,30))
                 w.write_scale_length_map(w.scale_pending_bars[0], {0: 3})
-                with patch('ui.operations.scale.QMessageBox.question', return_value=QMessageBox.Yes):
-                    self.assertTrue(w.apply_scale_edit())
+                self.assertFalse(w.apply_scale_edit())
+                self.assertEqual(w._geometry_review_dialog.model.currentData(), 'uniform')
+                self.assertTrue(w._geometry_review_dialog.apply_choice())
                 w.show_frame(4, update_panels=False, frame_override=image)
                 w.edit_tabs.setCurrentWidget(w.markers_tab_widget)
                 w.marker_table.setCurrentCell(0, w._marker_columns.index('origin'))

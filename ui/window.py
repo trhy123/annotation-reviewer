@@ -591,6 +591,7 @@ class MainWindow(
         self.scale_angle_display_overlays: list[dict[str, Any]] = []
         self._scale_pending_cache_key: str | None = None
         self._scale_pending_cache_value: Any = None
+        self._scale_reviewed_calibration = None
         self._scale_drag_active = False
         self._closing = False
         self._build_ui()

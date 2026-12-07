@@ -20,6 +20,9 @@ import time
 
 class TrailsMixin:
     def trail_camera_motion(self, *, include_inactive=False):
+        review = getattr(self, '_display_geometry_review', None)
+        if review is not None and review.get('motion') is not None:
+            return review['motion'] if self.camera_enabled_for_display() else None
         if (not hasattr(self, 'camera_motion_enable_check') or not (include_inactive or self.camera_motion_enable_check.isChecked())
                 or not (self.camera_motion_keyframes or self.camera_motion_by_frame)):
             return None

@@ -9,6 +9,7 @@ from ui.widgets import QDialog, QDialogButtonBox, QLabel, QPlainTextEdit
 from core.reviewer_core import EditCommand
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
+import copy
 import math
 import pandas as pd
 from workers.annotation_edit import AnnotationEditJob, EditCancelled
@@ -290,6 +291,18 @@ class Edit_CommandsMixin:
             if hasattr(self, "canvas"):
                 self.canvas.invalidate_gl_static_overlay()
         if ops & {"set_scale", "set_scale_calibration"}:
+            change = command.params.get('geometry_change') if command is not None else None
+            if change:
+                applied = any(item is command for item in self.session.commands)
+                state = change['after' if applied else 'before']
+                camera = state['camera']
+                if camera != self.compact_camera_state():
+                    self.load_camera_motion_from_working_df(compact_override=camera,
+                                                            resolved_enable=camera.get('enabled', False))
+                report = copy.deepcopy(state['report'])
+                self.session.geometry_revision = self.session.metadata['geometry_revision'] = report
+                self.session.geometry_revision_source = report.get('source')
+                self.geometry_revision_button.setEnabled(not self.scale_edit_active)
             self.update_marker_table()
             if not self.scale_edit_active:
                 self.set_scale_field_text(self.current_committed_scale_calibration())

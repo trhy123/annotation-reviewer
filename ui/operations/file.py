@@ -1348,6 +1348,8 @@ class OperationsFileMixin:
     def load_annotation(self, path: Path, metadata_override: dict[str, Any] | None = None, *, preserve_manual: bool = True, auto_open_video: bool = True) -> None:
         if not self.finish_tracking():
             return
+        if (review := getattr(self, '_geometry_review_dialog', None)) is not None:
+            review.reject()
         active=getattr(self,'_active_document_load',None)
         if active is not None and not active.cancelled.is_set():
             active.cancel()
@@ -1557,27 +1559,38 @@ class OperationsFileMixin:
         from core.scale_calibration import calibration_to_json_value
 
         saved = self.session.metadata.get('geometry_revision')
-        if isinstance(saved, dict) and saved.get('previous') and saved.get('candidate'):
-            if 'activated' not in saved and saved.get('revision'):
-                # Older batch revisions already contain the candidate geometry.
-                saved = dict(saved, activated=True)
-            self.session.geometry_revision = saved
-            self.session.geometry_revision_source = saved.get('source')
-            self.geometry_revision_button.setEnabled(True)
-            return
-        self.session.geometry_revision_source = None
         meta = dict(self.session.metadata, scale_calibration=calibration_to_json_value(self.session.scale_calibration),
                     camera_anchor_keyframes=self.compact_camera_state())
         try:
             report = inspect_revision(meta)
         except (TypeError, ValueError, KeyError, ArithmeticError) as exc:
-            report = dict(status='legacy', issues=[str(exc)])
+            report = dict(status='legacy', issues=[str(exc)], previous={
+                key: meta.get(key) for key in ('scale_calibration', 'camera_anchor_keyframes')})
+        # Keep the original snapshot as a reversible choice, and review new evidence afresh.
+        if isinstance(saved, dict) and saved.get('previous'):
+            report['previous'] = saved['previous']
+            report['activated'] = saved.get('activated', bool(saved.get('revision')))
+            report['source'] = saved.get('source')
+            if report['status'] == 'current':
+                report['status'] = 'review'
         self.session.geometry_revision = report
+        self.session.geometry_revision_source = report.get('source')
         self.geometry_revision_button.setEnabled(report['status'] != 'current')
-        if report['status'] == 'equivalent':
+        if report['status'] == 'equivalent' and not report.get('activated'):
             self.activate_equivalent_geometry()
-        elif report['status'] != 'current' and self.isVisible():
-            self.show_geometry_revision()
+        elif report['status'] != 'current' and not report.get('activated') and self.isVisible():
+            key = self.geometry_review_settings_key()
+            if not self.settings.value(key, False, type=bool):
+                self.show_geometry_revision()
+
+    def geometry_review_settings_key(self):
+        from core.annotation_geometry import geometry_fingerprint
+
+        return 'geometry/review_later/' + geometry_fingerprint([
+            str(self.session.annotation_path), self.geometry_review_key()])
+
+    def remember_geometry_review_later(self):
+        self.settings.setValue(self.geometry_review_settings_key(), True)
 
     def activate_equivalent_geometry(self):
         report = getattr(self.session, 'geometry_revision', None)
@@ -1588,105 +1601,52 @@ class OperationsFileMixin:
 
     def show_geometry_revision(self):
         report = getattr(self.session, 'geometry_revision', None)
-        if not report:
-            return
-        dialog = QMessageBox(self)
-        dialog.setWindowTitle(tr('Geometry revision'))
-        dialog.setText(tr('Review geometry evidence'))
-        dialog.setDetailedText(json.dumps(report, indent=2, ensure_ascii=False))
-        # Qt creates the details toggle when the detailed text is assigned.
-        details, = dialog.buttons()
-        details.setCheckable(True)
-        details.clicked.connect(lambda expanded: details.setText(tr('Hide details') if expanded else tr('Details')))
-        scale = self.current_committed_scale_calibration()
-        lines = (scale.get('lines', []) if isinstance(scale, dict) and not scale.get('geometry_engine_version')
-                 and scale.get('space', 'source') == 'source' else [])
-        active = report.get('activated')
-        suggested = self.suggested_legacy_ruler_grid(scale) if lines and not active else None
-        use_grid = edit = camera = None
-        if active:
-            dialog.setInformativeText(tr('The reviewed geometry is active. The original geometry is available for comparison.'))
-        else:
-            if suggested:
-                dialog.setInformativeText(tr('The proposed grid keeps the measured tick intervals. It assumes {scale} px/cm perpendicular to the ruler at the first tick, over the image rectangle. Apply it or adjust the assumption.',
-                                             scale=format(suggested['cross_scale_px_per_cm'], '.5g')))
-                use_grid = dialog.addButton(tr('Use suggested grid'), QMessageBox.ActionRole)
-            elif len(lines) > 1:
-                dialog.setInformativeText(tr('Fit a plane to the saved lengths and angles. A local field estimates distances over the image rectangle and can have curved grid lines.'))
-                if scale['type'] == 'local_field':
-                    use_grid = dialog.addButton(tr('Use local field'), QMessageBox.ActionRole)
-            elif lines:
-                dialog.setInformativeText(tr('The saved ruler measures along one line. For a 2D grid, confirm the transverse scale and measurement area.'))
-            else:
-                dialog.setInformativeText(tr('The original geometry is active. See the evidence for the migration decision.'))
-            edit = dialog.addButton(tr('Adjust grid') if lines else tr('Edit scale'), QMessageBox.ActionRole)
-        saved_camera = (report.get('previous') or {}).get('camera_anchor_keyframes') or {}
-        if report.get('camera_review_issues') or (not lines and not active and saved_camera.get('enabled')):
-            camera = dialog.addButton(tr('Review camera'), QMessageBox.ActionRole)
-        activate = None
-        if report['status'] != 'legacy':
-            label = 'Restore previous geometry' if active else 'Use reviewed geometry'
-            activate = dialog.addButton(tr(label), QMessageBox.AcceptRole)
-        keep = dialog.addButton(tr('Close') if active else tr('Keep original'), QMessageBox.RejectRole)
-        dialog.setDefaultButton(keep)
-        dialog.setEscapeButton(keep)
-
-        def finished(_result):
-            clicked = dialog.clickedButton()
-            if clicked is keep or clicked is None:
-                return
-            # Applying a scale can pump Qt events. Let the message box finish closing first.
-            QTimer.singleShot(0, self, lambda: apply_choice(clicked))
-
-        def apply_choice(clicked):
-            if getattr(self.session, 'geometry_revision', None) is not report:
-                return
-            if clicked is edit or clicked is use_grid:
-                self.command_mode_tabs.setCurrentWidget(self.edit_tab_widget)
-                self.edit_tabs.setCurrentWidget(self.scale_tab_widget)
-                self.begin_scale_edit()
-                if clicked is use_grid:
-                    if suggested:
-                        self.preview_reviewed_scale(suggested)
-                    elif self.review_fixed_scale_field() is None:
-                        return
-                    self.apply_scale_edit()
-                elif len(lines) == 1:
-                    self.scale_model_combo.setCurrentIndex(self.scale_model_combo.findData('restricted'))
-                    self.review_ruler_scale(suggested=suggested)
-                elif lines:
-                    self.review_planar_scale(interactive=True)
-            elif clicked is camera:
-                self.command_mode_tabs.setCurrentWidget(self.camera_tab_widget)
-                self.edit_camera_review()
-            elif activate is not None and clicked is activate:
-                self.apply_geometry_revision()
-        dialog.finished.connect(finished)
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.open()
-        details.setText(tr('Details'))
+        if report:
+            return self.open_geometry_review('saved', report=report)
 
     def apply_geometry_revision(self):
-        from core.reviewer_core import EditCommand
         report = self.session.geometry_revision
         target = report['previous' if report.get('activated') else 'candidate']
-        current = self.compact_camera_state()
-        if not self.require_video_index():
-            return
-        if target.get('scale_calibration') and target['scale_calibration'] != self.compact_scale_calibration():
-            command = EditCommand('set_scale_calibration', dict(scale_calibration=target['scale_calibration']),
-                                  note='Geometry revision')
-            if not self.confirm_and_apply(command, confirm=False):
-                return
-        if target.get('camera_anchor_keyframes') and target['camera_anchor_keyframes'] != current:
-            self.push_camera_undo()
-            self.load_camera_motion_from_working_df(compact_override=target['camera_anchor_keyframes'])
-            self.mark_camera_motion_modified('Camera model review changed')
-        report['activated'] = not report.get('activated')
-        report.setdefault('source', str(self.session.annotation_path.resolve()))
-        self.session.geometry_revision = self.session.metadata['geometry_revision'] = report
-        self.session.geometry_revision_source = report['source']
-        self.refresh_metric_grid_overlay()
+        return self.commit_geometry_selection(dict(calibration=target.get('scale_calibration'),
+            camera=target.get('camera_anchor_keyframes')), report, restore=bool(report.get('activated')))
+
+    def commit_geometry_selection(self, selection, report=None, *, restore=False):
+        """Publish Scale, Camera and the active revision using a single History command."""
+        from core.reviewer_core import EditCommand
+        from core.scale_calibration import calibration_mean_scale, calibration_to_json_value
+        from core.camera_geometry import saved_camera_motion
+
+        old = dict(scale_calibration=self.compact_scale_calibration(), camera_anchor_keyframes=self.compact_camera_state())
+        scale = calibration_to_json_value(selection['calibration'])
+        camera = selection.get('camera')
+        if camera is None:
+            camera = old['camera_anchor_keyframes']
+        elif camera != old['camera_anchor_keyframes']:
+            saved_camera_motion(camera)  # Validate before changing the session or its history.
+        if selection['calibration'] is not None and scale is None:
+            return False
+        target = dict(scale_calibration=scale, camera_anchor_keyframes=camera)
+        geometry_change = None
+        if report is not None:
+            status = 'equivalent' if report['status'] == 'equivalent' and target == report.get('candidate' if not restore else 'previous') else 'review'
+            revision = dict(report, previous=report.get('previous') or old, status=status, activated=not restore)
+            if not restore:
+                revision['candidate'] = target
+            if self.session.annotation_path:
+                revision['source'] = report.get('source') or str(self.session.annotation_path.resolve())
+            geometry_change = dict(
+                before=dict(camera=old['camera_anchor_keyframes'], report=dict(report,
+                    activated=bool(report.get('activated')), source=revision.get('source'))),
+                after=dict(camera=camera, report=revision))
+        mean = calibration_mean_scale(scale)
+        params = dict(scale_calibration=scale, scale_px_per_cm=mean if math.isfinite(mean) else None)
+        if geometry_change:
+            params['geometry_change'] = geometry_change
+        command = EditCommand('set_scale_calibration', params, note='Geometry revision' if report else 'Scale calibration')
+        applied = self.confirm_and_apply(command, confirm=False)
+        if applied and self.scale_edit_active:
+            self.finish_scale_edit_ui()
+        return bool(applied)
 
     def load_inferred_annotations(self, path: Path) -> None:
         if not path.exists():
@@ -2100,6 +2060,8 @@ class OperationsFileMixin:
             return
         if not self.confirm_save_if_dirty("closing the annotation"):
             return
+        if (review := getattr(self, '_geometry_review_dialog', None)) is not None:
+            review.reject()
         if (dialog := getattr(self, '_metadata_conflict_dialog', None)) is not None:
             dialog.reject()
         video_path = self.session.video_path

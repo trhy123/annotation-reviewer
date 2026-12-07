@@ -18,7 +18,7 @@ from core.scale_calibration import (calibration_to_json_value, fit_planar_calibr
                                     line_metric_fits, ruler_line_calibration)
 
 
-def _inherited_uniform_scale(scale, corners):
+def _inherited_uniform_scale(scale):
     if isinstance(scale, (int, float)) and not isinstance(scale, bool):
         stored, basis = dict(type='uniform', mean=scale), 'legacy_scalar'
     elif isinstance(scale, dict) and scale.get('type') in ('uniform', 'scalar') and not scale.get('geometry_engine_version'):
@@ -41,10 +41,29 @@ def _inherited_uniform_scale(scale, corners):
     matrix = stored.get('matrix_px_to_cm', stored.get('matrix'))
     if matrix is not None and not np.allclose(matrix, np.diag([1/mean, 1/mean, 1]), rtol=1e-9, atol=1e-12):
         return None
-    result = dict(stored, type='uniform', geometry_engine_version='uniform-v2', uniform_basis=basis)
-    if corners:
-        result.setdefault('measurement_roi_px', corners)
-    return result
+    return dict(stored, type='uniform', geometry_engine_version='uniform-v2', uniform_basis=basis)
+
+
+def compare_camera_revision(before, after, frames, corners):
+    """Count all frames and compare only pairs with finite transforms in the review region."""
+    from collections import Counter
+
+    previous, candidate = Counter(), Counter()
+    first_invalid = None
+    paired, max_delta = 0, 0.
+    for frame in frames:
+        old, new = before.matrix(frame), after.matrix(frame)
+        old_valid, new_valid = projection_domain_mask([old, new], corners)
+        previous[before.frame_quality(frame)['status'] if old_valid else 'unregistered_on_roi'] += 1
+        candidate[after.frame_quality(frame)['status'] if new_valid else 'unregistered_on_roi'] += 1
+        if not (old_valid and new_valid):
+            first_invalid = first_invalid or frame
+            continue
+        paired += 1
+        delta = transform_points_homography(corners, old) - transform_points_homography(corners, new)
+        max_delta = max(max_delta, float(np.linalg.norm(delta, axis=1).max()))
+    return dict(total=len(frames), paired=paired, previous=dict(previous), candidate=dict(candidate),
+                first_invalid=first_invalid, max_delta_px=max_delta if paired else None)
 
 
 def inspect_revision(metadata):
@@ -62,36 +81,37 @@ def inspect_revision(metadata):
     if not legacy and not upgrade:
         return report
     corners = [[0, 0], [width, 0], [width, height], [0, height]] if width and height else None
-    uniform = _inherited_uniform_scale(scale, corners)
+    uniform = _inherited_uniform_scale(scale)
     if not corners and uniform is None:
         return dict(report, status='legacy', issues=['missing_video_dimensions'])
     if upgrade and (not corners or not camera.get('keyframes')):
         issues.append('missing_video_dimensions' if not corners else 'missing_camera_anchors')
     elif upgrade:
-        review = dict(policy=CAMERA_REVIEW_POLICY, roi_px=corners, observation_sigma_px=1.,
-                      max_disagreement_px=2., timeline=metadata.get('geometry_timeline') or dict(fps=video.get('fps')))
-        revised = dict(camera, geometry_engine_version=CAMERA_ENGINE_V2, review=review)
-        before, after = saved_camera_motion(camera), saved_camera_motion(revised)
+        old_review = camera.get('review') or {}
+        review = dict(policy=CAMERA_REVIEW_POLICY, roi_px=old_review.get('roi_px', corners),
+                      observation_sigma_px=old_review.get('observation_sigma_px', 1.),
+                      max_disagreement_px=old_review.get('max_disagreement_px', 2.),
+                      timeline=old_review.get('timeline') or metadata.get('geometry_timeline') or dict(fps=video.get('fps')))
+        before = saved_camera_motion(camera)
+        revised = dict(camera, geometry_engine_version=CAMERA_ENGINE_V2, review=review,
+                       geometry_reference_frame=before.bounds[0])
+        after = saved_camera_motion(revised)
         frames = range(1, int(video.get('total_frames') or before.bounds[1]) + 1)
-        delta = 0.
-        for frame in frames:
-            matrix = after.matrix(frame)
-            previous_matrix = before.matrix(frame)
-            if not projection_domain_mask([previous_matrix, matrix], corners).all():
-                issues.append('unregistered_frame_' + str(frame))
-                break
-            change = transform_points_homography(corners, previous_matrix) - transform_points_homography(corners, matrix)
-            delta = max(delta, float(np.linalg.norm(change, axis=1).max()))
-        report['max_camera_delta_px'] = delta
-        if delta > 1e-8:
+        comparison = compare_camera_revision(before, after, frames, review['roi_px'])
+        report['camera_comparison'] = comparison
+        if comparison['first_invalid'] is not None:
+            issues.append('unregistered_frame_' + str(comparison['first_invalid']))
+        report['max_camera_delta_px'] = comparison['max_delta_px']
+        if (comparison['max_delta_px'] or 0) > 1e-8:
             issues.append('camera_coordinates_changed')
         candidate['camera_anchor_keyframes'] = revised
         if scale and not legacy:
             issues.append('review_scale_binding')
     if uniform is not None:
-        if issues:
-            # An equivalent Scale revision can use the exact historical Camera.
-            report['camera_review_issues'] = issues.copy()
+        if upgrade:
+            # The uniform ratio is algebraically equivalent without changing Camera status or support.
+            report['camera_review_issues'] = issues.copy() or ['camera_review_changes_frame_quality']
+            report['camera_candidate'] = candidate['camera_anchor_keyframes']
             issues.clear()
             candidate['camera_anchor_keyframes'] = old['camera_anchor_keyframes']
         if uniform.get('lines') or uniform.get('bars'):
@@ -135,6 +155,8 @@ def inspect_revision(metadata):
             candidate['scale_calibration'] = dict(calibration_to_json_value(fit),
                 camera_geometry_fingerprint=camera_geometry_fingerprint(candidate['camera_anchor_keyframes'] or {}))
             issues.append('confirm_measurement_roi')
+    if upgrade and uniform is None and not issues:
+        issues.append('camera_review_changes_frame_quality')
     report['status'] = 'equivalent' if not issues else 'review'
     if any(issue.startswith(('missing_', 'legacy_canvas', 'unregistered_', 'review_scale_binding')) for issue in issues):
         report['status'] = 'legacy'

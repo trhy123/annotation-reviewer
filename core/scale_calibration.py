@@ -2320,23 +2320,32 @@ def metrics_to_pixel(
         points = np.full(target.shape, np.nan)
         if cal['field_domain_review'] != 'sampled_no_fold' or not _field_domain_mask(cal, origin.reshape(1, 2))[0]:
             return points
+        origin_jac = np.linalg.det(_field_jacobian(cal, origin.reshape(1, 2)))[0]
+        if not math.isfinite(origin_jac) or origin_jac <= 1e-12:
+            return points
         rect = np.asarray(cal['field_domain_px'], dtype=float)
         good = np.isfinite(target).all(axis=1)
         desired = target[good]
         guess = np.clip(origin + desired * calibration_mean_scale(cal), rect[:2], rect[2:])
+        anchor = cal['field_anchor_px']
+        datum = _local_field_integral(cal, origin.reshape(1, 2), anchor, 64)[0]
+        pending = np.arange(len(guess))
         for _ in range(max(8, int(iterations))):
-            error = desired - pixels_to_metric(cal, guess, origin_px=tuple(origin))
-            pending = np.isfinite(error).all(axis=1) & (np.linalg.norm(error, axis=1) > 1e-7)
-            if not pending.any():
-                break
             j = _field_jacobian(cal, guess[pending])
-            regular = np.isfinite(j).all(axis=(1, 2)) & (np.linalg.det(j) > 1e-12)
-            if not regular.any():
+            error = desired[pending] - (_local_field_integral(cal, guess[pending], anchor, 64) - datum)
+            distance = np.linalg.norm(error, axis=1)
+            refine = np.isfinite(distance) & (distance > 1e-7) & (np.linalg.det(j) > 1e-12)
+            if not refine.any():
                 break
-            indices = np.flatnonzero(pending)[regular]
-            step = np.linalg.solve(j[regular], error[indices, :, None])[..., 0]
-            guess[indices] = np.clip(guess[indices] + step, rect[:2], rect[2:])
-        error = pixels_to_metric(cal, guess, origin_px=tuple(origin)) - desired
+            indices = pending[refine]
+            step = np.linalg.solve(j[refine], error[refine, :, None])[..., 0]
+            current = guess[indices]
+            next_guess = np.clip(current + step, rect[:2], rect[2:])
+            pending = indices[np.any(next_guess != current, axis=1)]
+            guess[indices] = next_guess
+            if not len(pending):
+                break
+        error = _local_field_integral(cal, guess, anchor, 64) - datum - desired
         determinant = np.linalg.det(_field_jacobian(cal, guess))
         valid = np.isfinite(error).all(axis=1) & (np.linalg.norm(error, axis=1) <= 1e-6) & (determinant > 1e-12)
         guess[~valid] = np.nan
@@ -2627,8 +2636,8 @@ def adaptive_grid_segments(lines, project, tolerance):
     source = np.vstack(lines)
     mapped = project(source)
     boundaries = np.cumsum([len(line) for line in lines])[:-1]
-    for depth in range(7):
-        indices = np.setdiff1d(np.arange(len(source)-1), boundaries-1, assume_unique=True)
+    indices = np.setdiff1d(np.arange(len(source)-1), boundaries-1, assume_unique=True)
+    for _ in range(7):
         mids = (source[indices]+source[indices+1])/2
         mid = project(mids)
         left, right = mapped[indices], mapped[indices+1]
@@ -2637,10 +2646,13 @@ def adaptive_grid_segments(lines, project, tolerance):
         refine = (finite.any(axis=1) & ~finite.all(axis=1)) | (error > tolerance)
         if not refine.any():
             break
-        insert = indices[refine]+1
+        indices = indices[refine]
+        insert = indices + 1
         source = np.insert(source, insert, mids[refine], axis=0)
         mapped = np.insert(mapped, insert, mid[refine], axis=0)
         boundaries += np.searchsorted(insert, boundaries)
+        starts = indices + np.arange(len(indices))
+        indices = np.column_stack((starts, starts+1)).ravel()
     result = []
     for block in np.split(mapped, boundaries):
         finite = np.isfinite(block).all(axis=1)

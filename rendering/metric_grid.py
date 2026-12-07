@@ -67,6 +67,11 @@ class MetricGridPathCache:
         top = math.floor(reference.top() / tile) * tile
         right = math.ceil(reference.right() / tile) * tile
         bottom = math.ceil(reference.bottom() / tile) * tile
+        calibration = grid['calibration']
+        if isinstance(calibration, dict) and calibration.get('field_domain_px') and 'input_to_scale_px' not in calibration:
+            # A fixed field already has a bounded domain. Reuse its path while
+            # panning instead of solving its expensive inverse on each tile.
+            left, top, right, bottom = calibration['field_domain_px']
         key = (grid['signature'], grid.get('scope', 'canvas'), left, top, right, bottom)
         corners = np.array([(left, top), (right, top), (right, bottom), (left, bottom)])
         path = None
@@ -81,7 +86,7 @@ class MetricGridPathCache:
                     self.paths.popitem(last=False)
             else:
                 self.paths.move_to_end(key)
-        if path is None or path.isEmpty():
+        if path is None or (plane is not None and path.isEmpty()):
             # Cache padding can cross a horizon while the actual viewport stays on one side.
             path = _grid_path_for_polygon(grid, visible)
         if transform[2, :2] @ visible[0] + transform[2, 2] < 0:

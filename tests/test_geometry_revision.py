@@ -256,13 +256,31 @@ class MigrationTests(unittest.TestCase):
         from unittest.mock import patch
         from core.geometry_revision import inspect_revision
 
-        old = SimpleNamespace(bounds=(1, 1), matrix=lambda frame: np.full((3, 3), np.nan))
-        new = SimpleNamespace(bounds=(1, 1), matrix=lambda frame: np.eye(3))
+        legacy_pose = np.eye(3)
+        legacy_pose[0, 2] = 5.
+        old = SimpleNamespace(bounds=(1, 3), matrix=lambda frame: np.full((3, 3), np.nan) if frame == 1 else legacy_pose,
+                              frame_quality=lambda frame: dict(status='legacy'))
+        new = SimpleNamespace(bounds=(1, 3), matrix=lambda frame: np.eye(3), frame_quality=lambda frame: dict(status='observed'))
         camera = dict(enabled=True, model='translation', keyframes={'1': [[2., 3.]]})
         with patch('core.geometry_revision.saved_camera_motion', side_effect=[old, new]):
             report = inspect_revision(dict(camera_anchor_keyframes=camera, info_video=dict(size=[100, 80])))
         self.assertEqual(report['status'], 'legacy')
         self.assertIn('unregistered_frame_1', report['issues'])
+        self.assertEqual(report['camera_comparison']['paired'], 2)
+        self.assertEqual(report['max_camera_delta_px'], 5.)
+
+    def test_uniform_revision_retains_unbounded_historical_measurement(self):
+        from core.annotation_geometry import registered_annotation_rows
+        from core.geometry_revision import inspect_revision
+
+        meta = dict(scale_calibration=10., info_video=dict(size=[50, 50]))
+        rows = pd.DataFrame(dict(frame=[1, 1], track_id=[1, 2], x=[1., 65.], y=[55., 2.]))
+        report = inspect_revision(meta)
+        old, _ = registered_annotation_rows(rows, meta)
+        new, _ = registered_annotation_rows(rows, dict(meta, **report['candidate']))
+        self.assertEqual(report['status'], 'equivalent')
+        self.assertEqual(old['metric_status'].tolist(), new['metric_status'].tolist())
+        np.testing.assert_allclose(old['registered_x_cm'], new['registered_x_cm'])
 
     def test_legacy_decisions(self):
         from core.geometry_revision import inspect_revision
