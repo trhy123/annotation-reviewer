@@ -347,7 +347,6 @@ Use the file that matches the level of analysis. Each CSV has a header, and miss
 2. **Verify with real clips.** Check that SQLite and CSV exports of the same annotations yield consistent frames, IDs, and coordinates. Include manual tracks, missing metadata, camera motion, and occlusions. Review clips near decision thresholds against the calculated classifications.
 3. **Reproduce the results.** Record input versions and exclusions, the actual timing basis and coordinate space, valid observations, repair and smoothing rules, metric denominators, statistical units, and code version. Rerun a representative sample from its manifest and configuration and compare the main results.
 
-
 ## 16.7 Registered coordinates and reproducibility
 
 Use **Save As → Registered metric CSV** and keep the matching metadata JSON. The reader checks the snapshot and contract ID. SQLite uses the shared registration routines on demand. For historical data inspect the source version and retain the original files. Version 2 `registered_hive` uses Hive. Version 3 `registered_origin` uses Origin. Check `markers`, `axes`, ROI and the evidence fingerprints before combining projects.
@@ -382,3 +381,42 @@ for result in (strict, expanded):
 ~~~
 
 For CSV use **read_csv** with the CSV and its metadata JSON. Preserve the contract ID, model assumptions, time basis and extrapolation policy with derived outputs. Check common axes and Origin before pooling files. Keep speeds and other timed changes within valid trajectory segments.
+
+
+## 16.8 Using registered metric coordinates and Ruler 1D data
+
+The original Annotation Reviewer SQLite is based on pixel annotations and geometry evidence. When centimetre coordinates are needed, use the shared geometry registration API or **Registered metric CSV**. Do not copy Camera/Scale formulas into an independent analysis script.
+
+### 16.8.1 Check the coordinate contract first
+
+1. Open the annotation project and confirm that Camera, Scale and Origin are configured.
+2. Check the contract version, video fingerprint, Camera/Scale evidence fingerprints, geometry reference frame and Origin axis directions.
+3. Inspect `coordinate_dimension`, `coordinate_unit`, `metric_status`, `metric_quality` and fields such as `registered_origin_x_cm`/`registered_origin_y_cm`. Quality describes model evidence and assumptions; it is not the same as numeric validity.
+4. `metric_status=valid` means the row was calculated under the active model. `extrapolated` means the mapping is calculable but lies outside the declared evidence-support region. States such as `camera_unregistered` or `scale_invalid` must not be treated as valid metric coordinates.
+5. All new 2-D coordinates are relative to the single Origin. Hive and other reference markers are inputs for relative distance/bearing only; they do not define coordinate systems.
+
+### 16.8.2 Two-dimensional centimetre coordinates
+
+When `coordinate_dimension=2` and `coordinate_unit=cm`, use `registered_x_cm` and `registered_y_cm`. Decide explicitly whether extrapolated rows should be included and report their count and fraction. Do not automatically discard rows only because `metric_quality` is `conditional_plane`, `exploratory_local_field` or `legacy_*`; decide based on the research question, model assumptions and valid domain.
+
+### 16.8.3 Ruler 1D coordinates
+
+When `coordinate_dimension=1` and `coordinate_unit=cm_along_ruler`, use `registered_ruler_s_cm`. The reader normalizes it to `ruler_s_cm`; it does not fabricate 2-D centimetre x/y coordinates.
+
+Ruler 1D supports:
+
+- Position along the ruler;
+- Signed displacement and direction of motion;
+- Along-ruler distance, velocity and cumulative path length;
+- Direction reversals;
+- One-dimensional intervals and their durations.
+
+Ruler 1D does not support 2-D area, Voronoi regions, 2-D bearing or transverse distance. Establish a 2-D calibration with an explicit cross-axis assumption if those metrics are required.
+
+### 16.8.4 Time and unregistered Camera frames
+
+Prefer `geometry_time_us` or video PTS from the contract. Use a reliable FPS only when PTS is unavailable. A Camera `source_fallback` or `unregistered` frame retains raw pixels but has no registered centimetre coordinate. Continuous trajectory metrics must be split at such frames; do not calculate velocity or displacement across the gap.
+
+### 16.8.5 Bearing relative to a reference marker
+
+Represent the target and Hive/other reference markers in the same Origin coordinate system first. The relative vector is `target_global - reference_global`; its norm gives distance. Bearing can be measured from the global +X axis or from an optional direction line attached to that reference marker. The direction line defines a bearing reference only; it does not create a new coordinate system.

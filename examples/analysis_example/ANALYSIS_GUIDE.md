@@ -341,3 +341,34 @@ points.to_csv("output/processed_trajectory.csv", index=False)
 1. **用可手算轨迹验证。** 用直线、静止、折返、缺帧和穿越区域边界的轨迹核对公式及边界。合成示例 `demo_gap` 填补一个内部缺帧后，得到有效时长 0.7 秒、路程 28 px、平均速度 40 px/s。末尾的孤立位置可用于定位，缺少连续间隔时不贡献时长。
 2. **用真实片段验证。** 比较同一份标注的 SQLite 和 CSV 是否读出一致的帧、ID 及坐标。抽查人工追踪、缺少元数据、相机移动和频繁遮挡等样本。把阈值附近的片段回放，与分析判定逐一对照。
 3. **复现结果。** 记录输入版本和排除理由、实际时基和坐标空间、有效观测、修复和平滑规则、指标分母、统计单位及代码版本。用清单和配置重跑一份代表性样本，核对主要结果。
+
+## 16.7 使用注册坐标：二维厘米与一维标尺
+
+分析程序应优先使用 Annotation Reviewer 的共享注册几何接口，不要在 `analysis_example` 中复制 Camera 或 Scale 公式。读取 SQLite 时，`read_sqlite(..., registered=True)` 会按项目合同生成注册坐标；读取 Registered CSV 时，`read_csv` 会核验 CSV 与 `.metadata.json` 的合同和哈希。
+
+```python
+from utils.readers import read_sqlite, read_csv
+
+# 默认读取已保存标注，并按几何合同生成注册坐标。
+df = read_sqlite("inputs/sample.sqlite", registered=True, include_extrapolated=False)
+
+# 如果要做外推敏感性分析，显式纳入外推记录，并在报告中统计其数量。
+df_with_extrapolation = read_sqlite(
+    "inputs/sample.sqlite", registered=True, include_extrapolated=True
+)
+
+# Registered CSV 必须与同名 .metadata.json 配套；Reader 会校验其合同。
+registered_csv = read_csv("inputs/sample_registered.csv", include_extrapolated=False)
+```
+
+先检查 `coordinate_dimension`、`coordinate_unit`、`metric_status` 和 `metric_quality`：
+
+- `coordinate_dimension=2`、`coordinate_unit=cm`：使用 `registered_x_cm`、`registered_y_cm` 进行二维分析。
+- `coordinate_dimension=1`、`coordinate_unit=cm_along_ruler`：使用 `ruler_s_cm` 进行沿标尺的一维分析。可计算有符号位移、沿尺速度、路程、方向反转和一维区间；不要伪造 `x_cm/y_cm`，也不要计算二维面积或 Voronoi。
+- `coordinate_unit=px` 或 `pixel_only`：只做像素空间分析，并明确记录单位。
+- `metric_status=extrapolated`：坐标可以计算，但超出声明的证据支持范围。是否纳入由研究方案决定，必须报告外推比例。
+- `camera_unregistered`、`scale_invalid`、非有限值或数学无效坐标不得作为有效厘米坐标。未注册帧处要切分连续轨迹，不跨缺口直接计算速度。
+
+`metric_quality` 描述模型假设，例如 `conditional_plane`、`exploratory_local_field` 或 `legacy_local_field`。它不是一刀切的禁用状态。用户明确选择或历史项目采用的模型，只要当前点的映射数值有效且指标维度适用，就可以分析；在结果中保留质量标签和假设说明。
+
+所有二维全局坐标均以唯一 Origin 为原点。Hive 和其他固定参考点只用于相对距离与方位：先在 Origin 坐标系中得到目标和参考点坐标，再计算二者差值。不要为 Hive 或其他参考点创建新的坐标系。
