@@ -51,10 +51,17 @@ class ResultWorkflowTests(unittest.TestCase):
         output = self.root/'full.sqlite'
         self.session.save_edited_as(output)
         before = load_annotations(output)[0]
-        worker = CsvSaveWorker(copy.copy(self.session), output, [], '{}', '[]', '', {}, frame_range=(2, 2))
-        errors = []; worker.failed.connect(errors.append); worker.run()
-        self.assertTrue(errors)
-        pd.testing.assert_frame_equal(load_annotations(output)[0], before)
+        from workers.annotation_save import AnnotationSaveWorker
+
+        for worker_type in (CsvSaveWorker, AnnotationSaveWorker):
+            with self.subTest(worker=worker_type.__name__):
+                worker = worker_type(copy.copy(self.session), output.with_suffix(''), [], '{}', '[]', '', {},
+                                     frame_range=(2, 2), replace_existing=True)
+                errors = []
+                worker.failed.connect(errors.append)
+                worker.run()
+                self.assertTrue(errors)
+                pd.testing.assert_frame_equal(load_annotations(output)[0], before)
 
     def test_segment_dialog_protects_loaded_and_last_saved_paths(self):
         from ui.operations.file import OperationsFileMixin
@@ -62,7 +69,7 @@ class ResultWorkflowTests(unittest.TestCase):
         self.session.save_edited_as(output)
         fake = SimpleNamespace(session=self.session, last_annotation_save_path=output, annotation_save_thread=None,
             defer_until_picture_index=lambda name: False, finish_tracking=lambda: True,
-            show_review_verification_dialog=lambda: True, save_target_only=True,
+            show_review_verification_dialog=lambda **_options: True, save_target_only=True,
             verify_before_save_check=SimpleNamespace(isChecked=lambda: True),
             settings=SimpleNamespace(value=lambda key, default=None: 'true' if key=='save_csv/target_only' else default),
             clean_annotation_save_stem=lambda: 'source', prepare_save_raw_source=lambda path: {})
@@ -80,6 +87,12 @@ class ResultWorkflowTests(unittest.TestCase):
                     OperationsFileMixin.save_annotations_as(fake)
                     warning.assert_called_once()
         self.session.annotation_path = self.csv
+
+        with patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=('', '')) as choose, \
+             patch('ui.operations.file.QMessageBox.warning') as warning:
+            OperationsFileMixin.save_current_annotations(fake)
+        choose.assert_called_once()
+        warning.assert_not_called()
 
     def test_source_close_preserves_other_sources_and_is_undoable(self):
         tag_loaded_sources(self.session, self.csv)

@@ -2235,6 +2235,8 @@ class AnnotationSession:
             raise ValueError('Legacy CSV export requires a .csv destination.')
         if self.is_geometry_revision_source(csv_out):
             raise ValueError('Choose a new file for the geometry revision.')
+        if getattr(self, 'store_metadata', {}).get('export_frame_range') is not None and self.is_protected_segment_target(csv_out):
+            raise ValueError('Save the selected ranges to a separate file.')
         excluded = set(INTERNAL_COLUMNS) | OBSOLETE_BIND_SOURCE_COLUMNS | {
             'camera_motion_active', 'import_source_csv', 'annotation_reviewer_metadata',
         } | set(REGISTERED_COLUMNS)
@@ -2371,6 +2373,14 @@ class AnnotationSession:
         return (target.resolve() == original.resolve()
                 or (target.is_file() and original.is_file() and target.samefile(original)))
 
+    def is_protected_segment_target(self, path: str | Path) -> bool:
+        """A partial export must not replace a loaded or fully saved project."""
+        target = Path(path)
+        resolved = target.resolve()
+        return any(resolved == project.resolve()
+                   or (target.is_file() and project.is_file() and target.samefile(project))
+                   for project in (self.annotation_path, self.last_saved_path) if project is not None)
+
     def save_edited_as(
         self,
         csv_out: str | Path,
@@ -2386,6 +2396,8 @@ class AnnotationSession:
             csv_out = csv_out.with_suffix(".sqlite")
         if self.is_geometry_revision_source(csv_out):
             raise ValueError('Choose a new file for the geometry revision.')
+        if getattr(self, 'store_metadata', {}).get('export_frame_range') is not None and self.is_protected_segment_target(csv_out):
+            raise ValueError('Save the selected ranges to a separate file.')
         current_path = self.last_saved_path
         if current_path is None and self.annotation_path and self.annotation_path.suffix.lower() in SQLITE_SUFFIXES:
             current_path = self.annotation_path

@@ -2497,13 +2497,13 @@ class OperationsFileMixin:
         stamp_suffix = f"_{time.strftime('%Y%m%d_%H%M%S')}" if save_as else ""
         default_path = default_dir / f"{stem}_annotations{stamp_suffix}.sqlite"
         previous = review_source or getattr(self.session, "last_saved_path", None) or getattr(self, "last_annotation_save_path", None) or self.session.annotation_path
-        if not save_as and previous and Path(previous).suffix.lower() in {'.sqlite', '.sqlite3', '.db'}:
+        if not save_as and not target_only and previous and Path(previous).suffix.lower() in {'.sqlite', '.sqlite3', '.db'}:
             default_path = Path(previous)
         if target_only:
             suffix = f"{target_ranges[0][0]}_{target_ranges[0][1]}" if len(target_ranges) == 1 else "analysis_ranges"
             default_path = default_dir / f"{stem}_annotations_segment_{suffix}{stamp_suffix}.sqlite"
         selected_filter = ""
-        if not save_as and previous and Path(previous).suffix.lower() in {'.sqlite', '.sqlite3', '.db'}:
+        if not save_as and not target_only and previous and Path(previous).suffix.lower() in {'.sqlite', '.sqlite3', '.db'}:
             out_path = str(previous)
         else:
             filters = "SQLite result (*.sqlite)"
@@ -2520,6 +2520,9 @@ class OperationsFileMixin:
             out_path += '.sqlite'
         if self.session.is_geometry_revision_source(out_path):
             QMessageBox.warning(self, tr('Geometry revision'), tr('Choose a new file for the geometry revision.'))
+            return
+        if target_only and self.session.is_protected_segment_target(out_path):
+            QMessageBox.warning(self, tr('Save failed'), tr('Save the selected ranges to a separate file.'))
             return
         replace_existing = save_as and Path(out_path).is_file()
         raw_choice = {} if csv_export else self.prepare_save_raw_source(out_path)
@@ -2700,13 +2703,16 @@ class OperationsFileMixin:
                 return
             csv_out, log_out, metadata_out = result
             msg = f"Saved:\n{csv_out}" + (f"\n{log_out}" if log_out else "")
-            if (review_submission and getattr(self.session, 'review_queue_target', None) is review_target
+            if (not target_only and review_submission and getattr(self.session, 'review_queue_target', None) is review_target
                     and self._annotation_revision == save_revision == review_submission[5]):
                 self.prompt_update_boutlist_fields(review_submission[4], reason="Saved verification",
                                                    include_empty=True, saved_review=review_submission)
             if csv_export:
                 msg += f"\n{metadata_out}\n\nCSV exported. The current working file is unchanged. Use Save to persist the complete SQLite project."
                 show_saved("CSV exported", msg)
+                return
+            if target_only:
+                show_saved("Saved", msg)
                 return
             if self.session is not saving_session or getattr(self.session, '_document_generation', 0) != saving_document:
                 show_saved("Saved", msg)
@@ -2791,7 +2797,7 @@ class OperationsFileMixin:
 
         def on_finished(result: object) -> None:
             post_save["result"] = result
-            if ((not target_only or not save_as) and not csv_export and not (review_target is not None and save_as)
+            if (not target_only and not csv_export and not (review_target is not None and save_as)
                     and self.session is saving_session and getattr(self.session, '_document_generation', 0) == saving_document):
                 self.last_annotation_save_path = Path(result[0])
                 saving_session._save_command_signatures[save_token] = save_source._save_command_signatures[save_token]

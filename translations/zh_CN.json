@@ -3172,6 +3172,7 @@
     "Review geometry evidence": "复核几何证据",
     "Restore previous geometry": "恢复先前的几何",
     "Choose a new file for the geometry revision.": "请将几何修订保存到新文件。",
+    "Save the selected ranges to a separate file.": "请将选中的区间保存到单独的文件。",
     "Direction endpoint x, y on the marker frame. Leave empty to clear.": "输入参考点观测帧上的方向终点 x, y。留空清除。",
     "Along ruler": "沿标尺",
     "Source frame · registration unavailable": "源帧 · 无法注册",
