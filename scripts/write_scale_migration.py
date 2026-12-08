@@ -323,7 +323,9 @@ def main(argv=None):
     ordered=sorted(records,key=lambda r:str(r.get('bout_id') or r.get('source')))
     manifest=dict(policy=POLICY,apply=args.apply,summary=dict(Counter(r['classification'] for r in ordered)),projects=ordered)
     _write_new_json(args.out/('written-revisions.json' if args.apply else 'review-plan.json'),manifest)
-    return int(any(r['classification']=='blocked' for r in ordered))
+    if args.apply:
+        return int(any(not r.get('published') or not r.get('source_unchanged') for r in ordered))
+    return int(any(r['classification'] == 'blocked' for r in ordered))
 
 
 if __name__ == '__main__':

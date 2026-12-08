@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from contextlib import closing
 
@@ -8,7 +9,7 @@ import pytest
 from core.annotation_store import ResultStore
 from core.camera_geometry import CAMERA_ENGINE_V2
 from examples.analysis_example.utils.readers import read_sqlite
-from scripts.write_scale_migration import write_migration_copy
+from scripts.write_scale_migration import main, write_migration_copy
 
 
 def test_writer_preserves_rows_and_freezes_camera_with_wal(tmp_path):
@@ -40,6 +41,41 @@ def test_writer_preserves_rows_and_freezes_camera_with_wal(tmp_path):
     with closing(sqlite3.connect(result['published'])) as new:
         np.testing.assert_allclose([x[0] for x in new.execute('SELECT x FROM reviewed_detections ORDER BY frame')],
                                    [15.,26.,35.,45.])
+
+
+def test_batch_cli_reuses_its_receipt_when_inputs_match(tmp_path):
+    source = tmp_path / 'complete.sqlite'
+    rows = pd.DataFrame(dict(frame=[1, 2], track_id=1, x=25., y=25.))
+    with ResultStore(source) as store:
+        store.save(rows, metadata_values=dict(info_video=dict(width=80, height=80, fps=25., total_frames=2),
+                                               scale_calibration=10.))
+    manifest = tmp_path / 'manifest.json'
+    manifest.write_text(json.dumps([dict(source=str(source))]), encoding='utf-8')
+    output = tmp_path / 'revisions'
+    argv = ['--manifest', str(manifest), '--out', str(output), '--apply']
+    assert main(argv) == 0
+    files = {path.name: path.read_bytes() for path in output.iterdir()}
+    assert main(argv) == 0
+    assert {path.name: path.read_bytes() for path in output.iterdir()} == files
+
+
+def test_batch_cli_reports_incomplete_publication_even_without_corrupt_inputs(tmp_path):
+    source = tmp_path / 'conditional.sqlite'
+    rows = pd.DataFrame(dict(frame=[1, 2], track_id=1, x=25., y=25.))
+    with ResultStore(source) as store:
+        store.save(rows, metadata_values=dict(info_video=dict(width=80, height=80, fps=25., total_frames=2),
+            scale_calibration=dict(type='uniform', mean=10., lines=[
+                dict(id='L1', points=[[10., 10.], [40., 10.]], segments_cm=[3.], reference_frame=1),
+                dict(id='L2', points=[[10., 10.], [10., 40.]], segments_cm=[3.], reference_frame=1),
+                dict(id='L3', points=[[10., 10.], [34., 42.]], segments_cm=[4.], reference_frame=1)])))
+    manifest = tmp_path / 'manifest.json'
+    manifest.write_text(json.dumps([dict(source=str(source), target_model='affine')]), encoding='utf-8')
+    output = tmp_path / 'revisions'
+    argv = ['--manifest', str(manifest), '--out', str(output), '--apply']
+    assert main(argv) == 1
+    evidence = json.loads((output / 'written-revisions.json').read_text(encoding='utf-8'))
+    assert evidence['summary'] == {'needs_review': 1}
+    assert not list(output.glob('*.sqlite'))
 
 
 def test_writer_blocks_wrong_source_revision_and_bad_explicit_scale(tmp_path):
