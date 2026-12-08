@@ -72,10 +72,7 @@ def copy_scale_calibration(value: Any) -> Any:
     still call ``calibration_to_json_value`` and therefore persist only the
     compact canonical fields.
     """
-    normalized = normalize_calibration(value)
-    if isinstance(normalized, dict):
-        return json.loads(json.dumps(normalized))
-    return normalized
+    return copy.deepcopy(normalize_calibration(value))
 
 
 VIDEO_EXTENSIONS = {

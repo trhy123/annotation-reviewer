@@ -123,6 +123,15 @@ def bound_text(owner, key, default=''):
     return binding[0] if binding else default
 
 
+def live_widgets(app):
+    from PySide6.QtWidgets import QWidget
+    from shiboken6 import isValid
+
+    for widget in app.allWidgets():
+        if isinstance(widget, QWidget) and isValid(widget) and not getattr(widget.window(), '_closing', False):
+            yield widget
+
+
 def refresh_translations(app):
     from shiboken6 import isValid
     global _refreshing
@@ -144,7 +153,7 @@ def refresh_translations(app):
                 finally:
                     owner.blockSignals(blocked)
         if hasattr(app, 'allWidgets'):
-            for widget in app.allWidgets():
+            for widget in live_widgets(app):
                 if hasattr(widget, '_sync_content_tooltip'):
                     widget._sync_content_tooltip(widget.currentText() if hasattr(widget,'currentText') else widget.text())
                 widget.updateGeometry()

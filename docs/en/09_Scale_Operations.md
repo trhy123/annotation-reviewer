@@ -14,7 +14,7 @@ Confirm the video/annotation pairing, visible tick centres, known physical lengt
 | One known interval | Two-point ruler, Auto | Default Uniform 2-D cm |
 | Multi-tick ruler with changing along-ruler scale | Enter every adjacent length, Auto | Ruler-based 2D with a first-tick cross-axis assumption |
 | Parallel rulers | Auto, reference ruler plus checks | Uniform or Ruler-based 2D |
-| Independent lengths and physical angles | 2D compare, Auto | Compare Uniform, Affine and Homography |
+| Independent lengths and physical angles | 2D fit, Auto | Compare Uniform, Affine and Homography |
 | Only along-ruler measurements | Explicit Ruler 1D | One-dimensional cm |
 | Explicitly desired local scale field | Local field | Exploratory 2-D cm within its valid domain |
 
@@ -34,8 +34,8 @@ Open **Edit → Scale** on the command tab bar.
 | Pin bar | In Fixed canvas, rebind an eligible single ruler to the Camera reference frame; does not supply length |
 | Exclude/restore | Toggle selected rulers in the fit; preserve observations and omit affected angle constraints |
 | Model list | Auto or a specific model; selection is not commitment |
-| Ruler setup | Review a ruler or ruler-based plane |
-| 2D compare | Compare general plane models |
+| Ruler | Review a ruler or ruler-based plane |
+| 2D fit | Compare general plane models |
 | Local field | Explicit local field review, not an automatic fallback |
 | Update (Geometry revision) | Review historical geometry and revisions, not ordinary ruler editing |
 | Scale metric / Condition / Next / Details | Current model, conditioning, evidence suggestions and diagnostics; optional evidence for a more complex model does not mean the current model is invalid |
@@ -87,7 +87,7 @@ Enter physical angles strictly between 0 and 180 degrees; confirming a blank rem
 
 ### 9.3.3 Independent plane constraints
 
-Distribute differently oriented measured rulers across the research area and add known angles. Do not cluster evidence in one corner or assume an image right angle is a physical right angle. Open 2D compare → Auto. The application compares identifiable models. If the experiment calls for Homography, select it explicitly and jointly fit all valid evidence in that mode. Small observation differences are allowed within a justified noise budget. Weak leave-one-ruler predictions require review; missing inputs, degeneracy or a substantial inconsistency still need correction.
+Distribute differently oriented measured rulers across the research area and add known angles. Do not cluster evidence in one corner or assume an image right angle is a physical right angle. Open 2D fit → Auto. The application compares identifiable models. If the experiment calls for Homography, select it explicitly and jointly fit all valid evidence in that mode. Small observation differences are allowed within a justified noise budget. Weak leave-one-ruler predictions require review; missing inputs, degeneracy or a substantial inconsistency still need correction.
 
 ## 9.4 All seven choices: scope, evidence and equations
 
@@ -117,7 +117,7 @@ Auto has no separate coordinate equation. It validates points and complete inter
 
 **Equal cross scale at first tick** means that local perpendicular px/cm at the first tick equals the local longitudinal px/cm there. It preserves the longitudinal gradient; it does not make scale uniform everywhere.
 
-Keep the default checkbox in Ruler setup/Auto review. The direction, local ratio and reference location are filled automatically. **The checkbox is pending; Apply selection confirms the assumption and Save persists the resulting parameters.** Independent transverse measurements can replace it with a direction, ratio, reference and evidence description. An intentional reversed longitudinal direction is preserved. Choose Ruler 1D explicitly for longitudinal-only analysis.
+Keep the default checkbox in Ruler/Auto review. The direction, local ratio and reference location are filled automatically. **The checkbox is pending; Apply selection confirms the assumption and Save persists the resulting parameters.** Independent transverse measurements can replace it with a direction, ratio, reference and evidence description. An intentional reversed longitudinal direction is preserved. Choose Ruler 1D explicitly for longitudinal-only analysis.
 
 Missing transverse evidence can be completed by this declared assumption. Missing longitudinal ticks or actual interval lengths cannot. Direction-only bars legitimately have no length.
 
@@ -194,7 +194,7 @@ Changing Origin subtracts a constant and does not move the integration reference
 
 ## 9.5 Review, preview, diagnose and commit
 
-1. Click Apply, Ruler setup or 2D compare to open nonmodal review. It shows the active and previewed models. Choose Auto or a specific candidate.
+1. Click Apply, Ruler or 2D fit to open nonmodal review. It shows the active and previewed models. Choose Auto or a specific candidate.
 2. Valid candidates preview on the **main canvas**, not inside the review window. Inspect Grid, Axis and ruler; seek, zoom and pan freely.
 3. Ordinary use needs only the model and transverse assumption. Expand Show advanced settings and diagnostics for the measurement region, direction, click uncertainty, relative length error, angle error, ROI disagreement and fit diagnostics. General plane and directional review expose different relevant tolerances.
 4. If no candidate is available, the active model remains visible and Apply selection is disabled. Read the ruler/interval/point ID, along/off-line residual, 3-sigma limit, length/angle residuals, rank and validation. Locate ruler/point seeks to the observation and selects the relevant evidence. Use Edit rulers to modify it.

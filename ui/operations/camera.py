@@ -454,8 +454,8 @@ class OperationsCameraMixin:
                     self.camera_motion_status_label.setText(tr('Unresolved') + f' · F{self.current_frame}')
                 elif self.camera_motion_keyframes:
                     self.camera_motion_status_label.setText(tr(
-                        '{v0} keyframes · {v1} anchors · {v2} from F{v3}',
-                        v0=len(self.camera_motion_keyframes), v1=int(self.camera_anchor_count),
+                        '{v2} · F{v3} · {v0} keys',
+                        v0=len(self.camera_motion_keyframes),
                         v2=tr(model.capitalize()), v3=self.camera_geometry_reference_frame()))
         else:
             set_help(self.camera_review_button, tr('Camera review settings'))
@@ -2165,8 +2165,8 @@ class OperationsCameraMixin:
         if hasattr(self, "camera_motion_status_label"):
             if frames:
                 self.camera_motion_status_label.setText(tr(
-                    '{v0} keyframes · {v1} anchors · {v2} from F{v3}',
-                    v0=len(frames), v1=int(self.camera_anchor_count),
+                    '{v2} · F{v3} · {v0} keys',
+                    v0=len(frames),
                     v2=tr(self.camera_motion_model_name().capitalize()), v3=frames[0]))
             elif self.camera_motion_by_frame:
                 self.camera_motion_status_label.setText(tr('{v0} frame motion vector(s) loaded/estimated; no anchor keyframes.', v0=(len(self.camera_motion_by_frame))))

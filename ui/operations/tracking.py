@@ -281,8 +281,8 @@ class OperationsTrackingMixin:
         panel.advanced_page.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         advanced = QWidget()
         advanced_grid = QGridLayout(advanced)
-        advanced_grid.setContentsMargins(3,2,3,2)
-        advanced_grid.setSpacing(2)
+        advanced_grid.setContentsMargins(3,0,3,0)
+        advanced_grid.setSpacing(1)
         advanced_grid.setAlignment(Qt.AlignmentFlag.AlignTop)
         panel.candidate_strategy,panel.color_method = QComboBox(),QComboBox()
         for combo,name,choices in ((panel.candidate_strategy,'candidate_strategy',['Combined','Multi-channel']),

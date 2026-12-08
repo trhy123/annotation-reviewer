@@ -813,7 +813,8 @@ class TimelineGuiTests(unittest.TestCase):
         self.assertTrue(w.video_index_pending())
         self.assertFalse(w.edit_tab_widget.isEnabled())
         self.assertFalse(w.index_retry_btn.isHidden())
-        self.assertTrue(w.video_pts_future.done())
+        self.assertIsNone(w.video_pts_future)
+        self.assertFalse(w.video_pts_poll_timer.isActive())
 
 
     def test_verified_prefix_shows_annotations_and_hud_before_the_complete_index(self):

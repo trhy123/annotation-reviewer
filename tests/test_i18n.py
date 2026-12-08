@@ -22,6 +22,24 @@ class LanguageTests(unittest.TestCase):
 
     def tearDown(self):install(self.app,'en')
 
+    def test_widget_refresh_skips_closed_windows_and_nonwidget_wrappers(self):
+        from PySide6.QtWidgets import QSpacerItem
+        from app.i18n import refresh_translations
+        from app.settings import refresh_ui_theme_widgets
+
+        active = QPushButton()
+        closing = QPushButton()
+        closing._closing = True
+        spacer = QSpacerItem(1, 1)
+        app = self.app
+        with patch.object(app, 'allWidgets', return_value=[spacer, closing, active]), \
+                patch.object(active, 'update') as active_update, \
+                patch.object(closing, 'update') as closed_update:
+            refresh_translations(app)
+            refresh_ui_theme_widgets(app)
+        self.assertEqual(active_update.call_count, 2)
+        closed_update.assert_not_called()
+
     def test_external_catalogue_preserves_format_fields(self):
         description,messages=json.loads((Path(__file__).parents[1]/'translations/zh_CN.json').read_text(encoding='utf-8-sig'))
         self.assertEqual(description['name'],'简体中文')

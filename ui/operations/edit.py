@@ -408,9 +408,9 @@ class OperationsEditMixin:
         # controls for horizontal space.
         scale_page = QWidget()
         scl = QGridLayout(scale_page)
-        scl.setContentsMargins(4, 3, 4, 3)
+        scl.setContentsMargins(4, 2, 4, 2)
         scl.setHorizontalSpacing(5)
-        scl.setVerticalSpacing(3)
+        scl.setVerticalSpacing(2)
         self.point_scale_edit = QLineEdit()
         self.point_scale_edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.point_scale_edit.setValidator(QDoubleValidator(0.001, 1000000000.0, 12, self.point_scale_edit))
@@ -431,14 +431,14 @@ class OperationsEditMixin:
         self.scale_metric_status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.scale_need_label = QLabel(tr("Inputs: 0 lines · 0 lengths · 0 angles | Need: add an absolute length"))
         self.scale_need_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.review_planar_scale_btn = CompactTextButton(tr('2D compare'))
+        self.review_planar_scale_btn = CompactTextButton(tr('2D fit'))
         set_help(self.review_planar_scale_btn, tr('Compare Uniform, Affine and Homography candidates. For a single ruler, Auto opens the Ruler-based 2D workflow.'))
         self.review_planar_scale_btn.setEnabled(False)
         self.review_planar_scale_btn.clicked.connect(lambda: self.review_planar_scale(interactive=True))
         self.review_fixed_field_btn = CompactTextButton(tr('Local field'))
         self.review_fixed_field_btn.setEnabled(False)
         self.review_fixed_field_btn.clicked.connect(lambda: self.review_fixed_scale_field(interactive=True))
-        self.review_ruler_btn = CompactTextButton(tr('Ruler setup'))
+        self.review_ruler_btn = CompactTextButton(tr('Ruler'))
         set_help(self.review_ruler_btn, tr('Review the ruler as 1-D or as a 2-D ruler-based calibration. The perpendicular equal-scale assumption is prefilled by default.'))
         self.review_ruler_btn.setEnabled(False)
         self.review_ruler_btn.clicked.connect(lambda: self.review_ruler_scale())
@@ -460,11 +460,12 @@ class OperationsEditMixin:
         self.geometry_revision_button.setEnabled(False)
         self.geometry_revision_button.clicked.connect(self.show_geometry_revision)
         self.point_scale_edit.setFixedWidth(self.point_scale_edit.fontMetrics().horizontalAdvance('[000.000, 000.000]') + 16)
+        details = CompactTextButton(tr('Details'))
+        details.clicked.connect(lambda: QMessageBox.information(self, tr('Scale diagnostics'), self.scale_need_label.toolTip()))
         for row, controls in enumerate((
-            (QLabel('px/cm'), self.point_scale_edit, self.apply_point_scale_btn,
-             self.add_scale_bar_btn, self.pin_scale_bar_btn, self.scale_exclude_btn),
-            (self.scale_model_combo, self.review_ruler_btn, self.review_planar_scale_btn,
-             self.review_fixed_field_btn, self.geometry_revision_button),
+            (QLabel('px/cm'), self.point_scale_edit, self.apply_point_scale_btn, self.add_scale_bar_btn),
+            (self.scale_model_combo, self.review_ruler_btn, self.review_planar_scale_btn, self.review_fixed_field_btn),
+            (self.pin_scale_bar_btn, self.scale_exclude_btn, self.geometry_revision_button, details),
         )):
             actions = QHBoxLayout()
             actions.setSpacing(4)
@@ -473,12 +474,10 @@ class OperationsEditMixin:
                 actions.addWidget(control)
             actions.addStretch(1)
             scl.addLayout(actions, row, 0, 1, 3)
-        details = CompactTextButton(tr('Details'))
-        details.clicked.connect(lambda: QMessageBox.information(self, tr('Scale diagnostics'), self.scale_need_label.toolTip()))
-        scl.addWidget(self.scale_metric_status_label, 2, 0)
-        scl.addWidget(self.scale_condition_label, 2, 1)
-        scl.addWidget(details, 2, 2, alignment=Qt.AlignLeft)
-        scl.addWidget(self.scale_need_label, 3, 0, 1, 3)
+        scl.addWidget(self.scale_metric_status_label, 3, 0)
+        scl.addWidget(self.scale_need_label, 3, 1)
+        scl.addWidget(self.scale_condition_label, 3, 2, alignment=Qt.AlignRight)
+        scl.setColumnStretch(1, 1)
         self.scale_metric_status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.scale_need_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         scl.setColumnStretch(0, 1)

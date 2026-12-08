@@ -319,9 +319,10 @@ class OrderedSettings(QSettings):
 
 def refresh_ui_theme_widgets(app):
     from PySide6.QtWidgets import QAbstractButton, QTableView
+    from app.i18n import live_widgets
     from ui.tables import apply_table_theme
     palette = app.palette()
-    for widget in app.allWidgets():
+    for widget in live_widgets(app):
         if isinstance(widget, QTableView):
             apply_table_theme(widget)
         elif widget.styleSheet() or isinstance(widget, QAbstractButton):

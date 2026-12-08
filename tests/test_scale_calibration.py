@@ -30,6 +30,28 @@ def test_scalar_backward_compatibility() -> None:
     assert calibration_to_json_value(cal) == 25.986
 
 
+def test_session_scale_copy_keeps_final_calibration_without_refitting(monkeypatch):
+    from core.reviewer_core import copy_scale_calibration
+
+    lines = [
+        {"id": "L1", "points": [[25, 15], [25, 105], [25, 185]],
+         "lengths_cm": [{"segment": 0, "cm": 10}, {"segment": 1, "cm": 10}]},
+        {"id": "L2", "points": [[35, 45], [142, 86]], "length_cm": 17},
+    ]
+    fit = derive_calibration(lines)
+    assert fit["type"] == "local_field"
+    expected = calibration_to_json_value(fit)
+
+    def never_refit(*args, **kwargs):
+        raise AssertionError("Committed session Scale must be reused")
+
+    monkeypatch.setattr("core.scale_calibration.derive_calibration", never_refit)
+    independent = copy_scale_calibration(fit)
+    assert calibration_to_json_value(independent) == expected
+    independent["lines"][0]["points"][0][0] += 1
+    assert independent["lines"] != fit["lines"]
+
+
 def test_batch_ticks_match_independent_single_tick_inversion():
     line = {"id": "L1", "points": [[25, 15], [25, 105], [25, 185]],
             "lengths_cm": [{"segment": 0, "cm": 10}, {"segment": 1, "cm": 10}]}
