@@ -2,7 +2,7 @@ from __future__ import annotations
 from app.i18n import tr
 from ui.file_picker import get_open_file_name
 from ui.help_text import set_help, help_message
-from PySide6.QtCore import QSettings, Signal, Qt
+from PySide6.QtCore import QSettings, QSignalBlocker, Signal, Qt
 from ui.widgets import QCheckBox
 from ui.widgets import QDialog
 from ui.widgets import QDialogButtonBox
@@ -235,11 +235,43 @@ class ExportSettingsDialog(QDialog):
         self.time_policy.model().item(0).setEnabled(have_video)
         saved_time_policy = str(settings.value('export/time_policy', 'source'))
         self.time_policy.setCurrentIndex(1 if not have_video or saved_time_policy == 'cfr' else 0)
+        from media.export_clock import decoded_picture_rate
+        session = getattr(parent, 'session', None)
+        index = getattr(parent, 'video_pts_index', None)
+        self.input_fps = (parent.video_rate_and_scan()[0] if hasattr(parent, 'video_rate_and_scan')
+                          else decoded_picture_rate(getattr(index, 'pts', ()), getattr(session, 'fps', 25.)))
+        self.preview_speed = getattr(parent, 'speed_combo', None)
+        speed = safe_float(self.preview_speed.currentText(), 1.) if self.preview_speed is not None else 1.
+        self.export_speed = SimpleFloatEdit()
+        self.export_speed.setDecimals(8)
+        self.export_speed.setRange(.0001, 10000.)
+        self.export_speed.setValue(speed if speed > 0 and math.isfinite(speed) else 1.)
+        self.speed_fixed = bool(selection.get('export_speed_fixed'))
+        self.fixed_fps = selection.get('cfr_fps') if selection.get('export_speed') == self.export_speed.value() else None
         self.output_fps = SimpleFloatEdit()
-        self.output_fps.setRange(.01, 1000.)
-        self.output_fps.setValue(safe_float(settings.value('export/cfr_fps', 25.), 25.))
+        self.output_fps.setDecimals(6)
+        self.clock_hint = QLabel()
+        self.clock_hint.setWordWrap(True)
+        self.scan_mode = QComboBox()
+        self.scan_mode.addItem(tr('Progressive'), 'progressive')
+        self.scan_mode.addItem(tr('Keep source fields'), 'source')
+        self.scan_mode.model().item(1).setEnabled(have_video)
+        if have_video and settings.value('export/scan_mode', 'progressive') == 'source':
+            self.scan_mode.setCurrentIndex(1)
         self.export_audio = QCheckBox(tr('Keep source audio'))
-        self.export_audio.setChecked(settings.value('export/keep_audio', True, type=bool))
+        preview_audio = getattr(parent, 'preview_audio_check', None)
+        self.export_audio.setEnabled(have_video)
+        if preview_audio is not None:
+            self.export_audio.setChecked(preview_audio.isChecked())
+            preview_audio.toggled.connect(self.export_audio.setChecked)
+            self.export_audio.toggled.connect(preview_audio.setChecked)
+        if self.preview_speed is not None:
+            self.preview_speed.currentTextChanged.connect(self.preview_speed_changed)
+        self._edited_clock_fields = set()
+        self.export_speed.textEdited.connect(lambda _text: self._edited_clock_fields.add('speed'))
+        self.output_fps.textEdited.connect(lambda _text: self._edited_clock_fields.add('fps'))
+        self.export_speed.editingFinished.connect(self.export_speed_edited)
+        self.output_fps.editingFinished.connect(self.output_fps_edited)
         self.time_policy.currentIndexChanged.connect(self.export_clock_changed)
         self.encoder_combo.currentTextChanged.connect(self.encoder_changed)
         form.addRow(tr("Export Range:"), range_widget)
@@ -252,7 +284,10 @@ class ExportSettingsDialog(QDialog):
         form.addRow(tr("Quality:"), self.quality_spin)
         form.addRow(tr("Render workers:"), self.workers_spin)
         form.addRow(tr('Video timing'), self.time_policy)
+        form.addRow(tr('Speed'), self.export_speed)
         form.addRow(tr('Output FPS'), self.output_fps)
+        form.addRow(self.clock_hint)
+        form.addRow(tr('Output scan'), self.scan_mode)
         form.addRow(self.export_audio)
         self.export_clock_changed()
         layout.addLayout(form)
@@ -269,9 +304,50 @@ class ExportSettingsDialog(QDialog):
 
     def export_clock_changed(self):
         source = self.time_policy.currentData() == 'source'
+        nominal = self.input_fps * self.export_speed.value()
         self.output_fps.setEnabled(not source)
-        self.export_audio.setEnabled(source)
-        set_help(self.time_policy, tr('Source timing preserves frame intervals and supports audio. Constant frame rate writes each selected frame once and is silent.'))
+        self.output_fps.setRange(min(.01, nominal), nominal if self.speed_fixed else max(1000., nominal))
+        self.output_fps.setValue(nominal if source or self.fixed_fps is None else self.fixed_fps)
+        if source:
+            note = tr('Keep each decoded picture and scale its time interval by Speed.')
+        elif self.speed_fixed:
+            note = tr('Speed is fixed. A lower FPS drops whole pictures with their annotations. Maximum without interpolation: {fps:.3f}.', fps=nominal)
+        else:
+            note = tr('Editing Output FPS adjusts Speed. Set Speed here to hold it while lowering FPS.')
+        self.clock_hint.setText(note)
+
+    def preview_speed_changed(self, text):
+        speed = safe_float(text, 0.)
+        if not math.isfinite(speed) or speed <= 0:
+            return
+        if not math.isclose(speed, self.export_speed.value(), rel_tol=1e-9):
+            self.fixed_fps = None
+        with QSignalBlocker(self.export_speed):
+            self.export_speed.setValue(speed)
+        self.export_clock_changed()
+
+    def export_speed_edited(self):
+        if 'speed' not in self._edited_clock_fields:
+            return
+        self._edited_clock_fields.discard('speed')
+        self.speed_fixed = True
+        self.fixed_fps = None
+        self.sync_preview_speed(self.export_speed.value())
+
+    def output_fps_edited(self):
+        if self.time_policy.currentData() != 'cfr' or 'fps' not in self._edited_clock_fields:
+            return
+        self._edited_clock_fields.discard('fps')
+        if self.speed_fixed:
+            self.fixed_fps = self.output_fps.value()
+            self.export_clock_changed()
+        else:
+            self.sync_preview_speed(self.output_fps.value() / self.input_fps)
+
+    def sync_preview_speed(self, speed):
+        if self.preview_speed is not None:
+            self.preview_speed.setCurrentText(f'{speed:.12g}')
+        self.preview_speed_changed(str(speed))
 
     def range_start_end_changed(self, checked: bool) -> None:
         if checked:
@@ -313,8 +389,12 @@ class ExportSettingsDialog(QDialog):
             "quality": int(self.quality_spin.value()),
             "render_workers": int(self.workers_spin.value()),
             "time_policy": self.time_policy.currentData(),
-            "cfr_fps": float(self.output_fps.value()),
-            "keep_audio": self.export_audio.isChecked(),
+            "cfr_fps": self.fixed_fps,
+            "cfr_resample": self.time_policy.currentData() == 'cfr' and self.fixed_fps is not None,
+            "export_speed": self.export_speed.value(),
+            "export_speed_fixed": self.speed_fixed,
+            "scan_mode": self.scan_mode.currentData(),
+            "keep_audio": self.export_audio.isEnabled() and self.export_audio.isChecked(),
             "range_text": self._custom_range_text if self.range_start_end_check.isChecked() else self.range_edit.text().strip(),
             "range_start_end": int(self.range_start_end_check.isChecked()),
             "frame_rect": tuple(field.value() for field in self.crop_fields),
@@ -328,6 +408,8 @@ class ExportSettingsDialog(QDialog):
         self.previewChanged.emit()
 
     def accept(self):
+        self.export_speed_edited()
+        self.output_fps_edited()
         from rendering.export_annotations import crop_bounds
         from core.reviewer_core import parse_frame_ranges
         owner = self.parent()

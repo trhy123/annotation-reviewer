@@ -405,6 +405,8 @@ class TimelineMixin:
         self.video_pts_poll_timer.stop()
         self._timeline_index_error = ''
         self.update_index_interface()
+        if hasattr(self, 'file_video_info_label'):
+            self.file_video_info_label.setText(self.file_video_info_text())
         if getattr(self, "_video_count_warning", ""):
             self.statusBar().showMessage(tr(self._video_count_warning), 12000)
         self._pending_boutlist_updates = []

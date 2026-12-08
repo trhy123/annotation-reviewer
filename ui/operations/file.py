@@ -168,17 +168,32 @@ class OperationsFileMixin:
         h = total_min // 60
         return tr('Duration: {v0:02d}:{v1:02d}:{v2:02d}.{v3:03d}', v0=(h), v1=(m), v2=(s), v3=(ms))
 
+    def video_rate_and_scan(self):
+        from media.export_clock import decoded_picture_rate, source_scan_info
+
+        video = self.session.video_path
+        index = getattr(self, 'video_pts_index', None)
+        pts = getattr(index, 'pts', ())
+        scan, sampled_rate = None, None
+        if video:
+            ffmpeg = str(self.settings.value('export/ffmpeg_path', 'ffmpeg')).strip() or 'ffmpeg'
+            scan, sampled_rate = source_scan_info(resolve_ffmpeg_executable(ffmpeg) or ffmpeg, video)
+        fps = decoded_picture_rate(pts, sampled_rate or self.session.fps)
+        return fps, scan
+
     def file_video_info_text(self) -> str:
         if self.session.video_path is None:
             return tr("Annotation only") if self.session.annotation_path is not None else ""
         frames = int(self.session.total_frames or self.session.max_frame or 0)
-        fps = safe_float(self.session.fps, math.nan)
-        duration = float(frames) / fps if math.isfinite(fps) and fps > 0 else math.nan
+        fps, scan = self.video_rate_and_scan()
+        duration = frames / fps
+        scan_text = (f' ({2*fps:.5g}i)' if scan == 'i' else f' ({fps:.5g}p)' if scan == 'p'
+                     else f" ({tr('Mixed scan')})" if scan == 'mixed' else '')
         width = max(0, int(self.session.width or 0))
         height = max(0, int(self.session.height or 0))
         resolution = f",  {width}*{height}" if width > 0 and height > 0 else ""
         return (
-            tr(' {v0} frames,  {v1},  FPS: {v2:.3f}{v3}', v0=(frames), v1=(self.format_duration_hms(duration)), v2=(fps), v3=(resolution))
+            tr(' {v0} frames,  {v1},  FPS: {v2:.3f}{v3}', v0=(frames), v1=(self.format_duration_hms(duration)), v2=(fps), v3=(scan_text + resolution))
             if math.isfinite(fps)
             else tr('  {v0} frames{v1}', v0=(frames), v1=(resolution))
         )
@@ -2360,8 +2375,10 @@ class OperationsFileMixin:
         dialog = self.export_settings_dialog
         self.preview_export_selection()
         values = dialog.values()
-        for key in ('ffmpeg_path', 'encoder', 'preset', 'quality', 'render_workers', 'time_policy', 'cfr_fps', 'keep_audio'):
+        for key in ('ffmpeg_path', 'encoder', 'preset', 'quality', 'render_workers', 'time_policy', 'scan_mode'):
             self.settings.setValue('export/'+key, values[key])
+        for key in ('cfr_fps', 'export_speed', 'export_speed_fixed'):
+            self.export_selection[key] = values[key]
         export_workers = int(values['render_workers'])
         save_overlay_worker_settings(self.settings, self.overlay_preview_workers_spin.value(), export_workers)
         self.set_widget_value_quietly(self.overlay_export_workers_spin, export_workers)
@@ -2986,6 +3003,8 @@ class OperationsFileMixin:
             if self.export_progress_dialog is not None:
                 self.export_progress_dialog.set_progress(frame, total)
         time_policy = self.settings.value('export/time_policy', 'source') if self.session.video_path else 'cfr'
+        speed = self.playback_speed()
+        fixed_fps = self.export_selection.get('cfr_fps') if speed == self.export_selection.get('export_speed') else None
         kwargs = {
             "encoder": encoder,
             "quality": quality,
@@ -2995,10 +3014,12 @@ class OperationsFileMixin:
             "display_options": display_options,
             "ffmpeg_path": ffmpeg_path,
             "frame_ranges": frame_ranges,
-            "playback_speed": self.playback_speed(),
+            "playback_speed": speed,
             "time_policy": time_policy,
-            "cfr_fps": safe_float(self.settings.value('export/cfr_fps', 25.), 25.),
-            "keep_audio": time_policy == 'source' and self.settings.value('export/keep_audio', True, type=bool),
+            "cfr_fps": fixed_fps if time_policy == 'cfr' else None,
+            "cfr_resample": time_policy == 'cfr' and fixed_fps is not None,
+            "scan_mode": self.settings.value('export/scan_mode', 'progressive'),
+            "keep_audio": bool(self.session.video_path and self.preview_audio_check.isChecked()),
             "_run_in_process": True,
             "_trail_alpha_bucket_step": int(self.trail_alpha_bucket_spin.value()) if hasattr(self, "trail_alpha_bucket_spin") else 16,
             "_trail_color_bucket_step": int(self.trail_color_bucket_spin.value()) if hasattr(self, "trail_color_bucket_spin") else 16,

@@ -3387,7 +3387,9 @@ def export_annotated_video(
     frame_ranges: list[tuple[int, int]] | None = None,
     playback_speed: float = 1.0,
     time_policy: str = 'legacy_cfr',
-    cfr_fps: float = 25.,
+    cfr_fps: float | None = None,
+    cfr_resample: bool = False,
+    scan_mode: str = 'progressive',
     keep_audio: bool = False,
 ) -> Path:
     playback_speed = safe_float(playback_speed)
@@ -3462,17 +3464,20 @@ def export_annotated_video(
             cap.release()
         raise ValueError("The export speed does not yield a valid output frame rate.")
     from core.csv_snapshot import csv_sha256, publish_csv_pair
-    from media.export_clock import TimestampedFrames, make_export_clock
+    from media.export_clock import TimestampedFrames, decoded_picture_rate, make_export_clock
     from tempfile import TemporaryDirectory
     clock = None
     if time_policy != 'legacy_cfr':
         try:
             if output_path.suffix.lower() not in ('.mp4', '.mov'):
                 raise ValueError('Source timing and explicit CFR export require an MP4 or MOV file.')
-            if time_policy == 'source':
-                import av  # Ensure the timestamped feed is available before opening the renderer.
+            import av  # Check the timestamped feed before opening the renderer.
             clock = make_export_clock(ffmpeg_exe, video_path, selected_ranges, total_frames, mode=time_policy,
-                                      fps=cfr_fps, speed=playback_speed, keep_audio=keep_audio)
+                                      fps=cfr_fps, speed=playback_speed, keep_audio=keep_audio,
+                                      input_fps=decoded_picture_rate(frame_pts, fps),
+                                      cfr_resample=cfr_resample, scan_mode=scan_mode)
+            export_total_frames = len(clock.frames)
+            export_fps = float(clock.rate)
         except Exception:
             if cap is not None:
                 cap.release()
@@ -3494,7 +3499,7 @@ def export_annotated_video(
         display_options['show_axes'] = False
     from PySide6.QtGui import QGuiApplication
     export_qt_app = QGuiApplication.instance() or QGuiApplication([])
-    from rendering.export_annotations import crop_bounds, finish_export_frame
+    from rendering.export_annotations import crop_bounds, deinterlace_source_picture, finish_export_frame
     from rendering.qt_export_renderer import OffscreenQtCompositor
     prepared_trail_options = None
     if not retained_gl_export:
@@ -3519,6 +3524,9 @@ def export_annotated_video(
         output_width = int(expanded_canvas.get("width", width)) if expanded_canvas else int(width)
         output_height = int(expanded_canvas.get("height", height)) if expanded_canvas else int(height)
         bounds = crop_bounds(final_options.get('frame_rect'), output_width, output_height)
+        keep_fields = bool(clock and clock.scan_mode == 'source' and clock.scan_fields)
+        if keep_fields and (expanded_canvas or encoder != 'libx264' or bounds[1] % 2 or bounds[3] % 4):
+            raise ValueError('Keep source fields requires libx264, no expanded canvas, an even crop top, and a crop height divisible by four.')
     except ValueError:
         if cap is not None:
             cap.release()
@@ -3630,6 +3638,9 @@ def export_annotated_video(
     if preset_text:
         encoder_args.extend(["-preset", preset_text])
     encoder_args.extend(ffmpeg_quality_args(encoder_name, int(quality)))
+    if keep_fields:
+        order = next(iter(clock.scan_fields.values()))
+        encoder_args += ['-flags', '+ilme+ildct', '-x264-params', 'bff=1' if order else 'tff=1']
     device_args = []
     filters = ['pad=ceil(iw/2)*2:ceil(ih/2)*2'] if bounds[2] % 2 or bounds[3] % 2 else []
     pixel_format_args = ["-pix_fmt", "yuv420p"]
@@ -3647,16 +3658,16 @@ def export_annotated_video(
                 pixel_format_args = []
     staging = TemporaryDirectory(dir=output_path.parent, prefix='.reviewer-export-')
     staged_video = Path(staging.name) / output_path.name
-    source_timing = clock is not None and clock.mode == 'source'
+    timestamped_feed = clock is not None
     rate = str(clock.rate) if clock is not None else str(export_fps)
-    feed = (['-f', 'nut'] if source_timing else [
+    feed = (['-f', 'nut'] if timestamped_feed else [
         '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{bounds[2]}x{bounds[3]}', '-framerate', rate])
     streams = clock.audio_args(video_path) if clock is not None else ['-an']
-    timing = (['-fps_mode', 'passthrough', '-enc_time_base', '1:1000000', '-bf', '0'] if source_timing else [])
+    timing = (['-fps_mode', 'passthrough', '-enc_time_base', '1:1000000', '-bf', '0'] if timestamped_feed else [])
     if clock is not None:
         timing += ['-video_track_timescale', '1000000']
     ffmpeg_cmd = [ffmpeg_exe, '-y', '-hide_banner', '-loglevel', 'error', *device_args,
-                  *(['-copyts'] if source_timing else []), *feed, '-i', '-', *streams,
+                  *(['-copyts'] if timestamped_feed else []), *feed, '-i', '-', *streams,
                   '-c:v', encoder_name, '-threads', '0', *encoder_args, *timing,
                   *(['-vf', ','.join(filters)] if filters else []), *pixel_format_args, str(staged_video)]
     timestamped = None
@@ -3668,7 +3679,7 @@ def export_annotated_video(
             stderr=subprocess.PIPE,
             **_hidden_subprocess_kwargs(),
         )
-        if source_timing:
+        if timestamped_feed:
             timestamped = TimestampedFrames(proc.stdin, bounds[2], bounds[3], clock.rate)
     except Exception:
         if 'proc' in locals():
@@ -3701,11 +3712,15 @@ def export_annotated_video(
             max_workers=packet_workers,
             thread_name_prefix="overlay-export-packet",
         )
+    output_pictures = {row[0] for row in clock.frames} if clock and clock.frame_mapping == 'drop_only' else None
+    deinterlace_fields = clock.scan_fields if clock and clock.scan_mode == 'progressive' else {}
+
     def iter_export_source_frames():
         for start, end in selected_ranges:
             if cap is None:
                 for frame_id in range(start, end + 1):
-                    yield frame_id, np.zeros((height, width, 3), dtype=np.uint8)
+                    if output_pictures is None or frame_id in output_pictures:
+                        yield frame_id, np.zeros((height, width, 3), dtype=np.uint8)
                 continue
             cap.set(cv2.CAP_PROP_POS_FRAMES, int(start) - 1)
             frame_id = int(start) - 1
@@ -3716,6 +3731,10 @@ def export_annotated_video(
                         f"Could not decode source frame {frame_id + 1} in export range {start}-{end}."
                     )
                 frame_id += 1
+                if output_pictures is not None and frame_id not in output_pictures:
+                    continue
+                if frame_id in deinterlace_fields:
+                    frame = deinterlace_source_picture(frame, deinterlace_fields[frame_id])
                 yield frame_id, frame
 
     frame_iter = iter_export_source_frames()

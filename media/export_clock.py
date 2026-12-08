@@ -1,7 +1,10 @@
 """Integer source/output timestamps and the matching audio plan for video export."""
-from dataclasses import dataclass
+from bisect import bisect_right
+from dataclasses import dataclass, field
 from fractions import Fraction
+from functools import lru_cache
 import json
+import math
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,7 +13,7 @@ import subprocess
 TIME_BASE = Fraction(1, 1_000_000)
 
 
-def _probe(executable, source, selector, entries, *options):
+def _probe(executable, source, selector, entries, *options, timeout=None):
     ffmpeg = Path(executable)
     sibling = ffmpeg.with_name('ffprobe' + ffmpeg.suffix)
     ffprobe = str(sibling) if sibling.is_file() else shutil.which('ffprobe')
@@ -19,7 +22,7 @@ def _probe(executable, source, selector, entries, *options):
     flags = {'creationflags': subprocess.CREATE_NO_WINDOW} if hasattr(subprocess, 'CREATE_NO_WINDOW') else {}
     result = subprocess.run([ffprobe, '-v', 'error', '-select_streams', selector, *options,
                              '-show_entries', entries, '-of', 'json', str(source)],
-                            capture_output=True, encoding='utf-8', **flags)
+                            capture_output=True, encoding='utf-8', timeout=timeout, **flags)
     if result.returncode:
         raise RuntimeError(f'Could not read the source timeline: {result.stderr.strip()}')
     return json.loads(result.stdout)
@@ -34,12 +37,16 @@ class ExportClock:
     cuts: tuple
     speed: Fraction
     audio: dict | None
+    frame_mapping: str = 'one_to_one'
+    scan_mode: str = 'progressive'
+    scan_fields: dict = field(default_factory=dict)
 
     def metadata(self):
         return dict(time_policy=self.mode, output_time_base=str(TIME_BASE),
                     source_time_base=str(self.source_time_base) if self.source_time_base else None,
                     nominal_rate=str(self.rate), playback_speed=float(self.speed),
-                    audio_policy='retain_first' if self.audio else 'silent', frame_mapping='one_to_one',
+                    audio_policy='retain_first' if self.audio else 'silent', frame_mapping=self.frame_mapping,
+                    scan_mode=self.scan_mode, interlaced_source_pictures=len(self.scan_fields),
                     frames=[dict(source_frame=fid, source_pts=original, output_pts=pts, duration=duration)
                             for fid, original, pts, duration in self.frames])
 
@@ -88,68 +95,147 @@ class ExportClock:
         if len(labels) > 1:
             mix = '[sound]'
             filters.append(''.join(labels) + f'concat=n={len(labels)}:v=0:a=1' + mix)
+        if self.mode == 'cfr':
+            duration = sum(frame[3] for frame in self.frames) * TIME_BASE
+            filters.append(f'{mix}apad,atrim=duration={float(duration):.9f}[timed_sound]')
+            mix = '[timed_sound]'
         audio_input = ['-i', str(source)] if real_cuts else []
         return [*audio_input, '-filter_complex', ';'.join(filters), '-map', '0:v:0', '-map', mix, '-c:a', 'aac']
 
 
-def probe_source_timing(executable, source):
-    """Read exact tick boundaries including the final displayed frame duration."""
+def source_scan_info(executable, source):
+    """Identify the scan format for display without scanning the whole video."""
+    try:
+        path = Path(source)
+        info = path.stat()
+        return _scan_probe(executable, path, (info.st_size, info.st_mtime_ns))
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+        return None, None
+
+
+@lru_cache(maxsize=64)
+def _scan_probe(executable, path, signature):
+    data = _probe(executable, path, 'v:0',
+                  'stream=field_order:frame=interlaced_frame,best_effort_timestamp_time',
+                  '-read_intervals', '%+#18', '-show_frames', '-show_streams', timeout=3)
+    frames = data.get('frames', [])
+    flags = {int(frame['interlaced_frame']) for frame in frames if 'interlaced_frame' in frame}
+    order = next(iter(data.get('streams', [])), {}).get('field_order')
+    if flags:
+        scan = 'mixed' if len(flags) > 1 else 'i' if flags == {1} else 'p'
+    else:
+        scan = 'i' if order in ('tt', 'bb', 'tb', 'bt') else 'p' if order == 'progressive' else None
+    pts = tuple(float(frame['best_effort_timestamp_time']) for frame in frames if 'best_effort_timestamp_time' in frame)
+    return scan, decoded_picture_rate(pts, 0) if len(pts) >= 2 and pts[-1] > pts[0] else None
+
+
+def decoded_picture_rate(pts, fallback):
+    """Estimate the rate of pictures in a completed index, not packets or fields."""
+    if len(pts) >= 2:
+        duration = (pts[-1] - pts[0]) + (pts[-1] - pts[-2])
+        if math.isfinite(duration) and duration > 0:
+            return len(pts) / duration
+    fallback = float(fallback or 0)
+    return fallback if math.isfinite(fallback) and fallback > 0 else 25.
+
+
+def _probe_source_pictures(executable, source):
     data = _probe(executable, source, 'v:0',
-                  'stream=time_base:frame=best_effort_timestamp,duration,pkt_duration',
+                  'stream=time_base:frame=best_effort_timestamp,duration,pkt_duration,interlaced_frame,top_field_first',
                   '-show_streams', '-show_frames')
     records = data.get('frames', [])
     if not records or any('best_effort_timestamp' not in frame for frame in records):
-        raise ValueError('The source does not have a complete frame PTS index. Choose Constant frame rate.')
+        raise ValueError('The source does not have a complete decoded picture timeline.')
     base = Fraction(data['streams'][0]['time_base'])
     source_pts = [int(frame['best_effort_timestamp']) for frame in records]
     if any(b <= a for a, b in zip(source_pts, source_pts[1:])):
-        raise ValueError('The source has non-increasing frame PTS. Choose Constant frame rate.')
-    last_duration = int(records[-1].get('duration') or records[-1].get('pkt_duration') or 0)
+        raise ValueError('The source has non-increasing picture timestamps.')
+
+    def duration(record):
+        return int(record.get('duration') or record.get('pkt_duration') or 0)
+
+    last_duration = duration(records[-1])
     if last_duration <= 0:
-        raise ValueError('The final source frame has no duration. Choose Constant frame rate.')
-    edges = [*source_pts, source_pts[-1] + last_duration]
+        raise ValueError('The final source picture has no duration.')
+    fields = {i: 0 if int(record.get('top_field_first', 0)) else 1
+              for i, record in enumerate(records, 1) if int(record.get('interlaced_frame', 0))}
+    # Paired-field streams can advertise one field's duration for a whole
+    # decoded picture. Correct the final interval when adjacent fields agree.
+    if (len(records) > 1 and len(records) in fields and len(records)-1 in fields
+            and duration(records[-2]) == last_duration
+            and source_pts[-1] - source_pts[-2] == 2 * last_duration):
+        last_duration *= 2
+    return base, [*source_pts, source_pts[-1] + last_duration], fields
+
+
+def probe_source_timing(executable, source):
+    """Read exact tick boundaries including the final displayed picture."""
+    base, edges, _ = _probe_source_pictures(executable, source)
     return base, edges
 
 
-def make_export_clock(executable, source, ranges, frame_count, *, mode, fps, speed, keep_audio):
-    speed = Fraction(str(speed))
+def make_export_clock(executable, source, ranges, frame_count, *, mode, fps, speed, keep_audio,
+                      input_fps=25., cfr_resample=False, scan_mode='progressive'):
+    speed = Fraction(str(speed)).limit_denominator(1_000_000)
+    if speed <= 0:
+        raise ValueError('Export speed must be positive.')
+    if mode not in ('source', 'cfr') or scan_mode not in ('progressive', 'source'):
+        raise ValueError('Unknown export timing or scan mode.')
     frame_ids = tuple(fid for start, end in ranges for fid in range(start, end + 1))
-    if mode == 'cfr':
-        if keep_audio:
-            raise ValueError('Choose Source timing to keep audio.')
-        rate = Fraction(str(fps)).limit_denominator(1_000_000)
+    if not frame_ids or frame_ids[0] < 1 or frame_ids[-1] > frame_count:
+        raise ValueError('The export range is outside the decoded picture timeline.')
+    if source is None:
+        if mode == 'source':
+            raise ValueError('Source timing requires a source video.')
+        source_base, fields = None, {}
+        base = 1 / Fraction(str(input_fps)).limit_denominator(1_000_000)
+        edges = range(frame_count + 1)
+    else:
+        base, edges, fields = _probe_source_pictures(executable, source)
+        source_base = base
+        if len(edges) != frame_count + 1:
+            raise ValueError('The decoded picture timeline and annotation frame index have different lengths.')
+    cuts = tuple((edges[first - 1]*base, edges[last]*base) for first, last in ranges)
+    elapsed = [Fraction(0)]
+    for fid in frame_ids:
+        elapsed.append(elapsed[-1] + (edges[fid] - edges[fid-1])*base/speed)
+
+    mapping = 'one_to_one'
+    if mode == 'source':
+        ticks = [round(point/TIME_BASE) for point in elapsed]
+        rate = 1 / ((ticks[-1] - ticks[-2]) * TIME_BASE) if ticks[-1] > ticks[-2] else Fraction(0)
+    else:
+        source_rate = frame_count / ((edges[-1] - edges[0])*base)
+        rate = source_rate*speed if fps is None else Fraction(str(fps)).limit_denominator(1_000_000)
         if rate <= 0:
             raise ValueError('Enter a positive constant frame rate.')
-        ticks = [round(i / rate / TIME_BASE) for i in range(len(frame_ids) + 1)]
-        frames = tuple((fid, None, a, b - a) for fid, a, b in zip(frame_ids, ticks, ticks[1:]))
-        return ExportClock(mode, frames, rate, None, (), speed, None)
-    if mode != 'source' or source is None:
-        raise ValueError('Source timing requires a source video.')
-
-    base, edges = probe_source_timing(executable, source)
-    if len(edges) != frame_count + 1:
-        raise ValueError('The source does not have a complete frame PTS index. Choose Constant frame rate.')
-    source_pts = edges[:-1]
-    frames, cuts = [], []
-    offset = Fraction(0)
-    for first, last in ranges:
-        start, end = edges[first - 1] * base, edges[last] * base
-        cuts.append((start, end))
-        for i in range(first - 1, last):
-            a, b = (round((offset + (edges[j] * base - start) / speed) / TIME_BASE) for j in (i, i + 1))
-            if b <= a:
-                raise ValueError('The selected speed exceeds the output timestamp resolution.')
-            frames.append((i + 1, source_pts[i], a, b - a))
-        offset += (end - start) / speed
+        if cfr_resample:
+            if rate > source_rate*speed + Fraction(1, 10_000):
+                raise ValueError('Output FPS would require interpolation at this speed.')
+            count = math.ceil(elapsed[-1]*rate)
+            indexes = [bisect_right(elapsed, i/rate)-1 for i in range(count)]
+            if len(set(indexes)) != count:
+                raise ValueError('Output FPS would require interpolation in part of this range. Lower FPS or choose Source timing.')
+            mapping = 'drop_only' if count < len(frame_ids) else mapping
+            frame_ids = tuple(frame_ids[i] for i in indexes)
+        elif keep_audio and source is not None:
+            if any(abs(point-i/rate) > Fraction(1, 1000) for i, point in enumerate(elapsed)):
+                raise ValueError('This uneven timeline needs Source timing or a lower FPS at a fixed speed to keep audio synchronized.')
+        ticks = [round(i/rate/TIME_BASE) for i in range(len(frame_ids)+1)]
+    if any(b <= a for a,b in zip(ticks,ticks[1:])):
+        raise ValueError('The selected speed exceeds the output timestamp resolution.')
+    frames = tuple((fid, edges[fid-1] if source_base else None, a, b-a)
+                   for fid,a,b in zip(frame_ids,ticks,ticks[1:]))
     audio = None
-    if keep_audio:
+    if keep_audio and source is not None:
         streams = _probe(executable, source, 'a:0',
                          'stream=time_base,sample_rate,start_pts,duration_ts,channels,channel_layout', '-show_streams').get('streams', [])
         audio = streams[0] if streams else None
-    # NUT stores a nominal packet duration. The MP4 muxer obtains earlier frame
-    # durations from adjacent PTS, so use the exact final interval as the nominal rate.
-    rate = 1 / (frames[-1][3] * TIME_BASE)
-    return ExportClock(mode, tuple(frames), rate, base, tuple(cuts), speed, audio)
+    selected_fields = {fid: fields[fid] for fid in frame_ids if fid in fields}
+    if scan_mode == 'source' and selected_fields and (
+            len(selected_fields) != len(frame_ids) or len(set(selected_fields.values())) != 1):
+        raise ValueError('Mixed scan types or field order require Progressive export.')
+    return ExportClock(mode, frames, rate, source_base, cuts, speed, audio, mapping, scan_mode, selected_fields)
 
 
 class TimestampedFrames:

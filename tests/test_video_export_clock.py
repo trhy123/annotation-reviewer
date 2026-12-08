@@ -110,3 +110,154 @@ def test_cuts_outside_delayed_mono_audio_preserve_silence(tmp_path):
         preset='ultrafast', display_options={'overlay_export_backend': 'Qt raster'})
     silence = subprocess.check_output([ffmpeg, '-v', 'error', '-i', str(silent), '-vn', '-f', 'f32le', '-'])
     assert silence and np.abs(np.frombuffer(silence, dtype='<f4')).max() < .001
+
+
+def test_linked_cfr_uses_decoded_rate_times_speed_and_keeps_each_picture():
+    clock = make_export_clock(None, None, [(1, 8)], 8, mode='cfr', fps=None, input_fps=50,
+                              speed=0.5, keep_audio=False)
+    assert clock.rate == 25
+    assert [frame for frame, _, _, _ in clock.frames] == list(range(1, 9))
+    assert all(duration == 40000 for _, _, _, duration in clock.frames)
+
+
+def test_locked_speed_cfr_drops_pictures_with_their_source_id():
+    clock = make_export_clock(None, None, [(1, 8)], 8, mode='cfr', fps=25, input_fps=25,
+                              speed=2, keep_audio=False, cfr_resample=True)
+    assert [frame for frame, _, _, _ in clock.frames] == [1, 3, 5, 7]
+    assert clock.frames[-1][2:] == (120000, 40000)
+    assert clock.metadata()['frame_mapping'] == 'drop_only'
+    with pytest.raises(ValueError, match='interpolation'):
+        make_export_clock(None, None, [(1, 8)], 8, mode='cfr', fps=51, input_fps=25,
+                          speed=2, keep_audio=False, cfr_resample=True)
+
+
+def test_interlaced_picture_uses_picture_duration_and_preserves_the_first_field(monkeypatch):
+    import numpy as np
+    from media import export_clock
+    from rendering.export_annotations import deinterlace_source_picture
+
+    def probe(*args):
+        return dict(streams=[dict(time_base='1/90000', r_frame_rate='50/1')],
+                    frames=[dict(best_effort_timestamp=3600*i, duration=1800,
+                                 interlaced_frame=1, top_field_first=1) for i in range(6)])
+    monkeypatch.setattr(export_clock, '_probe', probe)
+    clock = make_export_clock('ffmpeg', 'fields.mp4', [(1, 6)], 6, mode='source', fps=None,
+                              input_fps=25, speed=2, keep_audio=False)
+    assert clock.rate == 50
+    assert [duration for _, _, _, duration in clock.frames] == [20000] * 6
+    assert clock.scan_fields == {i: 0 for i in range(1, 7)}
+    image = np.full((6, 2, 3), 128, dtype=np.uint8)
+    image[0::2] = np.array([10, 30, 50], dtype=np.uint8)[:, None, None]
+    frame = deinterlace_source_picture(image, 0)
+    assert tuple(frame[:, 0, 0]) == (10, 20, 30, 40, 50, 50)
+
+
+def test_export_dialog_shares_speed_and_sound_and_links_fps_until_speed_edit(tmp_path):
+    from types import SimpleNamespace
+    from PySide6.QtCore import QSettings
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QCheckBox, QWidget, QComboBox
+    from ui.file_dialogs import ExportSettingsDialog
+
+    main = QWidget()
+    main.session = SimpleNamespace(video_path=tmp_path/'field.mp4', fps=50.)
+    main.video_pts_index = SimpleNamespace(pts=(0., .04, .08, .12))
+    main.speed_combo = QComboBox(main)
+    main.speed_combo.setEditable(True)
+    main.speed_combo.setCurrentText('1')
+    main.preview_audio_check = QCheckBox(main)
+    settings = QSettings(str(tmp_path/'settings.ini'), QSettings.Format.IniFormat)
+    settings.setValue('export/cfr_fps', 99)
+    dlg = ExportSettingsDialog(settings, main)
+    assert dlg.output_fps.value() == pytest.approx(25.)
+    assert not dlg.output_fps.isEnabled()
+
+    def edit(field, text):
+        field.selectAll()
+        QTest.keyClicks(field, text)
+        field.editingFinished.emit()
+
+    dlg.time_policy.setCurrentIndex(1)
+    edit(dlg.output_fps, '12.5')
+    assert float(main.speed_combo.currentText()) == pytest.approx(.5)
+    assert dlg.values()['cfr_fps'] is None
+    edit(dlg.export_speed, '2')
+    assert float(main.speed_combo.currentText()) == 2
+    assert dlg.output_fps.value() == pytest.approx(50.)
+    edit(dlg.output_fps, '25')
+    assert dlg.values()['cfr_resample']
+    assert dlg.values()['cfr_fps'] == 25.
+    assert float(main.speed_combo.currentText()) == 2
+    main.speed_combo.setCurrentText('1.5')
+    assert dlg.output_fps.value() == pytest.approx(37.5)
+    dlg.export_audio.setChecked(True)
+    assert main.preview_audio_check.isChecked()
+    main.preview_audio_check.setChecked(False)
+    assert not dlg.export_audio.isChecked()
+    dlg.close()
+    main.close()
+
+
+def test_field_input_exports_25p_or_keeps_50i_on_aligned_canvas(tmp_path):
+    import numpy as np
+    from rendering.reviewer_render import export_annotated_video
+    from media.export_clock import source_scan_info
+    ffmpeg = shutil.which('ffmpeg')
+    if not ffmpeg or not shutil.which('ffprobe'):
+        pytest.skip('Local FFmpeg and ffprobe are required')
+    pytest.importorskip('av')
+    source = tmp_path/'raw-fields.mp4'
+    subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=64x48:r=50:d=0.48',
+        '-vf', 'tinterlace=mode=interleave_top', '-flags', '+ilme+ildct', '-x264-params', 'tff=1',
+        '-c:v', 'libx264', str(source)], check=True)
+    assert source_scan_info(ffmpeg, source)[0] == 'i'
+    for mode in ('source', 'progressive'):
+        output = tmp_path/(mode+'.mp4')
+        export_annotated_video(source, pd.DataFrame(columns=['frame']), dict(width=64, height=48, fps=25),
+            output, frame_ranges=[(2, 8)], time_policy='source', scan_mode=mode, preset='ultrafast',
+            display_options={'overlay_export_backend':'Qt raster'})
+        clock = json.loads(output.with_suffix('.timing.json').read_text(encoding='utf-8'))
+        assert [frame['source_frame'] for frame in clock['frames']] == list(range(2, 9))
+        assert {frame['duration'] for frame in clock['frames']} == {40000}
+        kind, fps = source_scan_info(ffmpeg, output)
+        assert kind == ('i' if mode == 'source' else 'p')
+        assert np.isclose(fps, 25.)
+
+
+def test_fixed_speed_lower_cfr_keeps_vfr_audio_and_selected_picture_ids(vfr, tmp_path):
+    pytest.importorskip('av')
+    from rendering.reviewer_render import export_annotated_video
+
+    output = tmp_path / 'decimated.mp4'
+    ranges = [(2, 4), (9, 12)]
+    expected = make_export_clock(shutil.which('ffmpeg'), vfr, ranges, 12, mode='cfr',
+                                 fps=10, speed=1.25, keep_audio=True, cfr_resample=True)
+    export_annotated_video(vfr, pd.DataFrame(columns=['frame']), dict(width=64, height=48, fps=25),
+        output, frame_ranges=ranges, playback_speed=1.25, time_policy='cfr', cfr_fps=10,
+        cfr_resample=True, keep_audio=True, preset='ultrafast',
+        display_options={'overlay_export_backend': 'Qt raster'})
+    clock = json.loads(output.with_suffix('.timing.json').read_text(encoding='utf-8'))
+    ids = [frame['source_frame'] for frame in clock['frames']]
+    assert clock['frame_mapping'] == 'drop_only'
+    assert ids == [fid for fid, _, _, _ in expected.frames]
+    assert len(ids) == len(set(ids)) < 7
+    data = _probe(output)
+    assert [stream['codec_type'] for stream in data['streams']] == ['video', 'audio']
+    actual = [(int(p['pts']), int(p['duration'])) for p in data['packets'] if p['stream_index'] == 0]
+    assert actual == [(pts, duration) for _, _, pts, duration in expected.frames]
+    assert abs(float(data['streams'][0]['duration'])-float(data['streams'][1]['duration'])) < .025
+
+
+def test_file_video_line_distinguishes_interlaced_fields_from_progressive_pictures(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from media import export_clock
+    from ui.operations.file import OperationsFileMixin
+
+    class Info(OperationsFileMixin):
+        settings = SimpleNamespace(value=lambda key, fallback: fallback)
+        session = SimpleNamespace(video_path=tmp_path/'source.mp4', width=64, height=48, total_frames=4, fps=50.)
+        video_pts_index = SimpleNamespace(pts=(0., .04, .08, .12))
+
+    for kind, label in [('i', '50i'), ('p', '25p')]:
+        monkeypatch.setattr(export_clock, 'source_scan_info', lambda *args: (kind, None))
+        assert f'25.000 ({label})' in Info().file_video_info_text()

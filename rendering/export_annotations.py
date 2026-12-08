@@ -123,3 +123,14 @@ def finish_export_frame(frame, frame_id, video_info, details, options, bounds, s
         finally:
             painter.end()
     return frame
+
+
+def deinterlace_source_picture(image, parity):
+    """Keep the first field and reconstruct its missing rows before drawing overlays."""
+    result = image.copy()
+    last = len(image) - 1 - ((len(image) - 1 - parity) % 2)
+    missing = np.arange(1 - parity, len(image), 2)
+    above = np.clip(missing - 1, parity, last)
+    below = np.clip(missing + 1, parity, last)
+    result[missing] = (image[above].astype(np.uint16) + image[below] + 1) // 2
+    return result
