@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QCoreApplication, QEvent, QItemSelectionModel, QTimer, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QDir, QItemSelectionModel, QTimer, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QAbstractItemView, QFileDialog, QLineEdit
 
@@ -70,6 +70,15 @@ class FilePickerTests(unittest.TestCase):
 
     def test_detail_view_selection_recovers_without_a_directory_loaded_signal(self):
         dialog, view = self.dialog(details=True, directory_notification=False)
+        selected = view.selectionModel().selectedRows()
+        self.assertEqual([Path(dialog._files.filePath(index)) for index in selected], [self.target])
+        self.assertTrue(view.viewport().rect().intersects(view.visualRect(selected[0])))
+
+    def test_detail_view_selects_a_loaded_file_when_directory_counts_disagree(self):
+        with patch('ui.file_picker.QDir') as directory:
+            directory.match.side_effect = QDir.match
+            directory.return_value.entryList.return_value = [self.target.name, self.other.name, 'pending.sqlite']
+            dialog, view = self.dialog(details=True, directory_notification=False)
         selected = view.selectionModel().selectedRows()
         self.assertEqual([Path(dialog._files.filePath(index)) for index in selected], [self.target])
         self.assertTrue(view.viewport().rect().intersects(view.visualRect(selected[0])))

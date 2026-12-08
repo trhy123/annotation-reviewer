@@ -2,7 +2,7 @@
 from app.i18n import tr
 from pathlib import Path
 
-from PySide6.QtCore import QDir, QEvent, QItemSelectionModel, QTimer
+from PySide6.QtCore import QDeadlineTimer, QDir, QEvent, QItemSelectionModel, QTimer
 from PySide6.QtWidgets import QAbstractItemView, QDialog, QFileDialog, QFileSystemModel, QLineEdit, QWidget
 
 from app.config import PROJECT_DIR, resolve_config_path
@@ -28,6 +28,7 @@ class _FileSelectionDialog(QFileDialog):
                 break
         self._selection_pending = True
         self._directory_ready = False
+        self._selection_deadline = QDeadlineTimer()
         self._select_timer = QTimer(self)
         self._select_timer.setSingleShot(True)
         self._select_timer.timeout.connect(self._select_initial_file)
@@ -48,6 +49,7 @@ class _FileSelectionDialog(QFileDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._selection_deadline.setRemainingTime(1500)
         self._queue_initial_selection()
 
     def eventFilter(self, watched, event):
@@ -77,10 +79,14 @@ class _FileSelectionDialog(QFileDialog):
             return
         for view in self.findChildren(QAbstractItemView):
             if view.isVisible() and view.model() is self._files and index.parent() == view.rootIndex():
-                if not self._directory_ready:
+                remaining = self._selection_deadline.remainingTime()
+                if not self._directory_ready and remaining > 0:
                     directory = QDir(str(self._initial_file.parent))
                     expected = directory.entryList(self._files.nameFilters(), self._files.filter())
                     if self._files.rowCount(view.rootIndex()) < len(expected):
+                        # An asynchronous model can retain fewer entries than QDir.
+                        # Pick its visible target when the normal load wait expires.
+                        self._select_timer.start(remaining)
                         return
                 view.doItemsLayout()
                 view.selectionModel().setCurrentIndex(index,
