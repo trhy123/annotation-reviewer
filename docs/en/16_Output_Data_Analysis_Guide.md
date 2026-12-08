@@ -30,6 +30,10 @@ Inspect the SQLite schema with `PRAGMA table_info(reviewed_detections)`. The cur
 
 Use `info_video` for dimensions and FPS, `info_points` for analysis windows and markers, `info_events` for events, and `scale_calibration` and `camera_anchor_keyframes` to review calibration and camera compensation. Use a CSV parser that handles commas and quoting, including quoted JSON. A CSV with only trajectory columns still supports pixel-based analysis. Obtain additional metadata from the companion file, video, or Boutlist. Keep companion files when archiving or sharing exports, including empty exports.
 
+The example readers use the same effective calibration rules for SQLite and CSV. They retain complete saved 2-D models. For an older ruler with complete along-ruler observations, they derive a 2-D model in memory using the first-tick cross-scale assumption. Missing tick positions or actual interval lengths require correction, and direction-only bars provide angles. An explicit Ruler 1D selection retains its along-ruler output.
+
+Inspect `metric_coordinate_contract` for the saved and effective model fingerprints, the Camera and Scale reference frames, the assumption source and the measurement ROI. `conditional_legacy_first_tick` identifies the compatibility default. Set `"scale_mode": "saved"` in the example configuration to replay the saved ruler mapping. Keep the original database or CSV and its metadata with the original analysis.
+
 ### 16.2.2 Read and analyze the data in Python
 
 This Python standard-library example reads an annotation file and computes path length in pixels, observed duration, and mean speed for each trajectory. Choose a reviewed file and confirm the analysis window and timing. It uses box centers and accumulates intervals only between consecutive frames with valid positions at both ends. Review duplicate frame numbers before choosing a record to include. The example reads one file, so that file identifies the project.

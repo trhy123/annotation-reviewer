@@ -13,6 +13,7 @@ Keep three concepts separate: the calibration model, the measurement rectangle, 
 | A global px/cm value explicitly declared to apply across the region | Uniform | 2-D centimetres under an isotropic-scale assumption |
 | One ruler with two endpoints and one known length | Auto usually proposes Uniform; Ruler 1D is also available | Uniform provides 2-D coordinates; Ruler 1D provides only along-ruler coordinates |
 | One ruler with at least three ticks and a known length for every interval | Auto fits first: Uniform if consistent with constant scale, Ruler-based 2D if a gradient is needed | 2-D coordinates with a stated isotropy or first-tick cross-axis assumption |
+| Multiple parallel rulers with complete intervals | Auto fits a reference ruler and checks the other rulers against it | 2-D with the stated first-tick assumption when the lengths are compatible |
 | Multiple rulers in different directions or independent angle constraints | Auto compares Uniform, Affine and Homography | The simplest 2-D model that satisfies the evidence and tolerances |
 | A user explicitly requests a local scale field | Local field | Exploratory 2-D coordinates inside the field's valid domain |
 
@@ -28,7 +29,11 @@ Ruler 1D is a valid one-dimensional measurement, not a failed calibration. Ruler
 For example, if a three-point ruler has adjacent interval lengths of 15 cm and 5 cm, enter 15 for the first interval and 5 for the second. The application fits the scale variation along those two intervals; it does not treat the whole ruler as one uniform 20 cm segment.
 6. Zoom in and check that endpoints and intermediate points lie at the tick centres. Click a point to select it and drag it to adjust. Right-click a selected point to delete it. When deleting a middle point, the application combines the adjacent lengths only if both were known; otherwise the merged interval must be entered again.
 7. A gradient ruler needs at least three points and two known intervals to estimate non-uniform scale along the ruler. With only two points, the evidence defines one interval and cannot establish a gradient.
-8. Click **Add bar** again to add another ruler. Different directions can provide independent 2-D constraints; several parallel rulers do not automatically provide sufficient 2-D evidence.
+8. Click **Add bar** again to add another ruler. Independent length and angle observations can support a 2-D fit. For parallel rulers, the longest ruler among those with the most measured ticks supplies the reference. Auto tests the other rulers against the result and identifies an interval that conflicts.
+
+After adding a tick inside an already measured interval, enter the actual lengths of both new intervals. The earlier total alone gives no individual interval lengths.
+
+To create a direction bar, click **Add bar**, place its endpoints, open its segment editor and select **Direction only**. Confirm with the check button. Select the relevant pair of bars and enter their known physical angle. Direction bars can contribute to that angle with the length box left blank. At least one separate measured length is needed for centimetre coordinates.
 
 ## 9.3 How Auto chooses a model
 
@@ -136,7 +141,7 @@ Local field is an explicitly selected local-scale model, not an automatic fallba
 5. Use **Revert preview** to return to the active model. **Keep original** or closing the window retains the old model.
 6. Click **Apply selection** after confirming the candidate. Undo restores the previous revision. Use **Save as** to write a new SQLite file for comparison with the previous project.
 
-Historical models, including Projective 1D and Local field, remain available for reproduction and analysis under their original semantics. Migration does not discard a result because its model is labelled Legacy or Exploratory, and it does not silently replace an old model with Homography.
+Complete, valid saved Uniform, Affine, Homography and Local field models keep their existing mappings. A complete historical gradient ruler can yield a new 2-D candidate from its saved ticks, interval lengths and Camera reference. Keep the first-tick assumption selected and click **Apply selection** to confirm it, then use **Save as**. Supply any missing tick or interval measurement first. The analysis example uses the same assumption for older unmarked rulers and offers a saved-model policy for replay.
 
 ## 9.11 Troubleshooting
 

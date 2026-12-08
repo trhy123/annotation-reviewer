@@ -19,7 +19,7 @@ On Windows, `run_all.bat` runs the three scripts after setup. The generator writ
 
 Copy this directory for a new project. Update `boutlist.csv` and `analysis_config.json` and adapt the analysis and statistics scripts for your study. Manifest paths resolve relative to `boutlist.csv`. Pass `--manifest`, `--config`, `--output` or `--workers` to `analyze_samples.py` to override its defaults. Use `--run-dir` with `aggregate_statistics.py` to select a specific analysis run.
 
-For your own workflow, copy `utils/` and `requirements.txt`. The guide lists the modules and shows how to call them. `utils.readers` supports saved SQLite annotations and CSV with embedded or companion metadata. When time cannot be verified, the reader leaves it missing. Check the coordinate space, calibration and study design before applying the demonstration metrics to research data.
+For your own workflow, copy `utils/` and `requirements.txt`. The guide lists the modules and shows how to call them. `utils.readers` supports saved SQLite annotations and CSV with embedded or companion metadata. When time cannot be verified, the reader leaves it missing. Check the coordinate space, calibration and study design before applying the demonstration metrics to research data. Complete older one-direction rulers use the first-tick cross-axis default. Set `"scale_mode": "saved"` in the config to replay their saved coordinate mapping. Calibrated inputs use the shared geometry code from the Reviewer checkout.
 
 ## Verify
 
