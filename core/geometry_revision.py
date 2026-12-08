@@ -14,8 +14,9 @@ import numpy as np
 
 from core.camera_geometry import (CAMERA_ENGINE_V2, CAMERA_REVIEW_POLICY, camera_geometry_fingerprint,
                                   projection_domain_mask, saved_camera_motion, transform_points_homography)
-from core.scale_calibration import (calibration_to_json_value, fit_planar_calibration, fixed_local_field,
-                                    line_metric_fits, ruler_line_calibration)
+from core.scale_calibration import (HISTORICAL_DIRECTIONAL_MODELS, calibration_to_json_value,
+                                    fit_planar_calibration, fixed_local_field, line_metric_fits,
+                                    normalize_calibration, resolve_effective_scale_calibration, ruler_line_calibration)
 
 
 def _inherited_uniform_scale(scale):
@@ -78,11 +79,16 @@ def inspect_revision(metadata):
     active = camera.get('enabled', bool(camera.get('keyframes')))
     upgrade = active and (camera.get('review') or {}).get('policy') != CAMERA_REVIEW_POLICY
     legacy = bool(scale) and not (isinstance(scale, dict) and scale.get('geometry_engine_version'))
-    if not legacy and not upgrade:
+    directional = (isinstance(scale, dict) and scale.get('type') in HISTORICAL_DIRECTIONAL_MODELS
+                   and scale.get('dimension_intent') != '1d_only')
+    complete_plane = (legacy and isinstance(scale, dict) and scale.get('type') in ('affine', 'homography', 'local_field')
+                      and isinstance(normalize_calibration(scale), dict))
+    legacy = legacy and not complete_plane
+    if not (legacy or upgrade or directional):
         return report
     corners = [[0, 0], [width, 0], [width, height], [0, height]] if width and height else None
     uniform = _inherited_uniform_scale(scale)
-    if not corners and uniform is None:
+    if not corners and uniform is None and not directional:
         return dict(report, status='legacy', issues=['missing_video_dimensions'])
     if upgrade and (not corners or not camera.get('keyframes')):
         issues.append('missing_video_dimensions' if not corners else 'missing_camera_anchors')
@@ -107,6 +113,34 @@ def inspect_revision(metadata):
         candidate['camera_anchor_keyframes'] = revised
         if scale and not legacy:
             issues.append('review_scale_binding')
+    if directional:
+        fitted, resolution = resolve_effective_scale_calibration(scale, image_size=(width, height),
+                                                                 camera_active=active)
+        if upgrade:
+            # The compatibility plane uses the already saved Camera reference.
+            report['camera_review_issues'] = issues.copy()
+            report['camera_candidate'] = candidate['camera_anchor_keyframes']
+            candidate['camera_anchor_keyframes'] = old['camera_anchor_keyframes']
+        status = resolution['status']
+        if fitted is not None and status == 'derived_directional_scale' and active:
+            motion = saved_camera_motion(camera)
+            reference = fitted['lines'][0]['reference_frame']
+            pose = motion.matrix(reference)
+            if not np.isfinite(pose).all() or np.linalg.matrix_rank(pose) != 3:
+                fitted, resolution = None, dict(status='unregistered_scale_reference')
+                status = resolution['status']
+        report['scale_resolution'] = resolution
+        if fitted is not None and status == 'derived_directional_scale':
+            fitted['camera_geometry_fingerprint'] = camera_geometry_fingerprint(camera)
+            candidate['scale_calibration'] = calibration_to_json_value(fitted)
+            report.update(status='review', issues=['confirm_first_tick_cross_scale'])
+        elif status == 'no_absolute_length' and not upgrade and not scale.get('lines'):
+            report.update(status='legacy', issues=['missing_scale_observations'])
+        elif status == 'no_absolute_length' and not upgrade and scale.get('geometry_engine_version') == 'scale-evidence-v2':
+            report.update(status='current', issues=[])
+        else:
+            report.update(status='legacy', issues=[status])
+        return report
     if uniform is not None:
         if upgrade:
             # The uniform ratio is algebraically equivalent without changing Camera status or support.

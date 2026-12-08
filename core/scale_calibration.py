@@ -9,12 +9,13 @@ those lines can still participate in explicit real-angle constraints.  Image
 angles are never treated as real-plane angles unless the user records such a
 constraint.
 
-Only entered metric information is used.  If the available constraints do not
-fully identify an affine/projective metric, the calibration remains a 1-D or
-local-field model rather than fabricating a 2-D transform.
+Lengths and angles come from observations. A complete directional ruler can
+also support a conditional plane using a declared transverse scale at the first
+tick. Historical models remain separately reproducible.
 """
 
 import copy
+import hashlib
 import json
 import math
 from typing import Any, Iterable, Sequence
@@ -39,6 +40,10 @@ _INPUT_TO_SCALE = "input_to_scale_px"
 FIXED_LOCAL_FIELD = 'fixed-local-field-v2'
 RULER_LINE = 'ruler-line-v2'
 SCALE_EVIDENCE = 'scale-evidence-v2'
+HISTORICAL_DIRECTIONAL_MODELS = {'projective_1d', 'ruler_1d', 'scale_evidence'}
+ANALYSIS_CROSS_AXIS = 'analysis_compatibility_default_equal_cross_axis'
+CONFIRMED_CROSS_AXIS = 'user_confirmed_equal_cross_axis'
+MEASURED_CROSS_AXIS = 'measured_cross_axis'
 SCALE_REVIEW_VERSIONS = {'uniform-v2', FIXED_LOCAL_FIELD, RULER_LINE, SCALE_EVIDENCE, 'plane-v2', 'restricted-ruler-v2'}
 
 
@@ -162,6 +167,23 @@ def _length_map(line: dict[str, Any]) -> dict[int, float]:
     }
 
 
+def _missing_ticks(line, points):
+    lengths = line.get('lengths_cm')
+    if lengths is None:
+        lengths = line.get('segments_cm', line.get('segment_cm'))
+    entries = [lengths] if isinstance(lengths, dict) else lengths if isinstance(lengths, (tuple, list)) else []
+    count = max(2, len(line.get('raw_observations') or ()))
+    if entries and line.get('role') != 'direction_only':
+        last_segment = max(int(_finite_float(value.get('segment'), -1)) if isinstance(value, dict) else index
+                           for index, value in enumerate(entries))
+        count = max(count, last_segment + 2)
+    missing = set(line.get('missing_ruler_points') or ())
+    missing.update(i for i, point in enumerate(points) if point is None)
+    if len(points) < count:
+        missing.add(len(points))
+    return sorted(missing)
+
+
 def normalize_line(line: Any, *, fallback_id: str | None = None) -> dict[str, Any] | None:
     if not isinstance(line, dict):
         return None
@@ -189,7 +211,7 @@ def normalize_line(line: Any, *, fallback_id: str | None = None) -> dict[str, An
     lengths = _normalize_length_records(raw_lengths, len(points))
     # Legacy total length: distribute only when every segment was implicitly
     # intended to be known.  New lines never use length_cm as a default.
-    if not lengths and "length_cm" in line:
+    if raw_lengths is None and not lengths and "length_cm" in line:
         total = _finite_float(line.get("length_cm"))
         if math.isfinite(total) and total > 0:
             pix = [
@@ -211,6 +233,12 @@ def normalize_line(line: Any, *, fallback_id: str | None = None) -> dict[str, An
         out['raw_click_points'] = points_before_projection
     if lengths:
         out["lengths_cm"] = lengths
+        if raw_lengths is None and len(points) > 2:
+            # A historical total is not evidence of individual intervals.
+            out['legacy_total_length_only_cm'] = float(line['length_cm'])
+    missing = _missing_ticks(line, raw_points)
+    if missing:
+        out['missing_ruler_points'] = missing
     for key in ("reference_frame", "placement_frame"):
         frame = line.get(key)
         if type(frame) is int and frame > 0:
@@ -279,6 +307,8 @@ def normalize_lines(lines: Iterable[Any] | None) -> list[dict[str, Any]]:
 def line_length_observations(lines: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     obs: list[dict[str, Any]] = []
     for line in lines:
+        if line.get("role") == "direction_only":
+            continue
         points = list(line.get("points", []) or [])
         for item in list(line.get("lengths_cm", []) or []):
             if not isinstance(item, dict):
@@ -386,6 +416,8 @@ def _fit_line_run(line: dict[str, Any], start_point: int, end_point: int) -> dic
 
 
 def line_metric_fits(line: dict[str, Any]) -> list[dict[str, Any]]:
+    if line.get('role') == 'direction_only':
+        return []
     return [fit for run in _contiguous_known_runs(line) if (fit := _fit_line_run(line, *run)) is not None]
 
 
@@ -1345,14 +1377,16 @@ def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) 
             return fixed_local_field(value, anchor_px=value.get('field_anchor_px'),
                                      domain_px=value.get('field_domain_px'), softening_px=value.get('field_softening_px'))
         if engine == RULER_LINE:
-            if len(lines) != 1:
+            measured = [line for line in lines if line.get('role') != 'direction_only']
+            if len(measured) != 1:
                 return None
             try:
-                cal = ruler_line_calibration(lines[0], positive_direction_px=value['positive_direction_px'],
+                cal = ruler_line_calibration(measured[0], positive_direction_px=value['positive_direction_px'],
                                              click_sigma_px=float(value['click_sigma_px']))
             except (KeyError, TypeError, ValueError):
                 return None
-            for key in ('camera_geometry_fingerprint', 'excluded_lines', 'original_constraints'):
+            cal.update(lines=lines, constraints=constraints)
+            for key in ('camera_geometry_fingerprint', 'excluded_lines', 'original_constraints', 'dimension_intent'):
                 if key in value:
                     cal[key] = copy.deepcopy(value[key])
             return cal
@@ -1560,6 +1594,8 @@ def calibration_metric_evidence(value):
     validation_level = data.get('diagnostics', {}).get('validation_level')
     if validation_level == 'conditional_minimum_constraints':
         quality = 'conditional_plane_constraints'
+    if data.get('cross_scale_source') == ANALYSIS_CROSS_AXIS:
+        quality = 'conditional_legacy_first_tick'
     return dict(version=version, model=model, quality=quality,
                 fit_status=data.get('diagnostics', {}).get('fit_status', 'unreviewed'),
                 validation_level=validation_level,
@@ -1567,7 +1603,8 @@ def calibration_metric_evidence(value):
                 observation_hull_px=calibration_observation_hull(cal),
                 assumptions={key: data[key] for key in ('positive_direction_px', 'cross_direction_px',
                     'cross_scale_px_per_cm', 'cross_scale_reference_px', 'cross_scale_basis', 'cross_scale_assumption',
-                    'uniform_basis', 'field_anchor_px',
+                    'uniform_basis', 'field_anchor_px', 'cross_scale_source', 'cross_scale_assumption_version',
+                    'primary_ruler_id', 'original_scale_sha256', 'original_scale_model', 'dimension_intent',
                     'camera_geometry_fingerprint') if key in data})
 
 
@@ -1815,6 +1852,62 @@ class RulerIntervalError(ValueError):
                          ", ".join(str(i + 1) for i in self.missing_segments))
 
 
+class RulerPointError(ValueError):
+    def __init__(self, ruler_id, missing_points):
+        self.ruler_id = ruler_id
+        self.missing_points = tuple(missing_points)
+        super().__init__(f"{ruler_id}: missing ticks " + ", ".join(str(i + 1) for i in missing_points))
+
+
+class RulerLengthConflict(ValueError):
+    def __init__(self, ruler_id, segment, expected_cm, predicted_cm):
+        self.ruler_id, self.segment = ruler_id, segment
+        self.expected_cm, self.predicted_cm = expected_cm, predicted_cm
+        super().__init__(f'{ruler_id} interval {segment + 1}: expected {expected_cm:g} cm, '
+                         f'predicted {predicted_cm:.4g} cm using the reference ruler.')
+
+
+def prepare_ruler_evidence(bars, constraints):
+    """Classify direction bars and validate declared ticks and measured intervals before a new fit."""
+    angle_lines = {c[key] for raw in constraints if (c := normalize_constraint(raw)) is not None
+                   for key in ('line_a', 'line_b')}
+    lines, measured = [], []
+    for index, raw in enumerate(bars, 1):
+        if not isinstance(raw, dict):
+            raise RulerPointError(f'L{index}', [0, 1])
+        name = str(raw.get('id') or f'L{index}')
+        raw_points = raw.get('points') or ()
+        missing = _missing_ticks(raw, [_point(point) for point in raw_points])
+        if missing:
+            raise RulerPointError(name, missing)
+        line = normalize_line(raw, fallback_id=name)
+        if line_direction(line) is None:
+            raise ValueError(f'{name}: ruler endpoints coincide.')
+        role = line.get('role')
+        has_lengths = any(k in raw and raw[k] is not None for k in ('length_cm', 'lengths_cm', 'segments_cm', 'segment_cm'))
+        if role == 'direction_only' or (role is None and not has_lengths and name in angle_lines):
+            line['role'] = 'direction_only'
+        else:
+            known = {} if 'legacy_total_length_only_cm' in line else _length_map(line)
+            gaps = sorted(set(range(len(raw_points) - 1)) - known.keys())
+            if gaps:
+                raise RulerIntervalError(name, gaps)
+            measured.append(line)
+        lines.append(line)
+    return lines, measured
+
+
+def parallel_ruler_reference(measured, angle_deg_tol=FIT_ANGLE_DEG_TOL):
+    """Choose the ruler with the most observations, then the longest observed span."""
+    if not measured:
+        return None
+    main = max(measured, key=lambda line: (len(line['points']),
+                                          np.linalg.norm(np.subtract(line['points'][-1], line['points'][0]))))
+    axis = line_direction(main)
+    limit = math.cos(math.radians(angle_deg_tol))
+    return main if all(abs(float(axis @ line_direction(line))) >= limit for line in measured) else None
+
+
 class RulerObservationError(ValueError):
     def __init__(self, ruler_id, point_index, along_px, off_line_px, limit_px):
         self.ruler_id = ruler_id
@@ -1830,12 +1923,10 @@ class RulerObservationError(ValueError):
 
 def fit_ruler_line(line, *, positive_direction_px, click_sigma_px=1.):
     """Determine the signed along-ruler metric from measured consecutive ticks."""
-    normalized = normalize_line(line)
-    if normalized is None:
-        raise ValueError('A ruler with at least two points is required.')
-    missing = sorted(set(range(len(normalized['points']) - 1)) - _length_map(normalized).keys())
-    if missing:
-        raise RulerIntervalError(normalized['id'], missing)
+    lines, measured = prepare_ruler_evidence([line], [])
+    if not measured:
+        raise ValueError('A measured ruler is required.')
+    normalized, = lines
     fits = line_metric_fits(normalized)
     if not fits or fits[0]['end_point'] != len(normalized['points']) - 1:
         raise ValueError('The ruler has no nondegenerate continuous measured run')
@@ -1941,15 +2032,17 @@ def ruler_axis_positions(value, points):
 def unreviewed_scale_evidence(lines, constraints, *, review=None, camera_fingerprint=None):
     lines = normalize_lines(lines)
     lengths = line_length_observations(lines)
-    if not lengths:
+    if not lines:
         return None
-    diagnostics = dict(absolute_scale=True, line_count=len(lines), length_count=len(lengths),
-                       angle_count=len(constraints), fit_status='review_required')
+    diagnostics = dict(absolute_scale=bool(lengths), line_count=len(lines), length_count=len(lengths),
+                       angle_count=len(constraints), fit_status='review_required' if lengths else 'no_absolute_length')
     diagnostics.update(review or {})
-    return _DerivedCalibration(type='scale_evidence', space=DEFAULT_SPACE, lines=lines, constraints=list(constraints),
-                               mean=float(np.mean([np.linalg.norm(obs['p1']-obs['p0']) / obs['cm'] for obs in lengths])),
-                               geometry_engine_version=SCALE_EVIDENCE, diagnostics=diagnostics,
-                               camera_geometry_fingerprint=camera_fingerprint)
+    result = _DerivedCalibration(type='scale_evidence', space=DEFAULT_SPACE, lines=lines, constraints=list(constraints),
+                                 geometry_engine_version=SCALE_EVIDENCE, diagnostics=diagnostics,
+                                 camera_geometry_fingerprint=camera_fingerprint)
+    if lengths:
+        result['mean'] = float(np.mean([obs['px_per_cm'] for obs in lengths]))
+    return result
 
 
 def restricted_ruler_calibration(ruler, *, cross_direction_px, cross_scale_px_per_cm,
@@ -1981,6 +2074,136 @@ def restricted_ruler_calibration(ruler, *, cross_direction_px, cross_scale_px_pe
         cross_direction_px=cross.tolist(), cross_scale_px_per_cm=cross_scale_px_per_cm,
         cross_scale_reference_px=reference.tolist(), diagnostics=dict(fit_status='assumed_cross_axis',
             residual_px=ruler['residual_px'], click_sigma_px=ruler['click_sigma_px'])))
+
+
+def fit_directional_scale(lines, measured, constraints, *, pixel_corners, requested='auto',
+                          click_sigma_px=1., length_rel_tol=FIT_LENGTH_REL_TOL, angle_deg_tol=FIT_ANGLE_DEG_TOL,
+                          reverse=False, cross=None, assumption_source=CONFIRMED_CROSS_AXIS):
+    """Fit the reference ruler and test every retained length and angle against its plane."""
+    main = parallel_ruler_reference(measured, angle_deg_tol)
+    if main is None:
+        raise ValueError('Ruler-based Scale requires measured parallel rulers.')
+    direction = line_direction(main) * (-1 if reverse else 1)
+    ruler = ruler_line_calibration(main, positive_direction_px=direction, click_sigma_px=click_sigma_px)
+    for check in measured:
+        if check is not main:
+            fit_ruler_line(check, positive_direction_px=line_direction(check), click_sigma_px=click_sigma_px)
+    mode = (single_ruler_auto_mode(ruler, equal_cross_scale=cross is None, reverse_direction=reverse)
+            if requested == 'auto' else requested)
+    a, b, c = ruler['ruler_fit']['coeff']
+    if cross is None:
+        axis = line_direction(main)
+        transverse = dict(cross_direction_px=[float(axis[1]), float(-axis[0])],
+                          cross_scale_px_per_cm=float(a - b*c), cross_scale_reference_px=main['points'][0])
+        source = assumption_source
+    else:
+        transverse = cross
+        source = MEASURED_CROSS_AXIS
+    if mode == 'uniform':
+        if c or cross is not None:
+            raise ValueError('Measured intervals do not support Uniform.')
+        cal = normalize_calibration(dict(type='uniform', mean=ruler['mean'],
+            measurement_roi_px=_measurement_polygon(pixel_corners).tolist(), geometry_engine_version='uniform-v2',
+            uniform_basis='confirmed_isotropic'))
+    else:
+        cal = restricted_ruler_calibration(ruler['ruler_fit'], pixel_corners=pixel_corners, **transverse)
+    lengths = line_length_observations(lines)
+    matrix = planar_calibration_matrix(cal)
+    for line in lines:
+        if not _same_projection_branch(matrix, np.asarray(line['points']), main['points'][0]).all():
+            raise ValueError(f"{line['id']}: the ruler crosses the projection horizon.")
+    summary = _constraint_fit_summary(matrix, lengths, constraints, lines)
+    for observation, result in zip(lengths, summary['length_residuals']):
+        tolerance = max(length_rel_tol, 3 * math.sqrt(2) * click_sigma_px / observation['pixel_length'])
+        if result['predicted_cm'] is None or abs(result['relative_error']) > tolerance:
+            raise RulerLengthConflict(result['line'], result['segment'], result['expected_cm'],
+                                      result['predicted_cm'] if result['predicted_cm'] is not None else math.nan)
+    for result in summary['angle_residuals']:
+        if result['predicted_deg'] is None or abs(result['error_deg']) > angle_deg_tol:
+            raise ValueError(f"{result['line_a']} / {result['line_b']}: the ruler plane conflicts with the recorded angle.")
+    cal.update(transverse, lines=lines, constraints=constraints, primary_ruler_id=main['id'],
+               cross_scale_assumption='equal_at_first_tick' if cross is None else 'measured',
+               cross_scale_assumption_version='first-tick-v1' if cross is None else 'measured-v1',
+               cross_scale_source=source, fit_tolerances=dict(click_sigma_px=click_sigma_px,
+                   length_rel_tol=length_rel_tol, angle_deg_tol=angle_deg_tol))
+    cal.setdefault('diagnostics', {}).update(
+        absolute_scale=True, line_count=len(lines), length_count=len(lengths), angle_count=len(constraints),
+        fit_status='confirmed_isotropic' if mode == 'uniform' else 'assumed_cross_axis',
+        length_residuals=summary['length_residuals'], angle_residuals=summary['angle_residuals'])
+    return cal, mode
+
+
+def scale_definition_fingerprint(value):
+    # Historical evidence can contain NaN for an unmeasured length.
+    payload = json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(payload.encode('ascii')).hexdigest()
+
+
+def resolve_effective_scale_calibration(value, fallback=math.nan, *, image_size=None, camera_active=False,
+                                        mode='analysis_compatibility'):
+    """Resolve derived coordinates without modifying the saved calibration or its observations."""
+    if mode not in ('analysis_compatibility', 'saved'):
+        raise ValueError(f'Unknown Scale policy {mode!r}')
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
+    original = value if isinstance(value, dict) else {}
+    model = original.get('type')
+    if original.get('geometry_engine_version') not in SCALE_REVIEW_VERSIONS | {None}:
+        return None, dict(status='unsupported_scale_version')
+    if (mode == 'saved' or model not in HISTORICAL_DIRECTIONAL_MODELS
+            or original.get('dimension_intent') == '1d_only'):
+        normal = normalize_calibration(value, fallback)
+        if mode != 'saved' and model in ('affine', 'homography', 'local_field'):
+            if not isinstance(normal, dict) or normal.get('type') != model:
+                return None, dict(status='invalid_saved_scale')
+        return normal, dict(status='saved_model' if normal is not None else 'no_scale')
+
+    lines = original.get('lines', original.get('bars')) or []
+    constraints = [c for entry in original.get('constraints') or () if (c := normalize_constraint(entry)) is not None]
+    if original.get('space', DEFAULT_SPACE) != DEFAULT_SPACE or _INPUT_TO_SCALE in original:
+        return None, dict(status='missing_source_scale_reference')
+    try:
+        lines, measured = prepare_ruler_evidence(lines, constraints)
+        if not measured:
+            return unreviewed_scale_evidence(lines, constraints), dict(status='no_absolute_length')
+        refs = {line.get('reference_frame') for line in lines}
+        if camera_active and (None in refs or len(refs) != 1):
+            return None, dict(status='missing_source_scale_reference')
+        roi = original.get('measurement_roi_px')
+        if roi is None:
+            width, height = image_size or (None, None)
+            width, height = _finite_float(width), _finite_float(height)
+            if not (width > 0 and height > 0 and math.isfinite(width) and math.isfinite(height)):
+                return None, dict(status='missing_measurement_area')
+            roi = [[0., 0.], [width, 0.], [width, height], [0., height]]
+        cross_keys = ('cross_direction_px', 'cross_scale_px_per_cm', 'cross_scale_reference_px')
+        cross = None
+        if any(key in original for key in cross_keys) and original.get('cross_scale_assumption') != 'equal_at_first_tick':
+            cross = {key: original[key] for key in cross_keys}
+        main = parallel_ruler_reference(measured)
+        if main is None:
+            return None, dict(status='insufficient_directional_evidence')
+        axis = line_direction(main)
+        reverse = np.dot(original.get('positive_direction_px', axis), axis) < 0
+        cal, _ = fit_directional_scale(lines, measured, constraints, pixel_corners=roi,
+            requested='restricted' if model == 'projective_1d' or cross is not None else 'auto',
+            reverse=reverse, cross=cross, assumption_source=ANALYSIS_CROSS_AXIS,
+            click_sigma_px=float(original.get('click_sigma_px', 1.)))
+    except RulerIntervalError as exc:
+        return None, dict(status='incomplete_ruler_intervals', ruler_id=exc.ruler_id, intervals=list(exc.missing_segments))
+    except RulerPointError as exc:
+        return None, dict(status='missing_ruler_points', ruler_id=exc.ruler_id, points=list(exc.missing_points))
+    except (ValueError, KeyError, TypeError, ArithmeticError, np.linalg.LinAlgError) as exc:
+        return None, dict(status='ruler_review_required', detail=str(exc))
+    cal['original_scale_sha256'] = scale_definition_fingerprint(value)
+    cal['original_scale_model'] = model
+    for key in ('camera_geometry_fingerprint', 'excluded_lines', 'original_constraints', 'cross_scale_basis'):
+        if key in original:
+            cal[key] = copy.deepcopy(original[key])
+    return cal, dict(status='derived_directional_scale')
 
 
 def calibration_lines(value: Any) -> list[dict[str, Any]]:

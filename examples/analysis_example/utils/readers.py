@@ -61,24 +61,32 @@ def _metadata_sqlite(path: Path, *, metadata_only=False):
     return df, meta
 
 
-def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None, registered=True, include_extrapolated=False):
+def _register(df, metadata, scale_mode):
+    # The example can also be launched from its own folder.
+    import sys
+    root = str(Path(__file__).resolve().parents[3])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from core.annotation_geometry import registered_annotation_rows
+    columns, metadata['metric_coordinate_contract'] = registered_annotation_rows(df, metadata, scale_mode=scale_mode)
+    return df.assign(**columns)
+
+
+def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None, registered=True,
+                include_extrapolated=False, scale_mode='analysis_compatibility'):
     """Read an Annotation Reviewer result DB using a read-only SQLite connection."""
     path = Path(path)
     df, meta = _metadata_sqlite(path)
-    if registered and (meta.get('scale_calibration') or meta.get('camera_anchor_keyframes')):
-        import sys
-        root = str(Path(__file__).resolve().parents[3])
-        if root not in sys.path:
-            sys.path.insert(0, root)
-        from core.annotation_geometry import registered_annotation_rows
-        columns, meta['metric_coordinate_contract'] = registered_annotation_rows(df, meta)
-        df = df.assign(**columns)
+    if registered and (meta.get('scale_calibration') is not None or meta.get('scale_px_per_cm') is not None
+                       or meta.get('camera_anchor_keyframes')):
+        df = _register(df, meta, scale_mode)
     return normalize_rows(df, meta, source_format="annotation_reviewer_sqlite", source_path=path,
                           assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin,
                           include_extrapolated=include_extrapolated)
 
 
-def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_origin=None, include_extrapolated=False):
+def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_origin=None,
+             include_extrapolated=False, scale_mode='analysis_compatibility'):
     """Read Reviewer CSV and optional <stem>.metadata.json sidecar."""
     path = Path(path)
     sidecar = Path(metadata_path) if metadata_path else path.with_suffix(".metadata.json")
@@ -112,13 +120,24 @@ def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_orig
             raise ValueError('Embedded and sidecar coordinate contracts disagree.')
     if isinstance(meta.get("info_video"), dict) and isinstance(meta.get("info_points"), dict):
         meta.setdefault("frame_numbering", "decoded_order_1_based")
+    basis = meta.get('metric_coordinate_contract') or (video.get('metric_coordinate_contract') if isinstance(video, dict) else None)
+    bound = 'metric_contract_id' in df or isinstance(basis, dict) and basis.get('version') in (2, 3)
+    saved = meta.get('scale_calibration')
+    directional = (isinstance(saved, dict) and saved.get('type') in ('projective_1d', 'ruler_1d', 'scale_evidence')
+                   and saved.get('dimension_intent') != '1d_only')
+    if bound and directional:
+        _registered_coordinates(df, basis, meta)
+        if (basis.get('scale_resolution') or {}).get('policy', 'saved') != scale_mode:
+            df = _register(df, meta, scale_mode)
+    elif not bound and (saved is not None or meta.get('scale_px_per_cm') is not None or meta.get('camera_anchor_keyframes')):
+        df = _register(df, meta, scale_mode)
     return normalize_rows(df, meta, source_format="annotation_reviewer_csv", source_path=path,
                           assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin,
                           include_extrapolated=include_extrapolated)
 
 
-def _coordinate_fingerprint(data):
-    payload = json.dumps(data, sort_keys=True, ensure_ascii=True, separators=(',', ':'), allow_nan=False)
+def _coordinate_fingerprint(data, *, allow_nan=False):
+    payload = json.dumps(data, sort_keys=True, ensure_ascii=True, separators=(',', ':'), allow_nan=allow_nan)
     return hashlib.sha256(payload.encode('ascii')).hexdigest()
 
 
@@ -144,7 +163,7 @@ def _registered_coordinates(rows, basis, metadata):
             (int(k) for k, points in camera.get('keyframes', {}).items() if any(p is not None for p in points)),
             default=1)
     enabled = camera_evidence.pop('enabled', bool(camera_evidence.get('keyframes')))
-    if (basis['scale_evidence_sha256'] != _coordinate_fingerprint(metadata.get('scale_calibration'))
+    if (basis['scale_evidence_sha256'] != _coordinate_fingerprint(metadata.get('scale_calibration'), allow_nan=True)
             or basis['camera_evidence_sha256'] != _coordinate_fingerprint(
                 camera_evidence if enabled and camera_evidence.get('keyframes') else {})):
         raise ValueError('The Camera or Scale evidence has changed since registration.')
@@ -275,13 +294,13 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
 
 
 def load_trajectory(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_origin=None,
-                    include_extrapolated=False):
+                    include_extrapolated=False, scale_mode='analysis_compatibility'):
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix in {".sqlite", ".sqlite3", ".db"}:
         return read_sqlite(path, assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin,
-                           include_extrapolated=include_extrapolated)
+                           include_extrapolated=include_extrapolated, scale_mode=scale_mode)
     if suffix == ".csv":
         return read_csv(path, metadata_path, assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin,
-                        include_extrapolated=include_extrapolated)
+                        include_extrapolated=include_extrapolated, scale_mode=scale_mode)
     raise ValueError(f"Unsupported trajectory format: {suffix}")

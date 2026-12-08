@@ -6,7 +6,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtGui import QDoubleValidator
 from PySide6.QtWidgets import QFrame
 from PySide6.QtWidgets import QHBoxLayout
-from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFormLayout
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout
 from ui.widgets import QLabel
 from PySide6.QtWidgets import QMessageBox
 from ui.widgets import QPushButton
@@ -29,9 +29,10 @@ from core.scale_calibration import compact_json as compact_scale_json
 from core.scale_calibration import derive_calibration
 from core.scale_calibration import fit_bar
 from core.scale_calibration import fit_planar_calibration
-from core.scale_calibration import (FIT_ANGLE_DEG_TOL, FIT_LENGTH_REL_TOL,
-                                    restricted_ruler_calibration, ruler_cross_axis_preset,
-                                    ruler_line_calibration, single_ruler_auto_mode, unreviewed_scale_evidence)
+from core.scale_calibration import (CONFIRMED_CROSS_AXIS, FIT_ANGLE_DEG_TOL, FIT_LENGTH_REL_TOL, RulerIntervalError,
+                                    fit_directional_scale, parallel_ruler_reference, prepare_ruler_evidence,
+                                    restricted_ruler_calibration, ruler_cross_axis_preset, ruler_line_calibration,
+                                    single_ruler_auto_mode, unreviewed_scale_evidence)
 from core.scale_calibration import fixed_local_field
 from core.scale_calibration import nice_tick_step_cm
 from core.scale_calibration import normalize_calibration
@@ -53,6 +54,24 @@ class OperationsScaleMixin:
 
     def refit_scale_evidence(self, cal, lines):
         engine = cal['geometry_engine_version']
+        constraints = cal.get('constraints', [])
+        if cal.get('primary_ruler_id'):
+            lines, measured = prepare_ruler_evidence(lines, constraints)
+            primary = next(line for line in cal['lines'] if line['id'] == cal['primary_ruler_id'])
+            direction = np.subtract(primary['points'][-1], primary['points'][0])
+            reverse = np.dot(cal.get('positive_direction_px', direction), direction) < 0
+            cross = ({k: cal[k] for k in ('cross_direction_px', 'cross_scale_px_per_cm', 'cross_scale_reference_px')}
+                     if cal.get('cross_scale_assumption') == 'measured' else None)
+            fitted, _ = fit_directional_scale(lines, measured, constraints, pixel_corners=cal['measurement_roi_px'],
+                requested='restricted' if engine == 'restricted-ruler-v2' else 'uniform',
+                reverse=reverse, cross=cross, assumption_source=cal.get('cross_scale_source', CONFIRMED_CROSS_AXIS),
+                **cal.get('fit_tolerances', {}))
+            for key in ('cross_scale_basis', 'original_scale_sha256', 'original_scale_model'):
+                if key in cal:
+                    fitted[key] = cal[key]
+            return fitted
+        if engine == 'scale-evidence-v2':
+            return unreviewed_scale_evidence(lines, constraints)
         if engine == 'plane-v2' or (engine == 'uniform-v2' and len(lines) > 1):
             return fit_planar_calibration(lines, cal.get('constraints'), pixel_corners=cal['measurement_roi_px'],
                                           requested=cal['type'], **cal.get('fit_tolerances', {}))['calibration']
@@ -70,6 +89,8 @@ class OperationsScaleMixin:
         sigma = cal.get('click_sigma_px', cal.get('diagnostics', {}).get('click_sigma_px', 1.))
         ruler = ruler_line_calibration(line, positive_direction_px=direction, click_sigma_px=sigma)
         if engine == 'ruler-line-v2':
+            if 'dimension_intent' in cal:
+                ruler['dimension_intent'] = cal['dimension_intent']
             return ruler
         if engine == 'uniform-v2' and ruler['ruler_fit']['type'] == 'uniform_1d':
             return normalize_calibration(dict(cal, lines=lines, mean=ruler['mean']))
@@ -125,6 +146,8 @@ class OperationsScaleMixin:
                   and (self.camera_motion_keyframes or self.camera_motion_by_frame))
         reference = int(lines[0].get('reference_frame', self.current_frame))
         for line in lines:
+            if moving and strict and 'reference_frame' not in line and not all(line.get('raw_observations') or [None]):
+                raise ValueError('The ruler needs its saved Camera reference frame or source observations.')
             frame = int(line.get('reference_frame', reference))
             line.setdefault('placement_frame', frame)
             matrix = self.camera_reference_matrix(frame, reference, expanded=False) if moving else np.eye(3)
@@ -333,10 +356,15 @@ class OperationsScaleMixin:
 
     def scale_ruler_preset(self, sigma=1.):
         """Suggest the default transverse assumption from the first ruler tick."""
-        lines, _ = self.scale_review_observations()
-        if len(lines) != 1:
-            raise ValueError('Use one measured ruler for this model.')
-        line, = self.scale_lines_at_reference(lines, strict=True)
+        lines, constraints = self.scale_review_observations()
+        lines = self.scale_lines_at_reference(lines, strict=True)
+        try:
+            _, measured = prepare_ruler_evidence(lines, constraints)
+            line = parallel_ruler_reference(measured)
+        except RulerIntervalError:
+            line = lines[0] if len(lines) == 1 else None
+        if line is None:
+            raise ValueError('Ruler-based Scale requires measured parallel rulers.')
         preset = ruler_cross_axis_preset(line, click_sigma_px=sigma)
         basis = (tr('Provisional first-interval estimate; correct the ruler residual before applying.')
                  if preset['provisional'] else
@@ -364,14 +392,15 @@ class OperationsScaleMixin:
 
     def automatic_scale_review_mode(self, options=None):
         """A UI hint only; Auto itself stays selected and the solver checks all inputs."""
-        lines, _ = self.scale_review_observations()
-        if len(lines) != 1:
-            return 'auto'
+        lines, constraints = self.scale_review_observations()
         try:
             if options is None:
                 options = {k: v for k, _, v in self.scale_review_fields()}
                 options['cross_axis_equal_first_tick'] = self.scale_ruler_assumption_default()
-            line, = self.scale_lines_at_reference(lines, strict=True)
+            _, measured = prepare_ruler_evidence(self.scale_lines_at_reference(lines, strict=True), constraints)
+            line = parallel_ruler_reference(measured, float(options['angle_deg_tol']))
+            if line is None:
+                return 'auto'
             reverse = bool(int(options['direction']))
             direction = np.subtract(line['points'][-1], line['points'][0]) * (-1 if reverse else 1)
             ruler = ruler_line_calibration(line, positive_direction_px=direction, click_sigma_px=float(options['sigma']))
@@ -462,49 +491,28 @@ class OperationsScaleMixin:
         raw, constraints = self.scale_review_observations()
         if not raw:
             return None, dict(status='no_absolute_length')
-        lines = self.scale_lines_at_reference(raw, strict=True)
+        raw, _ = prepare_ruler_evidence(raw, constraints)
+        lines, measured = prepare_ruler_evidence(self.scale_lines_at_reference(raw, strict=True), constraints)
         ids = {line['id'] for line in lines}
         active_angles = [con for con in constraints if {con['line_a'], con['line_b']} <= ids]
-        # One-dimensional measurement does not depend on a 2-D ROI.
         rect, corners = (None, None) if mode == 'ruler_1d' else self.scale_review_rectangle(options['roi'])
-        if mode in ('ruler_1d', 'restricted') or len(lines) == 1 and mode in ('uniform', 'auto'):
-            if len(lines) != 1:
+        settings = {name: float(options[name]) for name in
+                    ('click_sigma_px', 'length_rel_tol', 'angle_deg_tol', 'model_disagreement_rel')}
+        primary = parallel_ruler_reference(measured, settings['angle_deg_tol'])
+        reverse = bool(int(options['direction']))
+        if not measured:
+            if mode != 'auto':
+                return None, dict(status='no_absolute_length')
+            cal = unreviewed_scale_evidence(lines, active_angles)
+            result = dict(status='no_absolute_length')
+        elif mode == 'ruler_1d':
+            if len(measured) != 1:
                 raise ValueError('Use one measured ruler for this model.')
-            line, = lines
-            direction = np.subtract(line['points'][-1], line['points'][0]) * (-1 if int(options['direction']) else 1)
-            sigma = float(options['sigma'])
-            ruler = ruler_line_calibration(line, positive_direction_px=direction, click_sigma_px=sigma)
-            if mode == 'auto':
-                mode = single_ruler_auto_mode(ruler, equal_cross_scale=options.get('cross_axis_equal_first_tick', False),
-                                              reverse_direction=bool(int(options['direction'])))
-            if mode == 'ruler_1d':
-                cal = ruler
-            elif mode == 'uniform':
-                if ruler['ruler_fit']['type'] != 'uniform_1d':
-                    raise ValueError('Measured intervals do not support Uniform.')
-                cal = normalize_calibration(dict(type='uniform', mean=ruler['mean'], lines=lines, measurement_roi_px=corners,
-                                                 geometry_engine_version='uniform-v2', uniform_basis='confirmed_isotropic'))
-            else:
-                equal = options.get('cross_axis_equal_first_tick', False)
-                if equal:
-                    transverse = self.scale_ruler_preset(sigma)
-                    angle_value = float(transverse['angle'])
-                    transverse_scale = float(transverse['scale'])
-                    reference_px = tuple(map(float, transverse['reference'].split(',')))
-                    basis = str(transverse['basis'])
-                else:
-                    if not str(options['basis']).strip():
-                        raise ValueError('Describe the measured cross-axis evidence before applying.')
-                    angle_value = float(options['angle'])
-                    transverse_scale = float(options['scale'])
-                    reference_px = tuple(map(float, options['reference'].split(',')))
-                    basis = str(options['basis']).strip()
-                angle = math.radians(angle_value)
-                cal = restricted_ruler_calibration(ruler['ruler_fit'], cross_direction_px=(math.cos(angle), math.sin(angle)),
-                    cross_scale_px_per_cm=transverse_scale, cross_scale_reference_px=reference_px, pixel_corners=corners)
-                cal['cross_scale_basis'] = basis
-                cal['cross_scale_assumption'] = 'equal_at_first_tick' if equal else 'measured'
-            result = dict(status=cal['diagnostics']['fit_status'] if mode != 'uniform' else 'confirmed_isotropic', selected_mode=mode)
+            line, = measured
+            direction = np.subtract(line['points'][-1], line['points'][0]) * (-1 if reverse else 1)
+            cal = ruler_line_calibration(line, positive_direction_px=direction, click_sigma_px=float(options['sigma']))
+            cal.update(lines=lines, constraints=active_angles, dimension_intent='1d_only')
+            result = dict(status=cal['diagnostics']['fit_status'], selected_mode=mode)
         elif mode == 'local_field':
             current = dict(type='local_field', lines=lines, constraints=active_angles)
             cal = fixed_local_field(current, anchor_px=rect[:2], domain_px=rect)
@@ -512,12 +520,38 @@ class OperationsScaleMixin:
                 return None, dict(status='The local field folds or is invalid in the source image.')
             result = dict(status='exploratory_local_field')
         else:
-            settings = {name: float(options[name]) for name in ('click_sigma_px', 'length_rel_tol', 'angle_deg_tol', 'model_disagreement_rel')}
-            result = fit_planar_calibration(lines, active_angles, pixel_corners=corners, requested=mode, **settings)
-            cal = result['calibration']
+            result = None
+            cal = None
+            if mode != 'restricted' and (primary is None or mode in ('affine', 'homography')
+                                         or mode == 'auto' and active_angles and options.get('cross_axis_equal_first_tick')):
+                result = fit_planar_calibration(lines, active_angles, pixel_corners=corners, requested=mode, **settings)
+                cal = result['calibration']
+                if cal is not None:
+                    cal['fit_tolerances'] = settings
+            if cal is None and mode in ('auto', 'uniform', 'restricted') and (primary is not None or mode == 'restricted'):
+                cross = None
+                equal = options.get('cross_axis_equal_first_tick', True) or mode == 'uniform'
+                basis = str(tr('Assume equal along-ruler and perpendicular scales at the first tick.'))
+                if not equal:
+                    basis = str(options['basis']).strip()
+                    if not basis:
+                        raise ValueError('Describe the measured cross-axis evidence before applying.')
+                    angle = math.radians(float(options['angle']))
+                    cross = dict(cross_direction_px=(math.cos(angle), math.sin(angle)),
+                        cross_scale_px_per_cm=float(options['scale']),
+                        cross_scale_reference_px=tuple(map(float, options['reference'].split(','))))
+                cal, selected = fit_directional_scale(lines, measured, active_angles, pixel_corners=corners,
+                    requested=mode, reverse=reverse, cross=cross, click_sigma_px=float(options['sigma']),
+                    length_rel_tol=settings['length_rel_tol'], angle_deg_tol=settings['angle_deg_tol'])
+                cal['cross_scale_basis'] = basis
+                result = dict(status=cal['diagnostics']['fit_status'], selected_mode=selected)
+                report = getattr(self.session, 'geometry_revision', None) or {}
+                previous_cal = (report.get('candidate') or {}).get('scale_calibration')
+                if isinstance(previous_cal, dict) and 'original_scale_sha256' in previous_cal:
+                    cal['original_scale_sha256'] = previous_cal['original_scale_sha256']
+                    cal['original_scale_model'] = previous_cal['original_scale_model']
             if cal is None:
                 return None, result
-            cal['fit_tolerances'] = settings
 
         if self.scale_edit_active:
             excluded = [bar for bar in self.scale_pending_bars if bar['id'] in self._excluded_scale_ids]
@@ -826,6 +860,9 @@ class OperationsScaleMixin:
         )
         self.scale_edit_baseline = copy.deepcopy(baseline)
         self.scale_pending_bars = calibration_lines(baseline)
+        for line in self.scale_pending_bars:
+            if line.pop('legacy_total_length_only_cm', None) is not None:
+                line.pop('lengths_cm', None)
         self.scale_pending_constraints = calibration_constraints(baseline)
         if isinstance(baseline, dict) and baseline.get('excluded_lines'):
             self.scale_pending_bars.extend(copy.deepcopy(baseline['excluded_lines']))
@@ -1095,7 +1132,7 @@ class OperationsScaleMixin:
                 return
             points = [list(p) for p in projected]
         self.scale_pending_bars.append(
-            {"id": self.next_scale_line_id(), "points": points,
+            {"id": self.next_scale_line_id(), "points": points, "role": "metric_ruler",
              "reference_frame": reference, "placement_frame": int(self.current_frame),
              "created_frame": int(self.current_frame), "last_edited_frame": int(self.current_frame),
              "created_timestamp_us": observations[0]["source_observation_pts"],
@@ -1436,7 +1473,7 @@ class OperationsScaleMixin:
         self.refresh_scale_bar_overlay()
         return True
 
-    def scale_insert_middle_point(self, bar_index: int, segment_index: int, t: float, point: tuple[float, float], *, source_point=None) -> bool:
+    def scale_insert_middle_point(self, bar_index: int, segment_index: int, point: tuple[float, float], *, source_point=None) -> bool:
         if not self.scale_edit_active or not (0 <= bar_index < len(self.scale_pending_bars)):
             return False
         line = self.scale_pending_bars[bar_index]
@@ -1444,7 +1481,6 @@ class OperationsScaleMixin:
         if not (0 <= segment_index < len(points) - 1):
             return False
         lengths = self.scale_length_map(line)
-        fraction = max(0.001, min(0.999, float(t)))
         points.insert(segment_index + 1, [float(point[0]), float(point[1])])
         new_lengths: dict[int, float] = {}
         for idx, cm in lengths.items():
@@ -1452,10 +1488,7 @@ class OperationsScaleMixin:
                 new_lengths[idx] = cm
             elif idx > segment_index:
                 new_lengths[idx + 1] = cm
-        if segment_index in lengths:
-            old_cm = float(lengths[segment_index])
-            new_lengths[segment_index] = old_cm * fraction
-            new_lengths[segment_index + 1] = old_cm * (1.0 - fraction)
+        # The earlier total does not tell us the two new physical lengths.
         line["points"] = points
         if 'raw_click_points' in line:
             line['raw_click_points'].insert(segment_index + 1, list(point))
@@ -1483,6 +1516,7 @@ class OperationsScaleMixin:
                 pass
         self.scale_segment_editor = None
         self.scale_segment_length_edit = None
+        self.scale_segment_direction_only = None
         self.scale_segment_editor_target = None
 
     def open_scale_segment_editor(self, bar_index: int, segment_index: int, source_x: float, source_y: float) -> None:
@@ -1508,27 +1542,26 @@ class OperationsScaleMixin:
         if segment_index in lengths:
             line_edit.setText(('{v0:g}').format(v0=float(lengths[segment_index])))
         else:
-            # For a newly added second/subsequent line, suggest the real length
-            # implied by the calibration already available at this location.
-            # The suggestion is not stored until the user confirms it.
-            p0 = np.asarray(points[segment_index], dtype=float)
-            p1 = np.asarray(points[segment_index + 1], dtype=float)
-            mid = 0.5 * (p0 + p1)
-            pix_len = float(np.linalg.norm(p1 - p0))
-            current_cal = self.scale_pending_calibration()
-            local_scale = calibration_local_scale(current_cal, float(mid[0]), float(mid[1]), math.nan)
-            if math.isfinite(local_scale) and local_scale > 0 and pix_len > 0:
-                line_edit.setText(('{v0:.6g}').format(v0=pix_len / local_scale))
-            else:
-                line_edit.setPlaceholderText(tr("cm"))
+            line_edit.setPlaceholderText(tr("cm"))
+        role = QCheckBox(tr('Direction only'), editor)
+        role.setStyleSheet('QCheckBox { color: black; }')
+        direction_only = line.get('role') == 'direction_only' or (
+            line.get('role') is None and not lengths and
+            any(line['id'] in (con['line_a'], con['line_b']) for con in self.scale_pending_constraints))
+        role.setChecked(direction_only)
+        role.setToolTip(tr('Use this bar for direction or explicit angles. A direction bar supplies no length.'))
+        role.toggled.connect(line_edit.setDisabled)
+        line_edit.setDisabled(direction_only)
         line_edit.setFixedWidth(76)
         confirm = QPushButton(tr("✓"), editor)
         set_help(confirm, help_message("scale.segment_length"))
         confirm.setFixedWidth(28)
         layout.addWidget(line_edit)
+        layout.addWidget(role)
         layout.addWidget(confirm)
         self.scale_segment_editor = editor
         self.scale_segment_length_edit = line_edit
+        self.scale_segment_direction_only = role
         self.scale_segment_editor_target = (int(bar_index), int(segment_index))
         widget_pos = self.canvas.video_to_widget_float(float(source_x), float(source_y))
         editor.adjustSize()
@@ -1555,16 +1588,20 @@ class OperationsScaleMixin:
             self.close_scale_segment_editor()
             return
         line = self.scale_pending_bars[bar_index]
-        lengths = self.scale_length_map(line)
-        if not text:
-            lengths.pop(int(segment_index), None)
+        if self.scale_segment_direction_only.isChecked():
+            line['role'] = 'direction_only'
         else:
-            value = safe_float(text, math.nan)
-            if not math.isfinite(value) or value <= 0:
-                QMessageBox.warning(self, tr("Invalid length"), tr("Scale-bar segment length must be a positive value in centimetres, or blank to clear it."))
-                return
-            lengths[int(segment_index)] = float(value)
-        self.write_scale_length_map(line, lengths)
+            lengths = self.scale_length_map(line)
+            if not text:
+                lengths.pop(int(segment_index), None)
+            else:
+                value = safe_float(text, math.nan)
+                if not math.isfinite(value) or value <= 0:
+                    QMessageBox.warning(self, tr("Invalid length"), tr("Scale-bar segment length must be a positive value in centimetres, or blank to clear it."))
+                    return
+                lengths[int(segment_index)] = float(value)
+            line['role'] = 'metric_ruler'
+            self.write_scale_length_map(line, lengths)
         self.close_scale_segment_editor()
         self.scale_text_user_dirty = False
         self.set_scale_field_text(self.scale_pending_calibration())
@@ -1883,8 +1920,8 @@ class OperationsScaleMixin:
                         self.refresh_scale_bar_overlay()
                     return
                 if hit is not None and hit[0] == "segment":
-                    _kind, bi, si, t, proj = hit
-                    self.scale_insert_middle_point(int(bi), int(si), float(t), proj, source_point=(x, y))
+                    _kind, bi, si, _fraction, proj = hit
+                    self.scale_insert_middle_point(int(bi), int(si), proj, source_point=(x, y))
                     return
         self.handle_canvas_confirm_requested()
 

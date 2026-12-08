@@ -453,7 +453,7 @@ class OperationsEditMixin:
         set_help(self.scale_exclude_btn, tr('Exclude or restore selected ruler'))
         self.scale_exclude_btn.clicked.connect(self.toggle_scale_exclusion)
         self.scale_exclude_btn.setEnabled(False)
-        self.scale_model_combo.setToolTip(tr('Auto selects the simplest usable model. One multi-tick ruler opens Ruler-based 2D with the first-tick equal-perpendicular-scale assumption. Choose Ruler 1D for along-ruler coordinates only. Local field is manual and is never an automatic fallback.'))
+        self.scale_model_combo.setToolTip(tr('Auto checks measured intervals. Compatible one-direction rulers use equal cross scale at the first tick. Choose Ruler 1D for along-ruler coordinates or select Local field explicitly.'))
         self.review_fixed_field_btn.setToolTip(self.scale_model_combo.toolTip())
         self.geometry_revision_button = CompactTextButton(tr('Update'))
         set_help(self.geometry_revision_button, tr('Review and preview a newer geometry revision for this historical project. This is separate from ordinary ruler editing.'))

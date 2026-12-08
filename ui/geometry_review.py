@@ -10,7 +10,8 @@ from PySide6.QtWidgets import QFormLayout, QHBoxLayout, QPlainTextEdit, QRubberB
 from app.i18n import tr
 from core.annotation_geometry import registered_annotation_rows
 from core.camera_geometry import camera_geometry_fingerprint, saved_camera_motion
-from core.scale_calibration import RulerIntervalError, RulerObservationError, calibration_to_json_value, normalize_calibration
+from core.scale_calibration import (RulerIntervalError, RulerLengthConflict, RulerObservationError, RulerPointError,
+                                    calibration_to_json_value, normalize_calibration)
 from ui.widgets import QCheckBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton
 
 
@@ -155,20 +156,20 @@ class GeometryReviewDialog(QDialog):
         # Keep single-ruler controls available even when incomplete evidence has
         # no recommendation yet. Never hide a field needed to repair a failure.
         evidence, _ = self.reviewer.scale_review_observations()
-        single_auto = self.model.currentData() == 'auto' and len(evidence) == 1
-        planar = key in ('auto', 'uniform', 'affine', 'homography') and not single_auto
-        ruler = key in ('ruler_1d', 'restricted') or single_auto
+        directional_auto = self.model.currentData() == 'auto' and (len(evidence) == 1 or key in ('restricted', 'uniform'))
+        planar = key in ('auto', 'uniform', 'affine', 'homography') and not directional_auto
+        ruler = key in ('ruler_1d', 'restricted') or directional_auto
         advanced = self.advanced.isChecked()
         use_assumption = self.cross_axis_assumption.isChecked()
         for name, field in self.inputs.items():
-            manual_cross = name in ('angle', 'scale', 'reference', 'basis') and (key == 'restricted' or single_auto) and not use_assumption
+            manual_cross = name in ('angle', 'scale', 'reference', 'basis') and (key == 'restricted' or directional_auto) and not use_assumption
             visible = (advanced and (name == 'roi' and key in ('auto', 'uniform', 'affine', 'homography', 'restricted', 'local_field')
                        or name in ('direction', 'sigma') and (ruler or len(evidence) == 1 and key == 'uniform')
                        or name in ('click_sigma_px', 'length_rel_tol', 'angle_deg_tol', 'model_disagreement_rel') and planar)
                        or manual_cross)
             self.form.setRowVisible(field, visible)
         self.form.setRowVisible(self.extents, self.form.isRowVisible(self.inputs['roi']))
-        self.form.setRowVisible(self.cross_axis_assumption, key == 'restricted' or single_auto)
+        self.form.setRowVisible(self.cross_axis_assumption, key == 'restricted' or directional_auto)
 
     def advanced_changed(self, *_):
         self.set_field_visibility(self.solve_mode())
@@ -351,6 +352,14 @@ class GeometryReviewDialog(QDialog):
                     details.append(tr('{ruler}: enter lengths for intervals {intervals}.', ruler=exc.ruler_id,
                                       intervals=', '.join(str(i + 1) for i in exc.missing_segments)))
                     missing_intervals = [(exc.ruler_id, i, 'interval') for i in exc.missing_segments]
+                elif isinstance(exc, RulerPointError):
+                    details.append(tr('{ruler}: place ticks {points} before applying.', ruler=exc.ruler_id,
+                                      points=', '.join(str(i + 1) for i in exc.missing_points)))
+                elif isinstance(exc, RulerLengthConflict):
+                    details.append(tr('{ruler} interval {interval}: expected {expected:.4g} cm, reference predicts {predicted:.4g} cm.',
+                                      ruler=exc.ruler_id, interval=exc.segment + 1,
+                                      expected=exc.expected_cm, predicted=exc.predicted_cm))
+                    missing_intervals = [(exc.ruler_id, exc.segment, 'interval')]
                 elif isinstance(exc, RulerObservationError):
                     failed_ruler_point = (exc.ruler_id, exc.point_index)
                     details.append(tr('{ruler} point {point} · total {total:.3f} px · along {along:.3f} px · off-line {off_line:.3f} px · 3σ limit {limit:.3f} px',
@@ -362,9 +371,11 @@ class GeometryReviewDialog(QDialog):
                 self.preview = None
         evidence, _ = w.scale_review_observations()
         if self.preview is not None and isinstance(proposed, dict):
-            if solve_mode == 'restricted':
+            if proposed.get('primary_ruler_id'):
+                details.append(tr('Reference ruler: {ruler}', ruler=proposed['primary_ruler_id']))
+            if proposed.get('cross_scale_basis') and proposed.get('type') != 'uniform':
                 details.append(tr('Cross-axis assumption: {basis}', basis=proposed['cross_scale_basis']))
-            elif solve_mode == 'uniform' and len(evidence) == 1:
+            elif proposed.get('type') == 'uniform' and proposed.get('cross_scale_assumption'):
                 details.append(tr('Uniform assumes equal scale in both directions across the measurement area.'))
         ids = {bar['id'] for bar in evidence}
         bars = w.scale_pending_bars if w.scale_edit_active else evidence + (
@@ -399,7 +410,7 @@ class GeometryReviewDialog(QDialog):
             summary = self.preview_summary(ready)
             if isinstance(proposed, dict) and proposed.get('cross_scale_assumption') == 'equal_at_first_tick':
                 summary = str(summary) + '\n' + str(tr('Assume equal along-ruler and perpendicular scales at the first tick.'))
-            elif solve_mode == 'uniform' and len(evidence) == 1:
+            elif proposed.get('type') == 'uniform' and proposed.get('cross_scale_assumption'):
                 summary = str(summary) + '\n' + str(tr('Uniform assumes equal scale in both directions across the measurement area.'))
             self.summary.setText(summary)
         elif mode == 'saved':

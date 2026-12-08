@@ -10,8 +10,9 @@ from core.markers import reference_markers
 
 from core.camera_geometry import camera_geometry_fingerprint, saved_camera_motion, transform_points_homography
 from core.scale_calibration import (calibration_measurement_domain, calibration_metric_evidence,
-                                    normalize_calibration, pixels_to_metric, planar_calibration_matrix,
-                                    planar_metric_points)
+                                    calibration_to_json_value, pixels_to_metric, planar_calibration_matrix,
+                                    planar_metric_points, resolve_effective_scale_calibration,
+                                    scale_definition_fingerprint)
 
 
 REGISTERED_COLUMNS = ('registered_x_px', 'registered_y_px', 'registered_x_cm', 'registered_y_cm',
@@ -26,23 +27,30 @@ def geometry_fingerprint(value):
     return hashlib.sha256(payload.encode('ascii')).hexdigest()
 
 
-def registered_annotation_rows(rows, metadata):
+def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibility'):
     """Map source centres once. Raw observations are authoritative in both file formats."""
     from core.scale_calibration import ruler_axis_positions
 
     camera = metadata.get('camera_anchor_keyframes') or {}
-    calibration = normalize_calibration(metadata.get('scale_calibration'), metadata.get('scale_px_per_cm'))
+    motion = saved_camera_motion(camera)
+    video = metadata.get('info_video') or {}
+    original_scale = metadata.get('scale_calibration')
+    calibration, scale_resolution = resolve_effective_scale_calibration(
+        original_scale, metadata.get('scale_px_per_cm'), mode=scale_mode,
+        image_size=video.get('size') or (video.get('width'), video.get('height')),
+        camera_active=bool(motion.samples),
+    )
     cal = calibration if isinstance(calibration, dict) else {}
     evidence = calibration_metric_evidence(calibration)
     camera_hash = camera_geometry_fingerprint(camera)
     expected = evidence['assumptions'].get('camera_geometry_fingerprint')
-    scale_error = None
+    scale_error = scale_resolution['status']
+    if scale_error in ('saved_model', 'no_scale', 'derived_directional_scale'):
+        scale_error = None
     if cal.get('space') == 'camera_canvas':
         scale_error = 'missing_source_scale_reference'
     elif expected and expected != camera_hash:
         scale_error = 'stale_scale_camera_binding'
-    motion = saved_camera_motion(camera)
-    video = metadata.get('info_video') or {}
     timeline = (motion.review or {}).get('timeline') or metadata.get('geometry_timeline') or {}
     fps = float(timeline.get('fps') or video.get('fps') or metadata.get('fps') or 0.)
     times = timeline.get('pts_us') or []
@@ -183,7 +191,11 @@ def registered_annotation_rows(rows, metadata):
                     geometry_reference_frame=motion.reference_frame,
                     frame_quality=quality, camera_review=motion.review,
                     camera_model=motion.reviewed_model() if motion.review and motion.samples else camera.get('model'),
-                    scale_evidence_sha256=geometry_fingerprint(metadata.get('scale_calibration')),
+                    scale_evidence_sha256=scale_definition_fingerprint(original_scale),
+                    effective_scale_sha256=geometry_fingerprint(calibration_to_json_value(calibration)),
+                    original_scale_model=original_scale.get('type') if isinstance(original_scale, dict) else
+                    'uniform' if isinstance(original_scale, (int, float)) else 'none',
+                    scale_resolution=dict(scale_resolution, policy=scale_mode),
                     marker_evidence_sha256=geometry_fingerprint(info), scale_reference_frame=reference,
                     origin_px_in_scale=origin.tolist() if np.isfinite(origin).all() else None,
                     axes='declared_plane_axes' if cal.get('type') in ('homography', 'affine') else 'image_x_right_y_down',

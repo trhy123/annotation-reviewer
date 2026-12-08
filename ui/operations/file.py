@@ -1648,8 +1648,9 @@ class OperationsFileMixin:
         from core.scale_calibration import calibration_to_json_value
 
         saved = self.session.metadata.get('geometry_revision')
-        meta = dict(self.session.metadata, scale_calibration=calibration_to_json_value(self.session.scale_calibration),
-                    camera_anchor_keyframes=self.compact_camera_state())
+        effective = calibration_to_json_value(self.session.scale_calibration)
+        scale = self.session.metadata.get('scale_calibration', effective) if scale_saved else effective
+        meta = dict(self.session.metadata, scale_calibration=scale, camera_anchor_keyframes=self.compact_camera_state())
         try:
             report = inspect_revision(meta)
         except (TypeError, ValueError, KeyError, ArithmeticError) as exc:

@@ -561,7 +561,9 @@ class GeometryGuiTests(unittest.TestCase):
         with patch.object(QMessageBox, 'critical') as error:
             w.load_annotation(src, metadata_override={}, auto_open_video=False)
             error.assert_not_called()
-        self.assertEqual(w.session.geometry_revision['status'], 'legacy')
+        self.assertEqual(w.session.geometry_revision['status'], 'review')
+        self.assertEqual(w.session.geometry_revision['candidate']['scale_calibration']['geometry_engine_version'],
+                         'restricted-ruler-v2')
         w.show_geometry_revision()
         from PySide6.QtCore import Qt, QPoint
         dialog = w._geometry_review_dialog

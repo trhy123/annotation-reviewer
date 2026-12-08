@@ -279,7 +279,9 @@ class ContractTests(unittest.TestCase):
             x=[10.,40.,20.,30.,90.], y=[0.]*5, repair_no_link_before=[0,0,0,0,1]))
         rows['class'] = ['bee','hornet','bee','hornet','bee']
         line = dict(points=[[0.,0.],[100.,0.]], length_cm=10.)
-        meta = dict(scale_calibration=scale.calibration_to_json_value(scale.ruler_line_calibration(line,positive_direction_px=[1,0])), fps=25)
+        ruler = scale.ruler_line_calibration(line, positive_direction_px=[1, 0])
+        ruler['dimension_intent'] = '1d_only'
+        meta = dict(scale_calibration=scale.calibration_to_json_value(ruler), fps=25)
         data, meta['metric_coordinate_contract'] = registered_annotation_rows(rows,meta)
         result = normalize_rows(rows.assign(**data),meta,'test',Path('ruler.csv')).set_index(['class','frame'])
         self.assertAlmostEqual(result.loc[('bee',2),'ruler_velocity_cm_s'],25.)
@@ -302,7 +304,9 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(contract['markers']['other']['position_cm'], [0., 0.])
         self.assertIn('metric_quality', data)
         line = dict(points=[[0., 10.], [100., 10.]], length_cm=10.)
-        meta['scale_calibration'] = scale.calibration_to_json_value(scale.ruler_line_calibration(line, positive_direction_px=[1, 0]))
+        ruler = scale.ruler_line_calibration(line, positive_direction_px=[1, 0])
+        ruler['dimension_intent'] = '1d_only'
+        meta['scale_calibration'] = scale.calibration_to_json_value(ruler)
         data, meta['metric_coordinate_contract'] = registered_annotation_rows(rows, meta)
         result = normalize_rows(rows.assign(**data), meta, 'test', Path('x'))
         np.testing.assert_allclose(result.ruler_s_cm, [1., 3., 4.])
