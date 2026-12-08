@@ -155,11 +155,68 @@ Prefer per-image presentation timestamps (PTS) or verified `time_s` and `timesta
 
 Record the planned observation window and valid observations separately. A sequence of $N$ positions has $N-1$ intervals between the first and last position. If the method includes the final frame's exposure, define the time supported by that frame consistently. Retain frame numbers and the original time basis. Derive relative times for plots or event alignment so the source frames remain easy to locate.
 
-### 16.2.4 Coordinates and reference frames
+### 16.2.4 Coordinates and reference systems
 
-Identify whether the position represents a box center or a tracked body part, and whether the coordinates refer to the original image, a stabilized reference image, or the physical arena. With a moving camera, use a common arena coordinate system for positions and regions and verify the compensation against stationary landmarks. Convert to centimeters after checking that a fixed scale applies throughout the analysis area. When scale varies with position, transform the coordinates with the calibration model and check them against known positions and distances. See [Scale](09_Scale_Operations.md) and [Camera](10_Camera_Operations.md).
+Establish whether a position represents the box centre or a body landmark. Distinguish raw source pixels, Camera-registered pixels, Origin-relative pixels and centimetres. Camera may be disabled for a fixed camera; use fixed scene features to verify registration when it moves. See [Scale](09_Scale_Operations.md), [Camera](10_Camera_Operations.md) and [Markers](11_Markers_and_Events_Operations.md). Match axes, units, origins and measurement domains before comparing results.
 
-Use a consistent origin, axis orientation, and accessible area for comparisons of direction, boundary position, or spatial coverage. Label pixel results with their unit and measurement scale. Report results in physical units and pixels separately, with the sample size for each.
+#### 16.2.4.1 Read data and check the contract
+
+SQLite uses the shared registration API. To exchange registered coordinates, choose Registered metric CSV (*.csv) in Save as and retain its matching `.metadata.json`. The reader checks snapshot and contract IDs and Camera/Scale/Marker evidence. Version 2 `registered_hive` is Hive-relative; version 3 `registered_origin` uses the single Origin. Compare markers, axes, reference frame, ROI and evidence fingerprints before merging. Do not duplicate Camera/Scale formulas in private analysis or silently treat unverified x_cm/y_cm as registered results.
+
+Raw x/y are source box centres. `registered_x_px/registered_y_px` are stable image positions; `origin_relative_x_px/origin_relative_y_px` use Origin as zero. Metric coordinates follow the same Camera→Scale→Origin chain. Model quality and mathematical validity are distinct.
+
+#### 16.2.4.2 Historical calibration and analysis policy
+
+The default `scale_mode='analysis_compatibility'` preserves complete historical 2-D models and explicitly selected fields. For an old ruler with complete longitudinal lengths but missing transverse scale, it derives a new 2-D model using equal cross scale at the first tick. Preserve the longitudinal gradient and never guess a missing tick/length. Check old implicit Local fields with only one or parallel measured directions and no explicit 2-D field definition in the same way; review uncertain historical intent. Explicit new `1d_only` results remain one-dimensional. Record analysis-default versus user-confirmed assumptions separately; do not write back to the original SQLite.
+
+`scale_mode='saved'` reproduces the saved model, including the old Projective 1D extension. It does not upgrade old assumptions. Old and new coordinates, domains and statistics can differ; retain separate result sets. An unapplied GUI candidate and default compatible analysis may use different models: use the same policy to compare them. Before changing a project, inspect a copy with `python -m core.geometry_revision --out revisions sample.sqlite`; `--apply` only automatically activates equivalent revisions; other candidates need review. Preserve the original contracts and results.
+
+#### 16.2.4.3 Determine which metrics are supported
+
+Check `coordinate_dimension`, `coordinate_unit`, `metric_status` and `metric_quality`:
+
+| Dimension and unit | Data and supported metrics |
+|---|---|
+| `2d`, `cm` | `registered_x_cm/registered_y_cm`; distance, 2-D direction, area and Voronoi require the same valid 2-D contract |
+| `1d`, `cm_along_ruler` | `registered_ruler_s_cm`, normalized by the reader to `ruler_s_cm`; along-ruler positions, signed displacement, absolute steps, speed, path length, reversals and interval duration; no 2-D area, bearing or transverse distance |
+| `pixel` | Registered or raw pixels; declare the actual space and unit and do not pool with centimetres |
+
+`ruler_datum` identifies whether the ruler zero is Origin's projection or the first tick. Group 1-D tracks by class and ID. Mean speed is the sum of valid steps with reliable time divided by their total duration; leave it missing if there are no valid steps. `metric_status=valid` is valid within the declared domain; `extrapolated` is calculable outside that domain; do not treat `camera_unregistered`, `scale_invalid` or similar states as valid metric coordinates. `metric_quality`, e.g. `conditional_plane`, `exploratory_local_field` or `legacy_*`, describes assumptions/evidence, not a blanket exclusion rule.
+
+#### 16.2.4.4 Compare strict and extrapolated analysis
+
+The default includes valid in-domain points. Historical projects without an ROI default to the reference-image rectangle; Camera coverage can extend beyond it. Check the physical measurement area rather than automatically enlarging it to improve admission rates. Mathematically valid extrapolation can be used in a separate sensitivity analysis; retain its status and count. Run this example at the repository root using a working copy:
+
+~~~python
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path("examples/analysis_example").resolve()))
+from utils.readers import read_sqlite, read_csv
+
+path = Path("reviewed.sqlite")
+strict = read_sqlite(path)
+expanded = read_sqlite(path, include_extrapolated=True)
+legacy = read_sqlite(path, scale_mode="saved")
+for result in (strict, expanded, legacy):
+    print(result.attrs.get("analysis_geometry_qc"))
+    print(result.attrs.get("time_basis"))
+    if "ruler_s_cm" in result:
+        print(result[["frame", "ruler_s_cm", "ruler_distance_cm", "ruler_velocity_cm_s"]].head())
+    else:
+        print(result.loc[result.point_valid, ["frame", "track_id", "x", "y"]].head())
+# Read CSV with its matching metadata JSON:
+# read_csv(Path("reviewed.csv"), metadata_path=Path("reviewed.metadata.json"))
+~~~
+
+Record original/effective fingerprints, assumption source, extrapolation counts and admission denominators. Inspect coordinate differences by project, interval and metric, not just means. Keep derived and historical results in separate directories.
+
+#### 16.2.4.5 Reference markers, FOV and time-dependent metrics
+
+Targets and Hive/other reference markers use the single Origin. `target_global - reference_global` gives a relative vector; its norm is distance. Bearing may use global +X or an optional reference direction, which does not establish another coordinate system. Project actual visible image boundaries through the same Camera, Scale and Origin mapping as tracks; report visible footprint and the part inside the measurement domain separately. Local field/legacy areas describe their fitted coordinate charts. If boundary, interior or inverse checks fail, mark affected footprint metrics missing. Use the same footprint for boundary distance and clipped Voronoi cells, including holes and disconnected components.
+
+Prefer verified source PTS in `geometry_time_us`; inspect `timeline.timestamp_source`. Historical `fps_derived` is based on nominal FPS, not necessarily reliable real time: 50i fields/s are not decoded pictures/s, and average VFR rate does not replace PTS. Verify the source timebase before interpreting thresholds in physical seconds. Camera unregistered/source-fallback frames retain raw pixels but no registered centimetres. Split continuous distance and speed at invalid intervals; label any explicit interpolation. See §16.2.3 and §16.3 for windows and denominators.
+
+If the source has been independently confirmed to have a constant 25 decoded pictures/s, use `read_sqlite(path, assume_cfr=True, fps=25)` (likewise for CSV) to correct the nominal rate. The contract records `user_confirmed_cfr`; the source file is unchanged, and PTS takes precedence. Do not reuse 25 for other sources or VFR. `rate_verified=false` marks nominal time that still needs verification. This corrects the analysis clock, not the saved Camera fit; review Camera separately when its recovery thresholds depend on time.
 
 ## 16.3 Preprocess and identify valid observations
 
@@ -350,79 +407,3 @@ Use the file that matches the level of analysis. Each CSV has a header, and miss
 1. **Check trajectories by hand.** Verify formulas and boundary cases with straight motion, stationary positions, a return trip, missing frames, and a boundary crossing. After filling one internal missing frame in `demo_gap`, the observed duration is 0.7 s, the path length is 28 px, and mean speed is 40 px/s. An isolated position at the end helps locate the target and contributes no duration without an adjacent valid interval.
 2. **Verify with real clips.** Check that SQLite and CSV exports of the same annotations yield consistent frames, IDs, and coordinates. Include manual tracks, missing metadata, camera motion, and occlusions. Review clips near decision thresholds against the calculated classifications.
 3. **Reproduce the results.** Record input versions and exclusions, the actual timing basis and coordinate space, valid observations, repair and smoothing rules, metric denominators, statistical units, and code version. Rerun a representative sample from its manifest and configuration and compare the main results.
-
-## 16.7 Registered coordinates and reproducibility
-
-Click **Save as** and choose **Registered metric CSV (*.csv)** as the file type. Keep the matching metadata JSON. The reader checks the snapshot and contract ID. SQLite uses the shared registration routines on demand. For historical data inspect the source version and retain the original files. Version 2 `registered_hive` uses Hive. Version 3 `registered_origin` uses Origin. Check `markers`, `axes`, ROI and the evidence fingerprints before combining projects.
-
-Raw x/y are source pixels. Use registered pixels for pixel-only work. In `cm_along_ruler` mode use `ruler_s_cm`, signed displacement, absolute step distance, velocity and reversal columns. Check `ruler_datum` for the projected Origin or first-tick fallback. Area and Voronoi need two-dimensional data. In 2D use registered x/y in cm and verify `metric_status`. Extrapolated values remain available for explicit sensitivity checks.
-
-Keep `metric_quality` alongside each observation. Conditional, local and legacy models carry different assumptions. Break tracks at unregistered frames. Check `geometry_time_us` and the timeline before computing rates. With a copy of the source project run `python -m core.geometry_revision --out revisions sample.sqlite` for a dry run. Add `--apply` to create separate backups and equivalent revisions. Review any differences before combining results.
-
-For pixel analysis, origin_relative_x_px and origin_relative_y_px use Origin as zero. registered_x_px and registered_y_px retain stabilized image positions for overlays.
-
-The 1D summary groups by class and track ID. Mean speed uses total distance over valid timed steps divided by their total duration. For a track with no usable step the distance and mean speed are missing.
-
-### 16.7.1 Compare strict and extrapolated analysis
-
-Run this from the repository root with an exported SQLite copy. Both reads retain every row and report the admitted observations. Use the ruler scalar and step columns for 1D. Use positions admitted under the same 2D contract for distances and areas.
-
-~~~python
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path("examples/analysis_example").resolve()))
-from utils.readers import read_sqlite
-
-strict = read_sqlite(Path("reviewed.sqlite"))
-expanded = read_sqlite(Path("reviewed.sqlite"), include_extrapolated=True)
-for result in (strict, expanded):
-    print(result.attrs.get("analysis_geometry_qc"))
-    if "ruler_s_cm" in result:
-        print(result[["frame", "ruler_s_cm", "ruler_distance_cm", "ruler_velocity_cm_s"]].head())
-    else:
-        print(result.loc[result.point_valid, ["frame", "track_id", "x", "y"]].head())
-~~~
-
-For CSV use **read_csv** with the CSV and its metadata JSON. Preserve the contract ID, model assumptions, time basis and extrapolation policy with derived outputs. Check common axes and Origin before pooling files. Keep speeds and other timed changes within valid trajectory segments.
-
-
-## 16.8 Using registered metric coordinates and Ruler 1D data
-
-The original Annotation Reviewer SQLite is based on pixel annotations and geometry evidence. When centimetre coordinates are needed, use the shared geometry registration API or **Registered metric CSV**. Do not copy Camera/Scale formulas into an independent analysis script.
-
-### 16.8.1 Check the coordinate contract first
-
-1. Open the annotation project and confirm that Camera, Scale and Origin are configured.
-2. Check the contract version, video fingerprint, Camera/Scale evidence fingerprints, geometry reference frame and Origin axis directions.
-3. Inspect `coordinate_dimension`, `coordinate_unit`, `metric_status`, `metric_quality` and fields such as `registered_origin_x_cm`/`registered_origin_y_cm`. Quality describes model evidence and assumptions; it is not the same as numeric validity.
-4. `metric_status=valid` means the row was calculated under the active model. `extrapolated` means the mapping is calculable but lies outside the declared evidence-support region. States such as `camera_unregistered` or `scale_invalid` must not be treated as valid metric coordinates.
-5. All new 2-D coordinates are relative to the single Origin. Hive and other reference markers are inputs for relative distance/bearing only; they do not define coordinate systems.
-
-### 16.8.2 Two-dimensional centimetre coordinates
-
-When `coordinate_dimension=2` and `coordinate_unit=cm`, use `registered_x_cm` and `registered_y_cm`. Decide explicitly whether extrapolated rows should be included and report their count and fraction. Do not automatically discard rows only because `metric_quality` is `conditional_plane`, `exploratory_local_field` or `legacy_*`; decide based on the research question, model assumptions and valid domain.
-
-### 16.8.3 Ruler 1D coordinates
-
-When `coordinate_dimension=1` and `coordinate_unit=cm_along_ruler`, use `registered_ruler_s_cm`. The reader normalizes it to `ruler_s_cm`; it does not fabricate 2-D centimetre x/y coordinates.
-
-Ruler 1D supports:
-
-- Position along the ruler;
-- Signed displacement and direction of motion;
-- Along-ruler distance, velocity and cumulative path length;
-- Direction reversals;
-- One-dimensional intervals and their durations.
-
-Ruler 1D does not support 2-D area, Voronoi regions, 2-D bearing or transverse distance. Establish a 2-D calibration with an explicit cross-axis assumption if those metrics are required.
-
-### 16.8.4 Time and unregistered Camera frames
-
-Prefer `geometry_time_us` or video PTS from the contract. Use a reliable FPS only when PTS is unavailable. A Camera `source_fallback` or `unregistered` frame retains raw pixels but has no registered centimetre coordinate. Continuous trajectory metrics must be split at such frames; do not calculate velocity or displacement across the gap.
-
-### 16.8.5 Bearing relative to a reference marker
-
-Represent the target and Hive/other reference markers in the same Origin coordinate system first. The relative vector is `target_global - reference_global`; its norm gives distance. Bearing can be measured from the global +X axis or from an optional direction line attached to that reference marker. The direction line defines a bearing reference only; it does not create a new coordinate system.
-
-For a frame-limited field analysis, project the observed image footprint through the same Camera, Scale and Origin chain as the tracks. Report the projected visible area separately from the part inside the measurement domain. Local field and legacy ruler results describe areas in their fitted coordinate chart. Where the chart fails its boundary, interior or inverse checks, treat that frame's footprint-dependent indicators as missing. Use the same footprint for boundary distances and clipped Voronoi cells, including holes and disconnected components.

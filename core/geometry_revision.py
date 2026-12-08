@@ -14,7 +14,7 @@ import numpy as np
 
 from core.camera_geometry import (CAMERA_ENGINE_V2, CAMERA_REVIEW_POLICY, camera_geometry_fingerprint,
                                   projection_domain_mask, saved_camera_motion, transform_points_homography)
-from core.scale_calibration import (HISTORICAL_DIRECTIONAL_MODELS, calibration_to_json_value,
+from core.scale_calibration import (needs_directional_scale_compatibility, calibration_to_json_value,
                                     fit_planar_calibration, fixed_local_field, line_metric_fits,
                                     normalize_calibration, resolve_effective_scale_calibration, ruler_line_calibration)
 
@@ -79,8 +79,7 @@ def inspect_revision(metadata):
     active = camera.get('enabled', bool(camera.get('keyframes')))
     upgrade = active and (camera.get('review') or {}).get('policy') != CAMERA_REVIEW_POLICY
     legacy = bool(scale) and not (isinstance(scale, dict) and scale.get('geometry_engine_version'))
-    directional = (isinstance(scale, dict) and scale.get('type') in HISTORICAL_DIRECTIONAL_MODELS
-                   and scale.get('dimension_intent') != '1d_only')
+    directional = needs_directional_scale_compatibility(scale)
     complete_plane = (legacy and isinstance(scale, dict) and scale.get('type') in ('affine', 'homography', 'local_field')
                       and isinstance(normalize_calibration(scale), dict))
     legacy = legacy and not complete_plane

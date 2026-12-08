@@ -204,7 +204,8 @@ class OperationsScaleMixin:
         data = calibration if isinstance(calibration, dict) else {}
         space = data.get('space', 'source')
         lines = data.get('lines', ())
-        reference = int(lines[0].get('reference_frame') or 1) if lines else 1
+        reference = int((lines[0].get('reference_frame') if lines else None)
+                        or self.camera_geometry_reference_frame() or 1)
         if space == 'camera_canvas':
             if self.camera_expanded_canvas_enabled():
                 return calibration if self.camera_canvas_geometry(frame_id=frame_id) is not None else None
@@ -1084,7 +1085,7 @@ class OperationsScaleMixin:
             and not self.scale_pending_constraints
             and self.scale_pending_space == "source"
             and ('reference_frame' not in self.scale_pending_bars[0]
-                 or self.scale_pending_bars[0]['reference_frame'] != 1)
+                 or self.scale_pending_bars[0]['reference_frame'] != (self.camera_geometry_reference_frame() or 1))
             and self.camera_expanded_canvas_enabled()
         )
 
@@ -1095,16 +1096,21 @@ class OperationsScaleMixin:
         frame = bar.get("reference_frame", self.current_frame)
         if not 1 <= frame <= self.session.max_frame:
             frame = self.current_frame
-        matrix = self.camera_reference_matrix(frame, 1, expanded=False)
+        reference = self.camera_geometry_reference_frame() or 1
+        matrix = self.camera_reference_matrix(frame, reference, expanded=False)
         points = [self.camera_canvas_transform_point(matrix, x, y) for x, y in bar["points"]]
-        if any(point is None or not all(map(math.isfinite, point)) for point in points):
+        raw_clicks = [self.camera_canvas_transform_point(matrix, x, y)
+                      for x, y in bar.get('raw_click_points', bar['points'])]
+        if any(point is None or not all(map(math.isfinite, point)) for point in points + raw_clicks):
             self.statusBar().showMessage(tr("The scale bar cannot be mapped to the canvas at this frame."), 5000)
             return
         self.close_scale_segment_editor()
         self.close_scale_angle_editor()
         bar["points"] = [list(point) for point in points]
+        if 'raw_click_points' in bar:
+            bar['raw_click_points'] = [list(point) for point in raw_clicks]
         bar.setdefault("placement_frame", frame)
-        bar["reference_frame"] = 1
+        bar["reference_frame"] = reference
         self.scale_pending_space = "source"
         self.scale_text_user_dirty = False
         self.set_scale_field_text(self.scale_pending_calibration())

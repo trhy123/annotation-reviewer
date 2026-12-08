@@ -231,6 +231,13 @@ def normalize_line(line: Any, *, fallback_id: str | None = None) -> dict[str, An
     out.update(id=line_id, points=points)
     if not np.allclose(points_before_projection, points, atol=1e-10, rtol=0.):
         out['raw_click_points'] = points_before_projection
+    # Preserve the intent of an old explicitly supplied but invalid interval
+    # across normalization, so a later angle reference cannot reclassify it.
+    if not lengths and out.get('role') is None and any(
+            k in line and line[k] is not None and
+            not (isinstance(line[k], (list, tuple)) and len(line[k]) == 0)
+            for k in ('length_cm', 'lengths_cm', 'segments_cm', 'segment_cm')):
+        out['role'] = 'metric_ruler'
     if lengths:
         out["lengths_cm"] = lengths
         if raw_lengths is None and len(points) > 2:
@@ -1722,7 +1729,7 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
                            length_rel_tol=FIT_LENGTH_REL_TOL, angle_deg_tol=FIT_ANGLE_DEG_TOL,
                            model_disagreement_rel=0.01, requested='auto'):
     """Fit explicitly requested physical plane candidates and retain rejected evidence."""
-    lines = normalize_lines(bars)
+    lines, _ = prepare_ruler_evidence(bars, constraints or ())
     if not math.isfinite(click_sigma_px) or click_sigma_px <= 0:
         raise ValueError('Planar calibration requires positive click uncertainty')
     raw_diagnostics = _planar_raw_click_diagnostics(lines, 3 * click_sigma_px)
@@ -1884,7 +1891,11 @@ def prepare_ruler_evidence(bars, constraints):
         if line_direction(line) is None:
             raise ValueError(f'{name}: ruler endpoints coincide.')
         role = line.get('role')
-        has_lengths = any(k in raw and raw[k] is not None for k in ('length_cm', 'lengths_cm', 'segments_cm', 'segment_cm'))
+        # An empty historical list contains no declared interval. In contrast,
+        # [None], zero, or an explicitly declared metric role is incomplete evidence.
+        has_lengths = any(k in raw and raw[k] is not None and
+                          not (isinstance(raw[k], (list, tuple)) and len(raw[k]) == 0)
+                          for k in ('length_cm', 'lengths_cm', 'segments_cm', 'segment_cm'))
         if role == 'direction_only' or (role is None and not has_lengths and name in angle_lines):
             line['role'] = 'direction_only'
         else:
@@ -2139,6 +2150,40 @@ def scale_definition_fingerprint(value):
     return hashlib.sha256(payload.encode('ascii')).hexdigest()
 
 
+def needs_directional_scale_compatibility(value):
+    """Identify old incomplete-direction evidence, not explicitly defined 2-D fields.
+
+    Old implicit Local field payloads with only parallel measured rulers lack
+    independent transverse evidence. Explicit field definitions (including a
+    fixed field with one ruler) and nonparallel metric observations stay saved.
+    This is a compatibility policy, not a test of absolute physical accuracy.
+    """
+    if not isinstance(value, dict) or value.get('dimension_intent') == '1d_only':
+        return False
+    if value.get('type') in HISTORICAL_DIRECTIONAL_MODELS:
+        return True
+    if value.get('type') != 'local_field' or value.get('geometry_engine_version') is not None:
+        return False
+    if any(value.get(key) is not None for key in (
+            'field_anchor_px', 'field_domain_px', 'field_softening_px',
+            'matrix_px_to_cm', 'matrix', 'cross_direction_px',
+            'cross_scale_px_per_cm', 'cross_scale_reference_px')):
+        return False
+    raw_lines = value.get('lines', value.get('bars')) or []
+    lines = normalize_lines(raw_lines)
+    measured = [line for line in lines if line.get('role') != 'direction_only' and _length_map(line)]
+    # Incomplete implicit fields with a declared metric ruler must reach the
+    # evidence checker rather than being accepted from a historical mean alone.
+    metric_intent = any(isinstance(line, dict) and line.get('role') != 'direction_only' and (
+        line.get('role') == 'metric_ruler' or any(k in line and line[k] is not None and
+        not (isinstance(line[k], (list, tuple)) and len(line[k]) == 0)
+        for k in ('length_cm', 'lengths_cm', 'segments_cm', 'segment_cm'))) for line in raw_lines)
+    if not measured:
+        return metric_intent
+    return bool(all(line_direction(line) is not None for line in measured)
+                and parallel_ruler_reference(measured) is not None)
+
+
 def resolve_effective_scale_calibration(value, fallback=math.nan, *, image_size=None, camera_active=False,
                                         mode='analysis_compatibility'):
     """Resolve derived coordinates without modifying the saved calibration or its observations."""
@@ -2153,8 +2198,7 @@ def resolve_effective_scale_calibration(value, fallback=math.nan, *, image_size=
     model = original.get('type')
     if original.get('geometry_engine_version') not in SCALE_REVIEW_VERSIONS | {None}:
         return None, dict(status='unsupported_scale_version')
-    if (mode == 'saved' or model not in HISTORICAL_DIRECTIONAL_MODELS
-            or original.get('dimension_intent') == '1d_only'):
+    if mode == 'saved' or not needs_directional_scale_compatibility(original):
         normal = normalize_calibration(value, fallback)
         if mode != 'saved' and model in ('affine', 'homography', 'local_field'):
             if not isinstance(normal, dict) or normal.get('type') != model:

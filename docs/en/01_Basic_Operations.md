@@ -388,18 +388,22 @@ CSV is a compact interchange format for results. Use SQLite to keep raw detectio
 | Encoder | Video encoder, such as libx264 or an available hardware encoder |
 | Preset | Speed versus compression-efficiency tradeoff for the selected encoder |
 | Quality | Quality parameter for the selected encoder; not detection confidence, and values should not be compared directly across encoders |
+| Video timing | Source timing preserves decoded-picture timing; Constant frame rate (CFR) produces a uniform rate |
+| Speed / Output FPS | Playback speed and output picture rate; see §1.6.3 |
+| Output scan | Progressive (default) or Keep source fields |
+| Keep source audio | Synchronized with Display → Decoder → Sound |
 | Render workers | CPU worker parallelism for exporting Overlay, not inference parallelism for Inference |
 
 ### 1.6.2 Export Procedure and Checks
 
-Export reads Speed from the main window when the job starts. It keeps every selected frame in order and uses the timestamps of the chosen ranges to calculate a constant output frame rate. At Speed 2, the output lasts half as long as the selected source footage.
+See §1.6.3 for timing and speed; source timing is not a constant-frame-rate conversion.
 
 With an annotation file alone, Export uses a black background and draws the selected boxes, trails, and HUD. It uses the stored resolution or the annotation canvas size, with the stored frame rate or 25 fps as the basis for Speed. Frame ranges and cropping are available.
 
 1. Save working annotations and configure the boxes, IDs, trail, Axis, Scale/grid, and Camera compensation to display.
 2. Click Export in File, then confirm the time range, image region, and encoding parameters in the nonmodal Export settings window; Settings can also be used to adjust them separately. This window does not lock the main interface or actively take focus when displayed; click an input field to edit normally.
 3. For cropping, click Select area and drag on the image to create a selection; drag edge or corner handles to resize, or drag inside the selection to move it. Click Select area again to finish. The File page shows a selection preview, and a red band below the progress bar marks the export time range. After confirming Export, select an output file and view completion or failure information in the separate progress window.
-4. Check output resolution, frame order, colors, trail direction, text, and the compensated canvas.
+4. Check output resolution, source-picture identity, PTS, duration, field order, audio, colors, trail direction, text and compensated canvas.
 5. Export the complete range only after confirmation.
 
 The time range and image selection belong only to the current video session and are not written to settings.ini. Closing Export settings or pressing Cancel retains the entered range without starting export; reopening restores the current input. While the File page is in the foreground, the image selection mask and red range band below the progress bar remain visible; switching videos clears the range. Video export follows Display's Overlay renderer: Qt raster uses Qt drawing without creating an OpenGL context, while OpenGL uses retained rendering. Annotation elements use the current display settings in Display; cropping occurs after canvas composition, and the HUD is rearranged within the final image. YUV 4:2:0 encoding requires even dimensions; an odd width or height is padded by one pixel on the right or bottom.
@@ -407,6 +411,20 @@ The time range and image selection belong only to the current video session and 
 Canceling export does not undo annotation edits, but intermediate output from a canceled export must not be treated as a successful file. The video encoder and Overlay rendering backend operate separately: using a hardware encoder does not imply that boxes and trajectories are rendered by the GPU.
 
 An export configured for NVENC tests hardware encoding before rendering. Windows tries D3D11 upload first. If NVENC cannot start, the export uses libx264 and the progress window shows the fallback.
+
+### 1.6.3 Timeline, speed, FPS and scan mode
+
+**Choose the purpose first:** select Source timing to retain the original rhythm; select Constant frame rate (CFR) only when a uniform output picture rate is required. Speed takes priority over FPS.
+
+- Source timing keeps the selected decoded pictures and their corresponding annotations. Within a range, the output PTS interval is the source interval divided by Speed, retaining VFR variations. Unselected gaps are omitted between ranges. Output FPS is a read-only reference derived from input picture rate and speed, not a requirement that each VFR segment have that rate.
+- Speed is synchronized with the main-window Speed. In CFR mode, changing Output FPS before setting Speed in the export dialog changes the speed. After explicitly setting Speed, reducing FPS drops whole source pictures and their annotations without changing speed. Configurations requiring interpolation are unsupported; duplicating annotations at new intermediate times is not valid interpolation.
+- Keep source audio is synchronized with Display → Decoder → Sound. An existing audio stream follows the selected intervals and speed; no audio is invented. An annotation-only session cannot use true Source timing or preserve source fields/audio.
+
+**50i does not mean 50 complete progressive pictures/s.** It has 50 interlaced fields per second, ordinarily 25 decoded pictures/s; 50p has 50 complete progressive pictures/s. Check the decoded picture rate on File, e.g. 25 fps (50i), not a nominal field rate in the container. Progressive (default) preserves the first field and reconstructs missing lines, producing one progressive picture for each decoded source picture with the same annotation ID. For a 25-picture/s 50i source, 1× produces 25p and 2× produces 50p (the same source samples played twice as fast, not interpolation or recovery of the second field).
+
+Keep source fields requires compatible field order, encoder and crop. Current constraints include libx264, no expanded canvas, even crop top and crop height divisible by four. If unsupported, choose Progressive or adjust the encoder/crop. Do not force a combination that cannot retain fields and annotation alignment.
+
+**Verify:** first export a short section with movement, keyframes and audio if available. Check source-picture IDs against boxes, tracks and manual points, and inspect output timestamps, duration and `.timing.json`. Check VFR intervals, not just average FPS; separately test audio synchronization, the last picture duration and joining disjoint ranges. Historical annotation-only timebases may be unreliable; see [Chapter 16](16_Output_Data_Analysis_Guide.md). Preview speed is not the scientific timebase.
 
 ## 1.7 Check Order for Common Problems
 

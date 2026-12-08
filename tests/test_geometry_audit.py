@@ -763,6 +763,21 @@ class GeometryGuiTests(unittest.TestCase):
         window.restore_camera_state(saved)
         self.assertAlmostEqual(window.trail_camera_motion().matrix(3)[0, 2], .44)
 
+    def test_camera_table_edits_preserve_fractional_points_and_deltas(self):
+        window = self.window
+        window.session.width, window.session.height = 100, 100
+        window.reset_project_camera_controls()
+        window.load_camera_motion_from_working_df(compact_override=dict(
+            enabled=True, model='translation', anchor_count=1, geometry_engine_version=CAMERA_ENGINE_V2,
+            keyframes={'1': [[20.17, 10.2]], '5': [[21.05, 10.2]]}))
+        window.update_camera_motion_table()
+        table = window.camera_motion_table
+        table.item(0, 1).setText('21.25, 10.75')
+        np.testing.assert_allclose(window.camera_motion_keyframes[5][0], [21.25, 10.75])
+        table.item(1, 1).setText('0.37, -0.125')
+        np.testing.assert_allclose(window.camera_motion_keyframes[5][0], [20.54, 10.075])
+        np.testing.assert_allclose(window.compact_camera_state()['keyframes']['5'][0], [20.54, 10.075])
+
     def test_new_project_review_is_used_by_canvas_and_roundtrips(self):
         window = self.window
         window.session.width, window.session.height = 100, 100
@@ -855,6 +870,31 @@ class GeometryGuiTests(unittest.TestCase):
         with patch.object(window, 'camera_canvas_geometry', return_value=None):
             matrix = window.camera_reference_matrix(2, 3, expanded=True)
             np.testing.assert_allclose(matrix[:2, 2], [5.5, 0.])
+
+    def test_pin_bar_uses_actual_geometry_reference_and_preserves_raw_observations(self):
+        w = self.window
+        w.session.width, w.session.height, w.session.total_frames = 320, 240, 12
+        w.load_camera_motion_from_working_df(compact_override=dict(enabled=True, model='translation',
+            anchor_count=1, geometry_engine_version=CAMERA_ENGINE_V2,
+            keyframes={'10': [[20., 20.]], '12': [[26., 24.]]}))
+        w.current_frame = 12
+        w.begin_scale_edit()
+        evidence = [dict(frame=12, source_px=[50.,60.]),dict(frame=12,source_px=[100.,60.]),
+                    dict(frame=12,source_px=[150.,60.])]
+        w.scale_pending_bars = [dict(id='L1',points=[[50.,60.],[100.,60.],[150.,60.]],
+            raw_click_points=[[50.,60.],[100.,61.],[150.,60.]], raw_observations=evidence,
+            reference_frame=12, placement_frame=12,segments_cm=[5.,5.])]
+        w.scale_pending_constraints = []
+        w.scale_pending_space = 'source'
+        with patch.object(w,'camera_expanded_canvas_enabled',return_value=True):
+            self.assertTrue(w.can_pin_scale_bar())
+            w.pin_scale_bar()
+            bar=w.scale_pending_bars[0]
+            self.assertEqual(bar['reference_frame'],10)
+            np.testing.assert_allclose(bar['points'],[[44.,56.],[94.,56.],[144.,56.]])
+            np.testing.assert_allclose(bar['raw_click_points'],[[44.,56.],[94.,57.],[144.,56.]])
+            self.assertEqual(bar['raw_observations'],evidence)
+        w.cancel_scale_edit()
 
     def test_disabling_camera_keeps_clicks_and_display_in_source_pixels(self):
         window = self.window

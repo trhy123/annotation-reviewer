@@ -27,7 +27,34 @@ def geometry_fingerprint(value):
     return hashlib.sha256(payload.encode('ascii')).hexdigest()
 
 
-def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibility'):
+def resolve_analysis_timeline(metadata, camera_review=None, *, confirmed_cfr_fps=None):
+    """Select the analysis clock without changing a saved spatial transform."""
+    video = metadata.get('info_video') or {}
+    # A saved Camera review may contain only a nominal FPS while a newer,
+    # independently verified source timeline contains decoded-picture PTS.
+    # This affects analysis timestamps, not the saved Camera transform itself.
+    review_timeline = (camera_review or {}).get('timeline') or {}
+    source_timeline = metadata.get('geometry_timeline') or video.get('geometry_timeline') or {}
+    timeline = dict(review_timeline if review_timeline.get('pts_us') else
+                    source_timeline if source_timeline.get('pts_us') else
+                    review_timeline or source_timeline)
+    times = timeline.get('pts_us') or []
+    fps = float(timeline.get('fps') or video.get('fps') or metadata.get('fps') or 0.)
+    timestamp_source = 'pts' if times else 'fps_derived' if fps > 0 else 'frame_index'
+    if confirmed_cfr_fps is not None:
+        rate = float(confirmed_cfr_fps)
+        if not np.isfinite(rate) or rate <= 0:
+            raise ValueError('Confirmed decoded-picture FPS must be finite and positive.')
+        if not times:
+            fps = rate
+            timestamp_source = 'user_confirmed_cfr'
+    timeline.update(fps=fps if np.isfinite(fps) and fps > 0 else 0.,
+                    timestamp_source=timestamp_source,
+                    rate_verified=timestamp_source in ('pts', 'user_confirmed_cfr'))
+    return timeline
+
+
+def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibility', confirmed_cfr_fps=None):
     """Map source centres once. Raw observations are authoritative in both file formats."""
     from core.scale_calibration import ruler_axis_positions
 
@@ -51,9 +78,8 @@ def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibi
         scale_error = 'missing_source_scale_reference'
     elif expected and expected != camera_hash:
         scale_error = 'stale_scale_camera_binding'
-    timeline = (motion.review or {}).get('timeline') or metadata.get('geometry_timeline') or {}
-    fps = float(timeline.get('fps') or video.get('fps') or metadata.get('fps') or 0.)
-    times = timeline.get('pts_us') or []
+    timeline = resolve_analysis_timeline(metadata, motion.review, confirmed_cfr_fps=confirmed_cfr_fps)
+    fps, times = timeline['fps'], timeline.get('pts_us') or []
     roi_frames = {line['reference_frame'] for line in cal.get('lines', ()) if 'reference_frame' in line}
     if motion.samples and len(roi_frames) > 1:
         scale_error = 'incompatible_scale_reference_frames'
@@ -187,7 +213,7 @@ def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibi
     contract = dict(version=3, unit=unit, coordinate_unit=unit, coordinate_dimension=dimension, space=space,
                     pixel_columns_space='camera_stabilized_reference', analysis_pixel_space='origin_relative', markers=markers, ruler_datum=datum,
                     camera_engine=motion.key, camera_evidence_sha256=camera_hash, scale=evidence,
-                    timeline=dict(timeline, timestamp_source='pts' if times else 'fps_derived' if fps > 0 else 'frame_index'),
+                    timeline=timeline,
                     geometry_reference_frame=motion.reference_frame,
                     frame_quality=quality, camera_review=motion.review,
                     camera_model=motion.reviewed_model() if motion.review and motion.samples else camera.get('model'),

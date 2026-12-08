@@ -65,6 +65,13 @@ For a Coordinate or Box ID row with configurable style, click **Style** or doubl
 
 You can also enter characters and short labels such as `+`, `×`, `★`, `H`, or `Hive`. Those are drawn with the system font, so the available glyphs depend on the font. The analysis boundaries and Capture have fixed timeline symbols `【`, `】`, and `↑`, which also appear in the style preview.
 
+### 11.3.2 Use Origin, Hive and direction observations together
+
+1. In **Edit → Markers**, set **Origin** at a stable point on the measurement plane. Enable **Axis** in Display. A point outside the measurement rectangle can still be (0, 0) on a valid projection branch.
+2. Leave **Hive** referencing Origin when they coincide. Otherwise set Hive to the actual entrance in a clear frame and verify that the axis stays at Origin.
+3. Add other fixed Reference Markers in **Types**, such as a platform edge. They record position by default. If a bearing relative to the platform edge is needed, add an optional direction line when its endpoint is clearly visible. The line is only a bearing reference and does not create another coordinate system. Step through the frames to check it and verify `direction_status` in the export.
+4. Move Origin, observe how all global target and marker coordinates change, then undo. Pair distances should remain stable under the same geometry. When changing Origin or the Camera reference frame in a historical project, create a new geometry revision and save a separate SQLite while retaining the original coordinate contract.
+
 ## 11.4 Standard Procedure
 
 1. **Correct key subjects' annotations.** Review the sequence, confirm the hornet and honeybee identities, and fix missing or duplicate boxes and ID switches before recording role IDs.
@@ -166,10 +173,3 @@ Once either QC field is `1` or `0`, confirmation checks any enabled reviewer fie
 **Sync: From / To** reads from or writes to the current Boutlist row. Configure mappings in Display → Boutlist fields → Edit sync fields. Use the marker’s Internal field as the mapping key. A coordinate column can contain the coordinates with their placement frame or a reference. Hive also supports the existing nest coordinate and placement-frame columns. The sync dialog lists missing mappings, missing columns, and invalid values. Other available values can still be synchronized. After saving, reopen the file and verify the markers and events.
 
 Markers synchronization with Boutlist handles only mapped fields whose columns actually exist; absent columns do not clear current identities, verification, or Camera states. Differences in numeric storage precision are not treated as conflicts; a simple `scale_px_per_cm` summary does not replace existing complete Scale calibration. See [Scale](09_Scale_Operations.md) for editing and reviewing a complete calibration and [Boutlist](13_Creating_and_Using_a_Boutlist.md#135-opening-and-synchronization-procedure) for field and comparison rules.
-
-## 11.9 Use Origin, Hive and direction observations together
-
-1. In **Edit → Markers**, set **Origin** at a stable point on the measurement plane. Enable **Axis** in Display. A point outside the measurement rectangle can still be (0, 0) on a valid projection branch.
-2. Leave **Hive** referencing Origin when they coincide. Otherwise set Hive to the actual entrance in a clear frame and verify that the axis stays at Origin.
-3. Add other fixed Reference Markers in **Types**, such as a platform edge. They record position by default. If a bearing relative to the platform edge is needed, add an optional direction line when its endpoint is clearly visible. The line is only a bearing reference and does not create another coordinate system. Step through the frames to check it and verify `direction_status` in the export.
-4. Move Origin, observe how all global target and marker coordinates change, then undo. Pair distances should remain stable under the same geometry. When changing Origin or the Camera reference frame in a historical project, create a new geometry revision and save a separate SQLite while retaining the original coordinate contract.

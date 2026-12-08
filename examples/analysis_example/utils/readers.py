@@ -61,14 +61,19 @@ def _metadata_sqlite(path: Path, *, metadata_only=False):
     return df, meta
 
 
-def _register(df, metadata, scale_mode):
+def _geometry_import_path():
     # The example can also be launched from its own folder.
     import sys
     root = str(Path(__file__).resolve().parents[3])
     if root not in sys.path:
         sys.path.insert(0, root)
+
+
+def _register(df, metadata, scale_mode, *, confirmed_cfr_fps=None):
+    _geometry_import_path()
     from core.annotation_geometry import registered_annotation_rows
-    columns, metadata['metric_coordinate_contract'] = registered_annotation_rows(df, metadata, scale_mode=scale_mode)
+    columns, metadata['metric_coordinate_contract'] = registered_annotation_rows(df, metadata, scale_mode=scale_mode,
+        confirmed_cfr_fps=confirmed_cfr_fps)
     return df.assign(**columns)
 
 
@@ -79,7 +84,7 @@ def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None, register
     df, meta = _metadata_sqlite(path)
     if registered and (meta.get('scale_calibration') is not None or meta.get('scale_px_per_cm') is not None
                        or meta.get('camera_anchor_keyframes')):
-        df = _register(df, meta, scale_mode)
+        df = _register(df, meta, scale_mode, confirmed_cfr_fps=fps if assume_cfr else None)
     return normalize_rows(df, meta, source_format="annotation_reviewer_sqlite", source_path=path,
                           assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin,
                           include_extrapolated=include_extrapolated)
@@ -123,14 +128,39 @@ def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_orig
     basis = meta.get('metric_coordinate_contract') or (video.get('metric_coordinate_contract') if isinstance(video, dict) else None)
     bound = 'metric_contract_id' in df or isinstance(basis, dict) and basis.get('version') in (2, 3)
     saved = meta.get('scale_calibration')
-    directional = (isinstance(saved, dict) and saved.get('type') in ('projective_1d', 'ruler_1d', 'scale_evidence')
-                   and saved.get('dimension_intent') != '1d_only')
-    if bound and directional:
+    _geometry_import_path()
+    from core.scale_calibration import needs_directional_scale_compatibility
+    directional = needs_directional_scale_compatibility(saved)
+    explicit_clock = (assume_cfr and fps is not None and isinstance(basis, dict)
+                      and not (basis.get('timeline') or {}).get('pts_us'))
+    if bound and (directional or explicit_clock):
         _registered_coordinates(df, basis, meta)
-        if (basis.get('scale_resolution') or {}).get('policy', 'saved') != scale_mode:
-            df = _register(df, meta, scale_mode)
+        # Re-resolve historical directional evidence when the spatial policy
+        # requires it. A pure clock correction must not change saved spatial
+        # coordinates or turn an old Hive-relative contract into Origin-relative.
+        spatial_change = directional and (scale_mode == 'analysis_compatibility' or
+            (basis.get('scale_resolution') or {}).get('policy', 'saved') != scale_mode)
+        if spatial_change:
+            df = _register(df, meta, scale_mode, confirmed_cfr_fps=fps if assume_cfr else None)
+        elif explicit_clock:
+            from core.annotation_geometry import resolve_analysis_timeline
+            timeline = resolve_analysis_timeline(meta, (meta.get('camera_anchor_keyframes') or {}).get('review'),
+                                                 confirmed_cfr_fps=fps)
+            frames = pd.to_numeric(df['frame'], errors='coerce').to_numpy(float)
+            good = np.isfinite(frames) & (frames >= 1) & (frames == np.floor(frames))
+            clock = np.full(len(df), np.nan)
+            times = timeline.get('pts_us') or []
+            if times:
+                good &= frames <= len(times)
+                clock[good] = np.asarray(times)[frames[good].astype(int) - 1]
+            else:
+                clock[good] = np.rint((frames[good] - 1) * 1e6 / timeline['fps'])
+            revised = dict(basis, timeline=timeline)
+            revised['id'] = _coordinate_fingerprint({key: value for key, value in revised.items() if key != 'id'})
+            meta['metric_coordinate_contract'] = revised
+            df = df.assign(geometry_time_us=clock, metric_contract_id=revised['id'])
     elif not bound and (saved is not None or meta.get('scale_px_per_cm') is not None or meta.get('camera_anchor_keyframes')):
-        df = _register(df, meta, scale_mode)
+        df = _register(df, meta, scale_mode, confirmed_cfr_fps=fps if assume_cfr else None)
     return normalize_rows(df, meta, source_format="annotation_reviewer_csv", source_path=path,
                           assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin,
                           include_extrapolated=include_extrapolated)

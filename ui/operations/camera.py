@@ -2292,11 +2292,11 @@ class OperationsCameraMixin:
                 ):
                     self.update_camera_motion_table()
                     return
-                pair = (int(base_points[anchor_idx][0] + pair[0]), int(base_points[anchor_idx][1] + pair[1]))
+                pair = self.camera_geometry_point(base_points[anchor_idx][0] + pair[0], base_points[anchor_idx][1] + pair[1])
             while len(points) <= anchor_idx:
                 points.append(None)
             if kind == "anchor" or points[anchor_idx] is not None:
-                points[anchor_idx] = (int(pair[0]), int(pair[1]))
+                points[anchor_idx] = self.camera_geometry_point(*pair)
                 self.camera_motion_keyframes[old_frame] = points
             else:
                 self.update_camera_motion_table()
@@ -2357,7 +2357,7 @@ class OperationsCameraMixin:
                     cumulative_dx += float(shift_xy[0] * scale_x)
                     cumulative_dy += float(shift_xy[1] * scale_y)
                     if math.hypot(cumulative_dx - last_key_dx, cumulative_dy - last_key_dy) >= threshold:
-                        shifted = [(int(round(x + cumulative_dx)), int(round(y + cumulative_dy))) for x, y in (base_points or self.default_camera_anchor_points())]
+                        shifted = [self.camera_geometry_point(x + cumulative_dx, y + cumulative_dy) for x, y in (base_points or self.default_camera_anchor_points())]
                         keyframes[frame_id] = self.normalise_camera_points(shifted)
                         last_key_dx = cumulative_dx
                         last_key_dy = cumulative_dy
@@ -2368,7 +2368,7 @@ class OperationsCameraMixin:
                     if progress.wasCanceled():
                         return
             if frame_id > 1 and base_points is not None and (frame_id not in keyframes) and math.hypot(cumulative_dx, cumulative_dy) >= threshold:
-                shifted = [(int(round(x + cumulative_dx)), int(round(y + cumulative_dy))) for x, y in base_points]
+                shifted = [self.camera_geometry_point(x + cumulative_dx, y + cumulative_dy) for x, y in base_points]
                 keyframes[frame_id] = self.normalise_camera_points(shifted)
             progress.setValue(total)
             if keyframes:
