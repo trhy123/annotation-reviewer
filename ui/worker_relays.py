@@ -3,6 +3,16 @@ from app.i18n import tr
 from PySide6.QtCore import QObject
 from PySide6.QtCore import Signal
 from PySide6.QtCore import Slot
+from PySide6.QtCore import QTimer
+from shiboken6 import isValid
+
+
+def defer_open_window_callback(window, delay_ms, callback):
+    """Deliver an optional follow-up only while its owning window remains open."""
+    def deliver():
+        if isValid(window) and not getattr(window, '_closing', False):
+            callback()
+    QTimer.singleShot(delay_ms, window, deliver)
 
 
 class AnnotationSaveGuiRelay(QObject):
@@ -13,6 +23,11 @@ class AnnotationSaveGuiRelay(QObject):
     cancelled = Signal()
     finished = Signal(object)
     failed = Signal(str)
+    threadFinished = Signal()
+
+    @Slot()
+    def accept_thread_finished(self) -> None:
+        self.threadFinished.emit()
 
     @Slot()
     def accept_snapshot_ready(self) -> None:

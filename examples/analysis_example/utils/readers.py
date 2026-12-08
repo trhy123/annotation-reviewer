@@ -69,9 +69,28 @@ def _geometry_import_path():
         sys.path.insert(0, root)
 
 
+def _validate_scale_mode(mode):
+    # Fitting belongs to an explicit Reviewer/upgrade action, never a Reader.
+    if mode not in ('analysis_compatibility', 'saved'):
+        raise ValueError('Analysis readers only load saved Scale results; use the upgrade planner to fit a candidate.')
+
+
+def _scale_read_resolution(metadata, scale_mode):
+    _geometry_import_path()
+    from core.scale_calibration import resolve_effective_scale_calibration
+    video = metadata.get('info_video') or {}
+    camera = metadata.get('camera_anchor_keyframes') or {}
+    _, resolution = resolve_effective_scale_calibration(metadata.get('scale_calibration'),
+        metadata.get('scale_px_per_cm'), mode=scale_mode,
+        image_size=video.get('size') or (video.get('width'), video.get('height')),
+        camera_active=bool(camera.get('enabled', bool(camera.get('keyframes'))) and camera.get('keyframes')))
+    return resolution
+
+
 def _register(df, metadata, scale_mode, *, confirmed_cfr_fps=None):
     _geometry_import_path()
     from core.annotation_geometry import registered_annotation_rows
+    metadata.pop('analysis_scale_resolution', None)
     columns, metadata['metric_coordinate_contract'] = registered_annotation_rows(df, metadata, scale_mode=scale_mode,
         confirmed_cfr_fps=confirmed_cfr_fps)
     return df.assign(**columns)
@@ -79,7 +98,8 @@ def _register(df, metadata, scale_mode, *, confirmed_cfr_fps=None):
 
 def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None, registered=True,
                 include_extrapolated=False, scale_mode='analysis_compatibility'):
-    """Read an Annotation Reviewer result DB using a read-only SQLite connection."""
+    """Read saved model parameters using a read-only connection; never fit Scale."""
+    _validate_scale_mode(scale_mode)
     path = Path(path)
     df, meta = _metadata_sqlite(path)
     if registered and (meta.get('scale_calibration') is not None or meta.get('scale_px_per_cm') is not None
@@ -93,7 +113,8 @@ def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None, register
 
 def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_origin=None,
              include_extrapolated=False, scale_mode='analysis_compatibility'):
-    """Read Reviewer CSV and optional <stem>.metadata.json sidecar."""
+    """Read Reviewer CSV and optional sidecar without fitting Scale evidence."""
+    _validate_scale_mode(scale_mode)
     path = Path(path)
     sidecar = Path(metadata_path) if metadata_path else path.with_suffix(".metadata.json")
     meta = {}
@@ -130,8 +151,6 @@ def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_orig
     bound = 'metric_contract_id' in df or isinstance(basis, dict) and basis.get('version') in (2, 3)
     saved = meta.get('scale_calibration')
     _geometry_import_path()
-    from core.scale_calibration import needs_directional_scale_compatibility
-    directional = needs_directional_scale_compatibility(saved)
     if bound:
         _registered_coordinates(df, basis, meta)
         from core.annotation_geometry import resolve_analysis_timeline
@@ -142,14 +161,16 @@ def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_orig
         )
         clock_change = (timeline['timestamp_source'] in ('pts', 'user_confirmed_cfr')
                         and timeline != saved_clock)
-        # Re-resolve historical directional evidence when the spatial policy
-        # requires it. A pure clock correction must not change saved spatial
-        # coordinates or turn an old Hive-relative contract into Origin-relative.
-        spatial_change = directional and (scale_mode == 'analysis_compatibility' or
-            (basis.get('scale_resolution') or {}).get('policy', 'saved') != scale_mode)
-        if spatial_change:
-            df = _register(df, meta, scale_mode, confirmed_cfr_fps=fps if assume_cfr else None)
-        elif clock_change:
+        # A historical runtime-derived CSV does not contain a committed Scale
+        # fit merely because it contains registered coordinates. Flag the
+        # analysis admission without replacing its historical numeric rows.
+        # Explicit saved replay keeps the already validated stored coordinates.
+        meta.pop('analysis_scale_resolution', None)
+        if scale_mode != 'saved':
+            resolution = _scale_read_resolution(meta, scale_mode)
+            if resolution.get('status') == 'needs_scale_upgrade':
+                meta['analysis_scale_resolution'] = resolution
+        if clock_change:
             frames = pd.to_numeric(df['frame'], errors='coerce').to_numpy(float)
             good = np.isfinite(frames) & (frames >= 1) & (frames == np.floor(frames))
             clock = np.full(len(df), np.nan)
@@ -193,7 +214,9 @@ def _registered_coordinates(rows, basis, metadata):
     camera_evidence = {key: camera[key] for key in ('enabled', 'keyframes', 'model', 'threshold', 'anchor_count',
                        'geometry_engine_version', 'review') if key in camera}
     # Old contracts and the v1/v2 review policies used the earlier fingerprint.
-    if 'extrapolation_policy' in basis and (camera.get('review') or {}).get('policy') == 'roi-reviewed-auto-v3':
+    _geometry_import_path()
+    from core.camera_geometry import KEYFRAME_REVIEW_POLICIES
+    if 'extrapolation_policy' in basis and (camera.get('review') or {}).get('policy') in KEYFRAME_REVIEW_POLICIES:
         camera_evidence['geometry_reference_frame'] = camera.get('geometry_reference_frame') or min(
             (int(k) for k, points in camera.get('keyframes', {}).items() if any(p is not None for p in points)),
             default=1)
@@ -202,6 +225,12 @@ def _registered_coordinates(rows, basis, metadata):
             or basis['camera_evidence_sha256'] != _coordinate_fingerprint(
                 camera_evidence if enabled and camera_evidence.get('keyframes') else {})):
         raise ValueError('The Camera or Scale evidence has changed since registration.')
+    if basis.get('camera_solution_sha256') is not None:
+        _geometry_import_path()
+        from core.camera_solution import analysis_camera_motion
+        motion = analysis_camera_motion(camera)
+        if motion.solution_sha256 != basis['camera_solution_sha256']:
+            raise ValueError('The saved Camera solution has changed since registration.')
     if basis['version'] == 3:
         if basis['marker_evidence_sha256'] != _coordinate_fingerprint(metadata.get('info_points') or {}):
             raise ValueError('The marker evidence has changed since registration.')
@@ -238,6 +267,8 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
     if not registered and len({"x_cm", "y_cm"} & set(out.columns)) == 1:
         raise ValueError("Physical coordinates must provide both x_cm and y_cm.")
     physical = _registered_coordinates(out, basis, metadata) if registered else False
+    needs_scale_upgrade = registered and (basis.get('scale_status') == 'needs_scale_upgrade' or
+        (metadata.get('analysis_scale_resolution') or {}).get('status') == 'needs_scale_upgrade')
     if physical:
         statuses = ['valid', 'extrapolated'] if include_extrapolated else ['valid']
         usable = out.metric_status.isin(statuses)
@@ -289,6 +320,8 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
         group = [name for name in ('class', 'track_id') if name in out]
         out = out.sort_values([*group, 'frame'], kind='stable')
         valid = np.isfinite(out.ruler_s_cm) & out.track_id.notna() & ~out.duplicated([*group, 'frame'], keep=False)
+        if needs_scale_upgrade:
+            valid &= False
         if 'analysis_keep' in out:
             valid &= pd.to_numeric(out.analysis_keep, errors='coerce').ne(0)
         out['point_valid'] = valid
@@ -310,6 +343,11 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
         out['ruler_direction'] = np.sign(step)
         out['ruler_reversal'] = (out.ruler_direction * tracks.ruler_direction.shift()).lt(0)
 
+    if needs_scale_upgrade:
+        # Raw pixels remain available for inspection, but cannot enter a
+        # physical-coordinate pipeline as if an uncommitted fit were saved.
+        out['point_valid'] = False
+        out.attrs['scale_upgrade_required'] = True
     out.attrs["metadata"] = metadata
     out.attrs["time_basis"] = time_basis
     out.attrs["calibration"] = metadata.get("scale_calibration", video.get("scale_calibration") if isinstance(video, dict) else None)
@@ -320,6 +358,8 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
         extrapolated = out.metric_status.eq('extrapolated')
         out.loc[extrapolated & out.point_valid, 'analysis_admission'] = 'included_extrapolated'
         out.loc[extrapolated & ~out.point_valid, 'analysis_admission'] = 'excluded_extrapolated'
+        if needs_scale_upgrade:
+            out['analysis_admission'] = 'excluded_needs_scale_upgrade'
         out.attrs['analysis_geometry_qc'] = dict(
             include_extrapolated=bool(include_extrapolated),
             included=int(out.point_valid.sum()), excluded=int((~out.point_valid).sum()),

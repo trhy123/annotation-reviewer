@@ -2040,8 +2040,9 @@ class _VideoCanvasMixin:
     def draw_scale_bar_overlay(self, painter: QPainter) -> None:
         if not self.scale_bar_overlay_visible or self.picture_size is None:
             return
-        blue = QColor(0, 0, 255)
         for bar in self.scale_bar_overlay:
+            severity = bar.get('review_severity')
+            blue = QColor(239, 83, 80) if severity == 'error' else QColor(255, 167, 38) if severity == 'warning' else QColor(0, 0, 255)
             points = [
                 (safe_float(point[0], math.nan), safe_float(point[1], math.nan))
                 for point in list(bar.get("points", []) or [])
@@ -2078,6 +2079,11 @@ class _VideoCanvasMixin:
                 for a,b in zip(outline_pts, outline_pts[1:]+outline_pts[:1]):
                     painter.drawLine(a,b)
 
+            if bar.get('review_label'):
+                label = bar['review_label'] + (' !' if severity in ('error', 'warning') else '')
+                at = QPoint(int((first.x() + last.x()) / 2 + nx * 22), int((first.y() + last.y()) / 2 + ny * 22))
+                self.draw_outlined_text(painter, at, label, blue, size=12, weight=700,
+                                        outline=QColor(0, 0, 0, 220), outline_width=2)
             painter.setPen(QPen(blue, 3.0, Qt.PenStyle.SolidLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             for left, right in zip(widget_points[:-1], widget_points[1:]):
@@ -2156,6 +2162,8 @@ class _VideoCanvasMixin:
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawEllipse(QRectF(point.x() - 6, point.y() - 6, 12, 12))
         for angle in self.scale_angle_overlay:
+            severity = angle.get('review_severity')
+            angle_color = QColor(239, 83, 80) if severity == 'error' else QColor(255, 167, 38) if severity == 'warning' else QColor(255, 255, 255, 220)
             raw_curve = list(angle.get("curve", []) or [])
             curve = [
                 self.video_to_widget_float(float(p[0]), float(p[1]))
@@ -2163,7 +2171,7 @@ class _VideoCanvasMixin:
                 if isinstance(p, (list, tuple)) and len(p) >= 2
             ]
             if len(curve) >= 2:
-                painter.setPen(QPen(QColor(255, 255, 255, 220), 1.0, Qt.PenStyle.SolidLine))
+                painter.setPen(QPen(angle_color, 2.5 if severity else 1.0, Qt.PenStyle.SolidLine))
                 for a, b in zip(curve[:-1], curve[1:]):
                     painter.drawLine(a, b)
             label_raw = angle.get("label_point")
@@ -2172,7 +2180,7 @@ class _VideoCanvasMixin:
                 wp = self.video_to_widget_float(float(label_raw[0]), float(label_raw[1]))
                 self.draw_outlined_text(
                     painter, QPoint(int(round(wp.x())), int(round(wp.y()))), label,
-                    QColor(255, 255, 255), size=10, weight=600,
+                    angle_color, size=10, weight=600,
                     outline=QColor(0, 0, 0, 210), outline_width=1,
                 )
 

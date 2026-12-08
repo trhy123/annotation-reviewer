@@ -1,5 +1,5 @@
 from __future__ import annotations
-from app.i18n import tr
+from app.i18n import join_text, tr
 from PySide6.QtCore import QTimer, Qt
 from ui.help_text import help_message, set_help
 from PySide6.QtGui import QColor
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QMessageBox
 from ui.widgets import QPushButton
 from core.camera_geometry import camera_geometry_fingerprint, inverse_camera_matrices, transform_points_homography
 from core.display_settings import opacity_percent_to_qt_alpha
+from core.scale_binding import fixed_source_scale_binding
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 from core.scale_calibration import bar_point_at_cm
@@ -279,7 +280,7 @@ class OperationsScaleMixin:
             return False
         saved = calibration.get('camera_geometry_fingerprint')
         if saved is not None:
-            return saved != self.scale_camera_fingerprint()
+            return saved != self.scale_camera_fingerprint() and fixed_source_scale_binding(calibration) is None
         lines = calibration.get('lines', ())
         if not any(line.get('raw_observations') for line in lines):
             return False
@@ -579,6 +580,12 @@ class OperationsScaleMixin:
         reference_pose = motion.matrix(reference)
         if not np.isfinite(inverse_camera_matrices([reference_pose], strict=True)).all():
             return cal, False
+        if fixed_source_scale_binding(cal) is not None:
+            # Reuse the original source-picture mapping; do not refit or rotate
+            # it merely because the route from other frames has changed.
+            fitted = copy.deepcopy(cal)
+            fitted['camera_geometry_fingerprint'] = camera_geometry_fingerprint(camera)
+            return fitted, True
         timeline = self.geometry_timeline()
         lines = []
         for line in cal['lines']:
@@ -758,7 +765,7 @@ class OperationsScaleMixin:
         n_lengths = safe_int(diag.get("length_count"), 0) or 0
         n_angles = safe_int(diag.get("angle_count"), 0) or 0
         condition = str(diag.get("condition", "—") or "—")
-        self.scale_condition_label.setText(tr('Condition: {v0}', v0=(condition)))
+        self.scale_condition_label.setText(tr('Condition: {v0}', v0=tr(condition)))
         if self.scale_revision_stale(calibration):
             need = "Camera evidence changed. Review and apply Scale again."
         elif typ == "ruler_1d":
@@ -776,12 +783,12 @@ class OperationsScaleMixin:
                     if diag.get('fit_status') == 'exploratory_fixed_field'
                     else 'legacy local field; review incompatible or missing planar constraints')
         elif typ == "uniform" and ar < 3:
-            extra = f"full affine: +{3-ar} independent constraint"
+            extra = tr('Full affine: {count} more independent constraints', count=3-ar)
             if ar >= 1:
-                extra += " (another direction length or a real angle)"
-            need = f"none for current approximation; {extra}"
+                extra = join_text(' ', [extra, tr('(another direction length or a real angle)')])
+            need = tr('Current model is complete; optional upgrade: {detail}', detail=extra)
         elif typ == "affine" and hr < 5:
-            need = f"none for current affine model; homography: +{5-hr} independent projective constraint (optional)"
+            need = tr('Current affine model is complete; Homography needs {count} more independent projective constraints (optional)', count=5-hr)
         elif condition in {"Poor", "Degenerate"}:
             need = "none required; adding another direction/position would improve numerical conditioning"
         else:
@@ -797,7 +804,7 @@ class OperationsScaleMixin:
             help_message('operations.scale.diagnostic_4', v0=n_angles),
             help_message('operations.scale.diagnostic_5', v0=ar),
             help_message('operations.scale.diagnostic_6', v0=hr),
-            help_message('operations.scale.diagnostic_7', v0=condition),
+            help_message('operations.scale.diagnostic_7', v0=tr(condition)),
         ]
         for key in ('measurement_roi_px', 'field_domain_px', 'reviewed_roi_px'):
             if isinstance(calibration, dict) and calibration.get(key) is not None:
@@ -820,8 +827,9 @@ class OperationsScaleMixin:
         for model, candidate in diag.get('candidates', {}).items():
             reasons = candidate.get('rejection_reasons', [])
             if reasons:
-                details.append(f'{model.capitalize()} {candidate["rank"]}/{candidate["required_rank"]} — '
-                               + ', '.join(tr(candidate_labels.get(reason, reason)) for reason in reasons))
+                details.append(tr('{model} · Rank {rank}/{required} · {reason}', model=tr(model.capitalize()),
+                    rank=candidate['rank'], required=candidate['required_rank'],
+                    reason=join_text(', ', [tr(candidate_labels.get(reason, reason)) for reason in reasons])))
             for item in candidate.get('angle_residuals', []):
                 if 'error_deg' in item:
                     details.append(f'{model.capitalize()} · {item["line_a"]} / {item["line_b"]} · {item["error_deg"]:+.3f}°')
@@ -847,7 +855,7 @@ class OperationsScaleMixin:
         if math.isfinite(cv_max):
             details.append(help_message('operations.scale.diagnostic_15', v0=cv_max))
         details.append(help_message('operations.scale.diagnostic_10'))
-        tip = "\n".join(details)
+        tip = join_text("\n", details)
         set_help(self.scale_condition_label, tip)
         set_help(self.scale_metric_status_label, tip)
         set_help(self.scale_need_label, tip)
@@ -1710,7 +1718,7 @@ class OperationsScaleMixin:
 
         def refresh_image_label() -> None:
             value = self.scale_image_angle_deg(first, second, self.scale_angle_branch)
-            image_label.setText(tr(f"Image: {value:.2f}°" if math.isfinite(value) else "Image: —"))
+            image_label.setText(tr('Image: {value:.2f}°', value=value) if math.isfinite(value) else tr('Image: —'))
             self.refresh_scale_bar_overlay()
 
         def toggle_branch() -> None:
@@ -2033,7 +2041,10 @@ class OperationsScaleMixin:
     def refresh_scale_bar_overlay(self, *, interactive: bool = False) -> None:
         if not hasattr(self, "canvas"):
             return
-        visible = self.scale_calibration_page_visible() or self.preview_geometry() is not None
+        review_dialog = getattr(self, '_geometry_review_dialog', None)
+        reviewing = review_dialog is not None and review_dialog.owns_project()
+        visible = self.scale_calibration_page_visible() or self.preview_geometry() is not None or reviewing
+        highlights = review_dialog.review_highlights if reviewing else {}
         if hasattr(self, "pin_scale_bar_btn"):
             self.pin_scale_bar_btn.setEnabled(visible and self.can_pin_scale_bar())
         if not visible:
@@ -2121,6 +2132,8 @@ class OperationsScaleMixin:
                 "selected_point": selected_point[1] if selected_point is not None and selected_point[0] == line_index else None,
                 "selected_line": bool(line_index in selected_lines),
                 "line_id": str(line.get("id", f"L{line_index+1}")),
+                "review_severity": highlights.get(str(line.get('id', '')), ''),
+                "review_label": str(line.get('id', '')) if reviewing else '',
             })
 
         # Build angle overlays from committed/pending constraints.  The helper
@@ -2139,6 +2152,10 @@ class OperationsScaleMixin:
                 continue
             item = self.build_scale_angle_overlay(a, b, con, editing=False)
             if item is not None:
+                levels = [highlights.get(con.get('line_a')), highlights.get(con.get('line_b'))]
+                item['review_severity'] = 'error' if 'error' in levels else 'warning' if 'warning' in levels else ''
+                if item['review_severity']:
+                    item['label'] = f"{con['line_a']} ∠ {con['line_b']} · {item['label']}"
                 angle_overlays.append(item)
         if not interactive and self.scale_edit_active and len(self.scale_selected_lines) == 2:
             a, b = self.scale_selected_lines

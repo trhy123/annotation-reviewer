@@ -2466,6 +2466,25 @@ class AnnotationSession:
                       has_reviewed=True,
                       frame_numbering='decoded_order_1_based', confidence_scale='0..100',
                       coordinate_format='xywh_center_pixels', source_annotation=str(self.annotation_path or ''))
+        # This is an explicit editor save, unlike analysis/registered CSV reads.
+        # Persist final Camera poses here as well as in GUI save workers so a
+        # headless annotation edit has the same saved-result contract.
+        from core.camera_solution import editor_camera_frame_domain, freeze_camera_solution
+        camera = values.get('camera_anchor_keyframes', self.metadata.get('camera_anchor_keyframes'))
+        if camera is None and 'camera_anchor_keyframes' in export:
+            camera_values = export['camera_anchor_keyframes'].dropna().astype(str).str.strip()
+            camera_values = camera_values[camera_values != '']
+            if len(camera_values):
+                camera = json.loads(camera_values.iloc[0])
+        if isinstance(camera, dict):
+            has_anchors = any(any(point is not None for point in points) for points in camera.get('keyframes', {}).values())
+            if has_anchors or not camera.get('enabled', True):
+                count, count_source = editor_camera_frame_domain(
+                    camera, self.total_frames, values,
+                    source_count_verified=bool(getattr(self, 'video_frame_count_verified', False)),
+                    frame_values=pd.to_numeric(export['frame'], errors='coerce').dropna().tolist() if 'frame' in export else ())
+                camera = freeze_camera_solution(camera, count, frame_count_source=count_source)
+            values['camera_anchor_keyframes'] = camera
         entries = history_entries if history_entries is not None else list(getattr(self, 'persisted_history', [])) + [
             dict(time=c.created_at, op=c.op, ids='', frames='', details=c.describe(), undone=False)
             for c in self.commands]

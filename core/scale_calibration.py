@@ -40,8 +40,10 @@ _INPUT_TO_SCALE = "input_to_scale_px"
 FIXED_LOCAL_FIELD = 'fixed-local-field-v2'
 RULER_LINE = 'ruler-line-v2'
 SCALE_EVIDENCE = 'scale-evidence-v2'
+FIT_RESULT_VERSION = 'scale-fit-result-v1'
 HISTORICAL_DIRECTIONAL_MODELS = {'projective_1d', 'ruler_1d', 'scale_evidence'}
-ANALYSIS_CROSS_AXIS = 'analysis_compatibility_default_equal_cross_axis'
+ANALYSIS_CROSS_AXIS = 'analysis_compatibility_default_equal_cross_axis'  # historical source tag
+UPGRADE_CROSS_AXIS = 'upgrade_default_equal_cross_axis'
 CONFIRMED_CROSS_AXIS = 'user_confirmed_equal_cross_axis'
 MEASURED_CROSS_AXIS = 'measured_cross_axis'
 SCALE_REVIEW_VERSIONS = {'uniform-v2', FIXED_LOCAL_FIELD, RULER_LINE, SCALE_EVIDENCE, 'plane-v2', 'restricted-ruler-v2'}
@@ -1004,7 +1006,91 @@ def _cross_validate_matrix_lengths(
     return report
 
 
-def _candidate_report(fit, rank, required, length_tol, angle_tol, *, check_convergence=False):
+def _mapped_length_click_sigma(matrix, observation, click_sigma_px):
+    """Propagate independent endpoint click noise through the fitted map (cm)."""
+    points = np.asarray([observation['p0'], observation['p1']], dtype=float)
+    mapped = _apply_matrix(matrix, points)
+    vector = mapped[1] - mapped[0]
+    distance = float(np.linalg.norm(vector))
+    if not math.isfinite(distance) or distance <= 1e-12:
+        return math.inf
+    direction = vector / distance
+    jacobians = [_matrix_jacobian_px_to_cm(matrix, *point) for point in points]
+    if any(j is None for j in jacobians):
+        return math.inf
+    return float(click_sigma_px * math.sqrt(sum(np.square(direction @ j).sum() for j in jacobians)))
+
+
+def _mapped_angle_click_sigma(matrix, constraint, lookup, click_sigma_px):
+    """First-order angular uncertainty of two independently clicked line endpoints.
+
+    A projective map preserves a line's direction along its image. The angle
+    derivative of atan2 avoids the acos singularity at 0 and 180 degrees.
+    This is an observation-noise model, not a confidence interval for H.
+    """
+    variance = 0.
+    for key in ('line_a', 'line_b'):
+        points = np.asarray(lookup[constraint[key]]['points'], dtype=float)[[0, -1]]
+        mapped = _apply_matrix(matrix, points)
+        vector = mapped[1] - mapped[0]
+        norm2 = float(np.dot(vector, vector))
+        if not math.isfinite(norm2) or norm2 <= 1e-20:
+            return math.inf
+        derivative = np.array([-vector[1], vector[0]]) / norm2
+        for point in points:
+            jacobian = _matrix_jacobian_px_to_cm(matrix, *point)
+            if jacobian is None:
+                return math.inf
+            variance += float(np.square(derivative @ jacobian).sum())
+    return math.degrees(click_sigma_px * math.sqrt(variance))
+
+
+def _observation_review_limits(report, matrix, lengths, constraints, lines,
+                               click_sigma_px, length_tol, angle_tol):
+    """Use the stated tolerance floor OR propagated 3-sigma click error.
+
+    The previous fitter included click noise in its objective but discarded it
+    when applying a fixed angle cutoff. Keep tolerances as absolute review
+    floors; do not multiply the user's length/angle tolerance by three.
+    """
+    lookup = _line_lookup(lines)
+    reasons, normalized = [], []
+    for row, obs in zip(report.get('length_residuals', []), lengths):
+        sigma = _mapped_length_click_sigma(matrix, obs, click_sigma_px)
+        limit = max(length_tol * obs['cm'], 3. * sigma)
+        error = abs(row.get('error_cm', math.inf))
+        ratio = error / limit if math.isfinite(limit) and limit > 0 else math.inf
+        severity = 'error' if ratio > 1. else ('warning' if error > length_tol * obs['cm'] else 'ok')
+        row.update(propagated_click_sigma_cm=sigma if math.isfinite(sigma) else None,
+                   limit_cm=limit if math.isfinite(limit) else None, normalized_error=ratio if math.isfinite(ratio) else None,
+                   severity=severity, suspect_rulers=[row['line']] if severity != 'ok' else [])
+        normalized.append(ratio)
+        if severity == 'error':
+            reasons.append('maximum_length_residual')
+    for row, con in zip(report.get('angle_residuals', []), constraints):
+        sigma = _mapped_angle_click_sigma(matrix, con, lookup, click_sigma_px)
+        limit = max(angle_tol, 3. * sigma)
+        error = abs(row.get('error_deg', math.inf))
+        ratio = error / limit if math.isfinite(limit) and limit > 0 else math.inf
+        severity = 'error' if ratio > 1. else ('warning' if error > angle_tol else 'ok')
+        row.update(propagated_click_sigma_deg=sigma if math.isfinite(sigma) else None,
+                   limit_deg=limit if math.isfinite(limit) else None, normalized_error=ratio if math.isfinite(ratio) else None,
+                   severity=severity, suspect_rulers=[row['line_a'], row['line_b']] if severity != 'ok' else [])
+        normalized.append(ratio)
+        if severity == 'error':
+            reasons.append('maximum_angle_residual')
+    report['residual_policy'] = 'tolerance_floor_or_propagated_3sigma_click_v1'
+    worst = max(normalized, default=0.)
+    report['max_normalized_error'] = worst if math.isfinite(worst) else None
+    report['suspect_rulers'] = sorted({name for row in report.get('length_residuals', []) + report.get('angle_residuals', [])
+                                      for name in row.get('suspect_rulers', [])})
+    report['review_reasons'] = (['noise_tolerated_residual'] if any(
+        row.get('severity') == 'warning' for row in report.get('length_residuals', []) + report.get('angle_residuals', [])) else [])
+    return list(dict.fromkeys(reasons))
+
+
+def _candidate_report(fit, rank, required, length_tol, angle_tol, *, check_convergence=False,
+                      observation_context=None):
     reasons = []
     if rank < required:
         reasons.append('insufficient_rank')
@@ -1019,10 +1105,14 @@ def _candidate_report(fit, rank, required, length_tol, angle_tol, *, check_conve
             report[key] = value
     if fit["invalid_count"]:
         reasons.append('invalid_evidence_prediction')
-    if report.get('mean_abs_length_rel_error', math.inf) > length_tol:
-        reasons.append('mean_length_residual')
-    if report.get('max_abs_angle_error_deg', 0.) > angle_tol:
-        reasons.append('maximum_angle_residual')
+    if observation_context is None:
+        if report.get('mean_abs_length_rel_error', math.inf) > length_tol:
+            reasons.append('mean_length_residual')
+        if report.get('max_abs_angle_error_deg', 0.) > angle_tol:
+            reasons.append('maximum_angle_residual')
+    else:
+        reasons.extend(_observation_review_limits(report, *observation_context,
+                                                  length_tol, angle_tol))
     if check_convergence and not fit['converged']:
         reasons.append('solver_not_converged')
     return report
@@ -1337,6 +1427,203 @@ def calibration_diagnostics_from_parts(
     return out
 
 
+def _saved_run(value):
+    """Validate stored numerical coefficients without estimating them from clicks."""
+    if not isinstance(value, dict) or value.get('type') not in LINE_FIT_TYPES:
+        return None
+    try:
+        origin = np.asarray(value['origin_px'], dtype=float).reshape(2)
+        axis = np.asarray(value['unit_px'], dtype=float).reshape(2)
+        coeff = np.asarray(value['coeff'], dtype=float).reshape(3)
+        length = float(value['length_cm'])
+        a, b, c = coeff
+        if (not np.isfinite(np.r_[origin, axis, coeff, length]).all() or length <= 0
+                or abs(np.linalg.norm(axis) - 1.) > 1e-6 or a-b*c <= 0 or 1+c*length <= 1e-9):
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    return dict(copy.deepcopy(value), origin_px=origin.tolist(), unit_px=axis.tolist(),
+                coeff=coeff.tolist(), length_cm=length)
+
+
+def _saved_runs_from_lines(lines):
+    """Decode historical serialized line.fit records; never infer missing fits."""
+    result = []
+    for line in lines:
+        if line.get('role') == 'direction_only' or not _length_map(line):
+            continue
+        points = np.asarray(line['points'], dtype=float)
+        known = _length_map(line)
+        if set(known) != set(range(len(points)-1)):
+            return None
+        payload = line.get('fit')
+        if not isinstance(payload, dict):
+            return None
+        length = float(sum(known.values()))
+        direction = points[-1] - points[0]
+        span = float(np.linalg.norm(direction))
+        if span <= 1e-12:
+            return None
+        if payload.get('type') == 'uniform_1d':
+            coeff = [_finite_float(payload.get('scale_px_per_cm')), 0., 0.]
+        elif payload.get('type') == 'projective_1d':
+            coeff = payload.get('coeff')
+        else:
+            return None
+        decoded = _saved_run(dict(type=payload['type'], line_id=line['id'], start_point=0,
+            end_point=len(points)-1, origin_px=points[0].tolist(), unit_px=(direction/span).tolist(),
+            length_cm=length, coeff=coeff, point_indices=list(range(len(points)))))
+        if decoded is None:
+            return None
+        result.append(decoded)
+    return result or None
+
+
+def load_saved_calibration(value, fallback_scale_px_per_cm=math.nan):
+    """Load final Scale parameters only. No solver, model choice or evidence fit.
+
+    Historical matrices/scalars and complete serialized line fits can be replayed
+    directly. A raw-evidence-only payload requires an explicit Reviewer/upgrade
+    step; analysis never silently fits a replacement.
+    """
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            value = _finite_float(value)
+    numeric = _finite_float(value)
+    if math.isfinite(numeric) and numeric > 0:
+        return float(numeric)
+    if value is None or isinstance(value, dict) and not value:
+        numeric = _finite_float(fallback_scale_px_per_cm)
+        return float(numeric) if math.isfinite(numeric) and numeric > 0 else None
+    if not isinstance(value, dict):
+        return None
+    if value.get('geometry_engine_version') not in SCALE_REVIEW_VERSIONS | {None}:
+        return None
+    if value.get('fit_result_version') not in (None, FIT_RESULT_VERSION):
+        return None
+    out = copy.deepcopy(value)
+    model = out.get('type')
+    if model == 'scalar':
+        model = out['type'] = 'uniform'
+    if model not in set(MODEL_TYPES) | {'ruler_1d', 'scale_evidence'}:
+        return None
+    # Keep saved fit payloads while normalizing their descriptive observations.
+    # normalize_line discards historical line.fit, so restore that value explicitly.
+    lines = []
+    sealed = out.get('fit_result_version') == FIT_RESULT_VERSION
+    for index, raw in enumerate(out.get('lines', out.get('bars', [])) or []):
+        if not isinstance(raw, dict):
+            return None
+        if sealed:
+            # Evidence is immutable provenance, not something to straighten again
+            # while loading a committed solution (which would change its hash).
+            points = raw.get('points')
+            if not raw.get('id') or not isinstance(points, list) or len(points) < 2 or any(_point(p) is None for p in points):
+                return None
+            line = copy.deepcopy(raw)
+        else:
+            line = normalize_line(raw, fallback_id=f'L{index+1}')
+            if line is None:
+                return None
+            if isinstance(raw.get('fit'), dict):
+                line['fit'] = copy.deepcopy(raw['fit'])
+        lines.append(line)
+    out['lines'] = lines
+    if _INPUT_TO_SCALE in out:
+        try:
+            transform = np.asarray(out[_INPUT_TO_SCALE], dtype=float).reshape(3, 3)
+            if not np.isfinite(transform).all() or np.linalg.matrix_rank(transform) != 3:
+                return None
+        except (TypeError, ValueError):
+            return None
+    if model == 'uniform':
+        mean = _finite_float(out.get('mean'))
+        if not math.isfinite(mean) or mean <= 0:
+            return None
+        if (not out.get('fit_result_version') and out.get('range') is not None
+                and not np.allclose(out['range'], mean, rtol=1e-9, atol=1e-12)):
+            return None
+        out['mean'] = mean
+        out['matrix_px_to_cm'] = np.diag([1./mean, 1./mean, 1.]).tolist()
+    elif model in ('affine', 'homography'):
+        try:
+            matrix = np.asarray(out.get('matrix_px_to_cm', out.get('matrix')), dtype=float).reshape(3, 3)
+            if not np.isfinite(matrix).all() or np.linalg.matrix_rank(matrix) != 3:
+                return None
+            if out.get('geometry_engine_version') in {'plane-v2', 'restricted-ruler-v2'}:
+                _measurement_polygon(out.get('measurement_roi_px'))
+        except (TypeError, ValueError):
+            return None
+        out['matrix_px_to_cm'] = matrix.tolist()
+    elif model == 'scale_evidence':
+        pass
+    else:
+        runs_key = 'fitted_field_runs' if model == 'local_field' else 'fitted_line_runs'
+        stored = out.get(runs_key)
+        if stored is not None:
+            runs = [_saved_run(run) for run in stored] if isinstance(stored, list) else None
+            if not runs or any(run is None for run in runs):
+                return None
+        else:
+            # The historical unfixed field also mixed extra per-interval runs
+            # into multi-tick rulers. A lone line.fit does not persist all those
+            # final constituents; require an explicit upgrade, never rebuild them
+            # from clicks inside analysis.
+            if (model == 'local_field' and out.get('geometry_engine_version') != FIXED_LOCAL_FIELD
+                    and any(len(line.get('points', [])) > 2 and _length_map(line) for line in lines)):
+                return None
+            runs = _saved_runs_from_lines(lines)
+        if model == 'ruler_1d' and isinstance(out.get('ruler_fit'), dict):
+            ruler = _saved_run(out['ruler_fit'])
+            if ruler is None:
+                return None
+            runs = [ruler]
+        if not runs:
+            return None
+        out[runs_key] = runs
+        if model == 'ruler_1d':
+            if len(runs) != 1:
+                return None
+            ruler = dict(out.get('ruler_fit') or runs[0])
+            positive = np.asarray(out.get('positive_direction_px', ruler.get('positive_direction_px', [])), dtype=float)
+            sigma = _finite_float(out.get('click_sigma_px', ruler.get('click_sigma_px')))
+            if positive.shape != (2,) or not np.isfinite(positive).all() or sigma <= 0 or not math.isfinite(sigma):
+                return None
+            dot = float(positive @ np.asarray(runs[0]['unit_px']))
+            if abs(dot) < 1e-12:
+                return None
+            ruler.update(runs[0], axis_sign=float(np.sign(dot)), click_sigma_px=sigma,
+                         positive_direction_px=positive.tolist())
+            out['ruler_fit'] = ruler
+        if model == 'local_field' and out.get('geometry_engine_version') == FIXED_LOCAL_FIELD:
+            try:
+                rect = np.asarray(out['field_domain_px'], dtype=float).reshape(4)
+                anchor = np.asarray(out['field_anchor_px'], dtype=float).reshape(2)
+                softening = float(out['field_softening_px'])
+                if (not np.isfinite(np.r_[rect, anchor, softening]).all() or not (rect[2:] > rect[:2]).all()
+                        or not ((rect[:2] <= anchor) & (anchor <= rect[2:])).all() or softening <= 0):
+                    return None
+            except (KeyError, TypeError, ValueError):
+                return None
+    out['fit_result_version'] = FIT_RESULT_VERSION
+    out.setdefault('fit_engine_version', 'stored-parameters-replay-v1')
+    return _DerivedCalibration(out)
+
+
+def _json_numbers(value):
+    if isinstance(value, np.ndarray):
+        return [_json_numbers(item) for item in value.tolist()]
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, dict):
+        return {str(key): _json_numbers(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_json_numbers(item) for item in value]
+    return copy.deepcopy(value)
+
+
 def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) -> float | dict[str, Any] | None:
     if isinstance(value, _DerivedCalibration):
         return value
@@ -1354,6 +1641,8 @@ def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) 
     if math.isfinite(numeric) and numeric > 0:
         return float(numeric)
     if isinstance(value, dict):
+        if 'fit_result_version' in value:
+            return load_saved_calibration(value, fallback_scale_px_per_cm)
         engine = value.get('geometry_engine_version')
         if engine is not None and engine not in SCALE_REVIEW_VERSIONS:
             return None
@@ -1599,9 +1888,9 @@ def calibration_metric_evidence(value):
     }.get(version, {'uniform': 'uniform_scale_assumption', 'local_field': 'legacy_local_field',
                    'projective_1d': 'legacy_cross_scale_assumption'}.get(model, 'legacy_unreviewed'))
     validation_level = data.get('diagnostics', {}).get('validation_level')
-    if validation_level == 'conditional_minimum_constraints':
+    if validation_level in ('conditional_minimum_constraints', 'conditional_uncertain_validation'):
         quality = 'conditional_plane_constraints'
-    if data.get('cross_scale_source') == ANALYSIS_CROSS_AXIS:
+    if data.get('cross_scale_source') in {ANALYSIS_CROSS_AXIS, UPGRADE_CROSS_AXIS}:
         quality = 'conditional_legacy_first_tick'
     return dict(version=version, model=model, quality=quality,
                 fit_status=data.get('diagnostics', {}).get('fit_status', 'unreviewed'),
@@ -1629,7 +1918,8 @@ def _uniform_plane_candidate(lengths, constraints, lines, weights, length_tol, a
         .05, 4 * click_sigma / max(obs['pixel_length'] for obs in lengths))
     matrix = _uniform_matrix(lengths, weights)
     summary = _constraint_fit_summary(matrix, lengths, constraints, lines)
-    report = _candidate_report(dict(summary, converged=True, condition=1.), 1, 1, length_tol, angle_tol)
+    report = _candidate_report(dict(summary, converged=True, condition=1.), 1, 1, length_tol, angle_tol,
+        observation_context=(matrix, lengths, constraints, lines, click_sigma))
     if not independent:
         report['rejection_reasons'].append('insufficient_directional_evidence')
     report.update(domain_valid=True, matrix_px_to_cm=matrix.tolist(), objective='observation_uncertainty')
@@ -1637,27 +1927,42 @@ def _uniform_plane_candidate(lengths, constraints, lines, weights, length_tol, a
 
 
 def _validate_plane_rulers(model, lengths, angles, lines, weights, support, seed):
-    """Withhold every measured interval and angle associated with one ruler."""
+    """Withhold whole rulers; distinguish contradiction from weak prediction.
+
+    A minimum-size training set can fit its inputs exactly yet predict a removed
+    ruler very imprecisely. Dividing that error only by the removed observation's
+    noise falsely labels uncertainty as a conflicting measurement. Include the
+    local parameter sensitivity, report it separately, and reserve automatic
+    validation for sufficiently precise predictions. This linearized diagnostic
+    is conservative review evidence, not a calibrated confidence interval.
+    """
     ids = sorted({row['line_id'] for row in lengths} | {c[key] for c in angles for key in ('line_a', 'line_b')})
     length_rows, angle_rows, rulers, invalid = [], [], [], 0
+    skipped, uncertain = [], []
     if len(ids) > 12:
         ids = [ids[i] for i in np.linspace(0, len(ids) - 1, 12, dtype=int)]
     n = len(lengths)
     required = dict(uniform=1, affine=3, homography=5)[model]
     for ruler in ids:
-        length_held = np.array([row['line_id'] == ruler for row in lengths])
+        length_held = np.array([row['line_id'] == ruler for row in lengths], dtype=bool)
         angle_held = np.array([ruler in (row['line_a'], row['line_b']) for row in angles], dtype=bool)
         train = [row for row, held in zip(lengths, length_held) if not held]
         train_angles = [row for row, held in zip(angles, angle_held) if not held]
         if not train or len(train) + len(train_angles) < required:
+            skipped.append(dict(ruler_id=ruler, reason='insufficient_training_constraints'))
             continue
         train_weights = weights[~np.r_[length_held, angle_held]]
         if model == 'uniform':
             matrix = _uniform_matrix(train, train_weights)
+            # Derivative with respect to log(cm per normalized pixel).
+            design = np.asarray([row['px_per_cm'] * matrix[0, 0] for row in train])[:, None]
+            design *= train_weights[:len(train), None]
         else:
             design = _finite_difference_jacobian(seed, model, train, train_angles, lines) * train_weights[:, None]
             rank, condition, _ = _rank_condition(design, required)
             if _condition_label(condition, rank, required) not in ('Good', 'Weak'):
+                skipped.append(dict(ruler_id=ruler, reason='weak_training_design', rank=rank,
+                                    condition=float(condition) if math.isfinite(condition) else None))
                 continue
             fitted = _lm_fit(model, train, train_angles, lines, seed, weights=train_weights)
             if (not fitted['converged']
@@ -1665,6 +1970,7 @@ def _validate_plane_rulers(model, lengths, angles, lines, weights, support, seed
                 invalid += 1
                 continue
             matrix = fitted['matrix']
+            design = _finite_difference_jacobian(fitted['params'], model, train, train_angles, lines) * train_weights[:, None]
         if not _same_projection_branch(matrix, support, (0., 0.)).all():
             invalid += 1
             continue
@@ -1674,17 +1980,47 @@ def _validate_plane_rulers(model, lengths, angles, lines, weights, support, seed
         if validation['invalid_count']:
             invalid += 1
             continue
+        covariance = np.linalg.pinv(design.T @ design)
+        if model == 'uniform':
+            prediction_design = np.r_[
+                [row['px_per_cm'] * matrix[0, 0] for row in measured], np.zeros(len(measured_angles))][:, None]
+        else:
+            prediction_design = _finite_difference_jacobian(fitted['params'], model, measured, measured_angles, lines)
+        model_sigma = np.sqrt(np.maximum(0., np.einsum('ij,jk,ik->i', prediction_design, covariance, prediction_design)))
+        held_weights = weights[np.r_[length_held, angle_held]]
+        observation_sigma = 1. / held_weights
+        predictive_sigma = np.hypot(observation_sigma, model_sigma)
+        # Three observation sigmas define the practical prediction budget.
+        # Broad model uncertainty cannot turn a poor prediction into automatic acceptance.
+        weak = model_sigma > 3. * observation_sigma
+        if weak.any():
+            uncertain.append(ruler)
         rulers.append(ruler)
-        for row, weight in zip(validation['length_residuals'], weights[:n][length_held]):
-            relative = abs(row['error_cm']) / row['expected_cm']
-            length_rows.append(dict(row, held_out_ruler=ruler, error_pct=100. * relative,
-                                    normalized_error=relative * weight))
-        for row, weight in zip(validation['angle_residuals'], weights[n:][angle_held]):
-            angle_rows.append(dict(row, held_out_ruler=ruler, normalized_error=abs(row['error_deg']) / 45. * weight))
+        combined = validation['length_residuals'] + validation['angle_residuals']
+        for index, row in enumerate(combined):
+            is_length = index < len(measured)
+            multiplier = row['expected_cm'] if is_length else 45.
+            error = row['error_cm'] if is_length else row['error_deg']
+            limit = float(3. * predictive_sigma[index] * multiplier)
+            normalized = abs(error) / limit
+            precise = not bool(weak[index])
+            decorated = dict(row, held_out_ruler=ruler, normalized_error=normalized,
+                             observation_sigma=float(observation_sigma[index] * multiplier),
+                             model_prediction_sigma=float(model_sigma[index] * multiplier),
+                             predictive_limit=limit, prediction_precise=precise,
+                             severity='error' if precise and normalized > 1. else
+                                      ('warning' if not precise else 'ok'))
+            if is_length:
+                decorated['error_pct'] = 100. * abs(error) / row['expected_cm']
+                length_rows.append(decorated)
+            else:
+                angle_rows.append(decorated)
     return dict(cv_length_predictions=length_rows, cv_angle_predictions=angle_rows, cv_rulers=rulers,
                 cv_n_rulers=len(rulers), cv_invalid_holdouts=invalid, cv_n_holdouts=len(length_rows),
+                cv_skipped_rulers=skipped, cv_uncertain_rulers=uncertain,
                 cv_max_length_error_pct=max((row['error_pct'] for row in length_rows), default=None),
-                cv_max_angle_error_deg=max((abs(row['error_deg']) for row in angle_rows), default=None))
+                cv_max_angle_error_deg=max((abs(row['error_deg']) for row in angle_rows), default=None),
+                cv_policy='ruler_holdout_predictive_sensitivity_v1')
 
 
 def _plane_roi_disagreement(m0, m1, roi):
@@ -1782,7 +2118,8 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
             matrix = fitted['matrix_px_to_cm'] = fitted['matrix'] @ input_to_normalized
             fitted.update(_constraint_fit_summary(matrix, lengths_native, cons, lines))
             report = _candidate_report(fitted, fitted['rank'], required, length_rel_tol, angle_deg_tol,
-                                       check_convergence=True)
+                check_convergence=True,
+                observation_context=(matrix, lengths_native, cons, lines, click_sigma_px))
             report['design_condition'] = float(design_condition)
             if any(_condition_label(cond, required, required) in {'Poor', 'Degenerate'}
                    for cond in (design_condition, fitted['condition'])):
@@ -1794,7 +2131,8 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
             trials.append((fitted, report, weighting))
             if not report['rejection_reasons']:
                 break
-        fitted, report, weighting = min(trials, key=lambda item: len(item[1]['rejection_reasons']))
+        fitted, report, weighting = min(trials, key=lambda item: (
+            len(item[1]['rejection_reasons']), _finite_float(item[1].get('max_normalized_error'), math.inf)))
         fits[model] = fitted
         candidates[model] = dict(report, tried_objectives=[trial_report for _, trial_report, _ in trials])
     for name, report in candidates.items():
@@ -1804,14 +2142,19 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
         report.update(_validate_plane_rulers(name, lengths, cons, normalized, weights, (support - center) / span,
                                              fits.get(name, {}).get('params')))
         for quantity in ('length', 'angle'):
-            if any(row['normalized_error'] > 1. for row in report[f'cv_{quantity}_predictions']):
+            if any(row['severity'] == 'error' for row in report[f'cv_{quantity}_predictions']):
                 report['rejection_reasons'].append(f'held_out_{quantity}_residual')
         if report['rejection_reasons']:
             report['validation_status'] = 'held_out_mismatch'
+        elif report['cv_uncertain_rulers']:
+            report['validation_status'] = 'uncertain_prediction'
+            report.setdefault('review_reasons', []).append('held_out_prediction_uncertain')
         elif report['cv_n_rulers'] >= 2 and not report['cv_invalid_holdouts']:
             report['validation_status'] = 'held_out'
+        if report['cv_skipped_rulers'] or report['cv_invalid_holdouts']:
+            report.setdefault('review_reasons', []).append('some_rulers_not_independently_validated')
     accepted = [model for model, report in candidates.items() if not report['rejection_reasons']]
-    result = dict(calibration=None, candidates=candidates, status='no_compatible_plane',
+    result = dict(calibration=None, candidates=candidates, requested_model=requested, status='no_compatible_plane',
                   raw_click_diagnostics=raw_diagnostics, assumptions=dict(click_sigma_px=click_sigma_px, length_rel_tol=length_rel_tol,
                                    angle_deg_tol=angle_deg_tol, model_disagreement_rel=model_disagreement_rel),
                   measurement_roi_px=roi.tolist())
@@ -1835,17 +2178,22 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
         return result
     result['status'] = 'constraints_compatible'
     result['validation_level'] = ('cross_validated' if candidates[model]['validation_status'] == 'held_out'
-                                  else 'conditional_minimum_constraints')
+        else ('conditional_uncertain_validation' if candidates[model]['validation_status'] == 'uncertain_prediction'
+              else 'conditional_minimum_constraints'))
+    result['review_reasons'] = candidates[model].get('review_reasons', []).copy()
+    result['selected_model'] = model
     diag = calibration_diagnostics_from_parts(lines, cons, lengths_native, selected_type=model,
                                               affine_fit=fits.get('affine'), homography_fit=fits.get('homography'))
     diag.update({k: v for k, v in result.items() if k != 'calibration'}, fit_status=result['status'])
     if model == 'uniform':
         result['calibration'] = normalize_calibration(dict(type='uniform', lines=lines, constraints=cons,
             mean=1. / candidates[model]['matrix_px_to_cm'][0][0], geometry_engine_version='uniform-v2',
+            fit_engine_version='plane-fit-7511-noise-review-v1',
             uniform_basis='measured_multiple_directions', measurement_roi_px=roi.tolist(), diagnostics=diag))
         return result
     result['calibration'] = normalize_calibration(dict(type=model, lines=lines, constraints=cons,
         matrix_px_to_cm=candidates[model]['matrix_px_to_cm'], geometry_engine_version='plane-v2',
+        fit_engine_version='plane-fit-7511-noise-review-v1',
         measurement_roi_px=roi.tolist(), diagnostics=diag))
     return result
 
@@ -2186,8 +2534,8 @@ def needs_directional_scale_compatibility(value):
 
 def resolve_effective_scale_calibration(value, fallback=math.nan, *, image_size=None, camera_active=False,
                                         mode='analysis_compatibility'):
-    """Resolve derived coordinates without modifying the saved calibration or its observations."""
-    if mode not in ('analysis_compatibility', 'saved'):
+    """Load committed parameters for analysis; fit only in explicit upgrade_candidate mode."""
+    if mode not in ('analysis_compatibility', 'saved', 'upgrade_candidate'):
         raise ValueError(f'Unknown Scale policy {mode!r}')
     if isinstance(value, str):
         try:
@@ -2198,11 +2546,18 @@ def resolve_effective_scale_calibration(value, fallback=math.nan, *, image_size=
     model = original.get('type')
     if original.get('geometry_engine_version') not in SCALE_REVIEW_VERSIONS | {None}:
         return None, dict(status='unsupported_scale_version')
-    if mode == 'saved' or not needs_directional_scale_compatibility(original):
+    directional = needs_directional_scale_compatibility(original)
+    if mode != 'upgrade_candidate':
+        if mode != 'saved' and directional:
+            return None, dict(status='needs_scale_upgrade', saved_model=model,
+                              reason='directional_model_requires_committed_2d_solution')
+        normal = load_saved_calibration(value, fallback)
+        if normal is None and original:
+            return None, dict(status='needs_scale_upgrade', saved_model=model,
+                              reason='missing_or_invalid_final_scale_parameters')
+        return normal, dict(status='saved_model' if normal is not None else 'no_scale')
+    if not directional:
         normal = normalize_calibration(value, fallback)
-        if mode != 'saved' and model in ('affine', 'homography', 'local_field'):
-            if not isinstance(normal, dict) or normal.get('type') != model:
-                return None, dict(status='invalid_saved_scale')
         return normal, dict(status='saved_model' if normal is not None else 'no_scale')
 
     lines = original.get('lines', original.get('bars')) or []
@@ -2234,7 +2589,7 @@ def resolve_effective_scale_calibration(value, fallback=math.nan, *, image_size=
         reverse = np.dot(original.get('positive_direction_px', axis), axis) < 0
         cal, _ = fit_directional_scale(lines, measured, constraints, pixel_corners=roi,
             requested='restricted' if model == 'projective_1d' or cross is not None else 'auto',
-            reverse=reverse, cross=cross, assumption_source=ANALYSIS_CROSS_AXIS,
+            reverse=reverse, cross=cross, assumption_source=UPGRADE_CROSS_AXIS,
             click_sigma_px=float(original.get('click_sigma_px', 1.)))
     except RulerIntervalError as exc:
         return None, dict(status='incomplete_ruler_intervals', ruler_id=exc.ruler_id, intervals=list(exc.missing_segments))
@@ -2367,70 +2722,32 @@ def _same_projection_branch(matrix, points, origin):
 
 
 def calibration_to_json_value(value: Any, fallback_scale_px_per_cm: Any = math.nan) -> float | dict[str, Any] | None:
+    """Persist the final numerical solution and the original evidence together.
+
+    Called by Reviewer/upgrade after fitting. Analysis-loaded objects already
+    carry the stored solution, so serializing a contract does not refit them.
+    Final coefficients retain their double precision; rounding them and solving
+    the rounded clicks again would change the accepted calibration on reload.
+    """
     cal = normalize_calibration(value, fallback_scale_px_per_cm)
     if isinstance(cal, (int, float)):
-        return round(float(cal), 12)
+        return float(cal)
     if not isinstance(cal, dict):
         return None
-    out = {k: copy.deepcopy(v) for k, v in cal.items()
-           if k not in {'_runtime_derived', 'ruler_fit', 'type', 'mean', 'range', 'space', 'lines', 'bars',
-                        'constraints', 'matrix', 'matrix_px_to_cm', 'field_domain_review'}}
-    out['type'] = calibration_type(cal)
-    mean = calibration_mean_scale(cal, math.nan)
-    if math.isfinite(mean) and mean > 0:
-        out["mean"] = round(float(mean), 12)
-    bounds = calibration_range(cal)
-    if bounds is not None and not _effectively_uniform(np.asarray(bounds)):
-        out["range"] = [round(float(bounds[0]), 12), round(float(bounds[1]), 12)]
-    space = str(cal.get("space", DEFAULT_SPACE) or DEFAULT_SPACE)
-    if space != DEFAULT_SPACE:
-        out["space"] = space
-    lines_out: list[dict[str, Any]] = []
-    for line in calibration_lines(cal):
-        item = dict(line)
-        item.update({
-            "id": str(line["id"]),
-            "points": [[round(float(x), 6), round(float(y), 6)] for x, y in line["points"]],
-        })
-        for key in ("reference_frame", "placement_frame", 'raw_observations'):
-            if key in line:
-                item[key] = line[key]
-        lengths = _normalize_length_records(line.get("lengths_cm"), len(line["points"]))
-        if lengths:
-            item["lengths_cm"] = [
-                {"segment": int(v["segment"]), "cm": round(float(v["cm"]), 9)}
-                for v in lengths
-            ]
-        fits = line_metric_fits(line)
-        full = next((f for f in fits if int(f["start_point"]) == 0 and int(f["end_point"]) == len(line["points"]) - 1), None)
-        if full is not None:
-            item["fit"] = _serialize_fit(full)
-        lines_out.append(item)
-    if lines_out:
-        out["lines"] = lines_out
-    cons = calibration_constraints(cal)
-    if cons:
-        out["constraints"] = [
-            {
-                "type": "angle",
-                "line_a": str(c["line_a"]),
-                "dir_a": int(c["dir_a"]),
-                "line_b": str(c["line_b"]),
-                "dir_b": int(c["dir_b"]),
-                "deg": round(float(c["deg"]), 9),
-            }
-            for c in cons
-        ]
-    matrix = cal.get("matrix_px_to_cm")
-    if matrix is not None and calibration_type(cal) in {"affine", "homography"}:
-        H = np.asarray(matrix, dtype=float).reshape(3, 3)
-        out["matrix_px_to_cm"] = [[round(float(v), 15) for v in row] for row in H]
-    if _INPUT_TO_SCALE in cal:
-        out[_INPUT_TO_SCALE] = copy.deepcopy(cal[_INPUT_TO_SCALE])
+    out = _json_numbers({k: v for k, v in cal.items() if k != '_runtime_derived'})
+    model = out['type']
+    if model == 'local_field' and 'fitted_field_runs' not in out:
+        out['fitted_field_runs'] = _json_numbers(_local_field_scale_fits(cal))
+    elif model in ('projective_1d', 'ruler_1d') and 'fitted_line_runs' not in out:
+        out['fitted_line_runs'] = _json_numbers([cal['ruler_fit']] if model == 'ruler_1d' else _metric_line_fits(cal))
+    out['fit_result_version'] = FIT_RESULT_VERSION
+    out.setdefault('fit_engine_version', 'scale-accepted-parameters-v1')
     return out
 
 
 def _metric_line_fits(cal: dict[str, Any]) -> list[dict[str, Any]]:
+    if 'fitted_line_runs' in cal:
+        return copy.deepcopy(cal['fitted_line_runs'])
     fits: list[dict[str, Any]] = []
     for line in cal.get("lines", []) or []:
         fits.extend(line_metric_fits(line))
@@ -2511,6 +2828,8 @@ def calibration_local_scale_array(value: Any, x: Any, y: Any, fallback: Any = ma
 
 
 def _local_field_scale_fits(cal):
+    if 'fitted_field_runs' in cal:
+        return copy.deepcopy(cal['fitted_field_runs'])
     fits = _metric_line_fits(cal)
     # Include isolated known segments as local uniform runs.
     for line in cal.get("lines", []) or []:

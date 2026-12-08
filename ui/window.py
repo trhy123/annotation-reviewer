@@ -938,7 +938,7 @@ class MainWindow(
             QMessageBox.information(self, tr("Batch still running"), tr("Stop or finish active batch tasks before exiting. Closing the batch window only hides it; tasks continue."))
             event.ignore()
             return
-        if self.annotation_save_thread is not None and self.annotation_save_thread.isRunning():
+        if self.annotation_save_thread is not None:
             QMessageBox.information(
                 self,
                 tr("Save running"),

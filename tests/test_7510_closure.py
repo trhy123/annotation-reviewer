@@ -26,14 +26,16 @@ def test_empty_old_direction_lengths_do_not_make_it_a_metric_ruler(key):
 def test_implicit_one_direction_old_field_completed_without_modifying_saved_model():
     prior = dict(type='local_field', mean=7., lines=[LINE])
     old = copy.deepcopy(prior)
-    candidate, report = resolve_effective_scale_calibration(prior, image_size=(240,180))
+    candidate, report = resolve_effective_scale_calibration(prior, image_size=(240,180), mode='upgrade_candidate')
     assert report['status'] == 'derived_directional_scale'
     assert candidate['geometry_engine_version'] == 'restricted-ruler-v2'
     assert candidate['original_scale_model'] == 'local_field'
     metric = planar_metric_points(candidate, LINE['points'], LINE['points'][0])
     np.testing.assert_allclose(np.linalg.norm(np.diff(metric,axis=0),axis=1),[10,10])
     assert prior == old
-    saved, _ = resolve_effective_scale_calibration(prior, image_size=(240,180), mode='saved')
+    from core.scale_calibration import calibration_to_json_value, normalize_calibration
+    legacy_final = calibration_to_json_value(normalize_calibration(prior))
+    saved, _ = resolve_effective_scale_calibration(legacy_final, image_size=(240,180), mode='saved')
     assert saved['type'] == 'local_field'
     migration = inspect_revision(dict(info_video=dict(width=240,height=180),scale_calibration=prior))
     assert migration['status'] == 'review'
@@ -44,16 +46,16 @@ def test_implicit_one_direction_old_field_completed_without_modifying_saved_mode
 def test_legacy_two_direction_field_and_explicit_fixed_field_not_replaced():
     other = dict(id='L2',points=[[20,20],[20,100]],length_cm=9.)
     prior = dict(type='local_field', mean=7., lines=[LINE,other])
-    cal, report = resolve_effective_scale_calibration(prior, image_size=(240,180))
+    cal, report = resolve_effective_scale_calibration(prior, image_size=(240,180), mode='upgrade_candidate')
     assert cal['type']=='local_field' and report['status']=='saved_model'
     explicit = fixed_local_field(dict(type='local_field',lines=[LINE]), anchor_px=[0,0],domain_px=[0,0,240,180])
-    cal, report = resolve_effective_scale_calibration(explicit, image_size=(240,180))
+    cal, report = resolve_effective_scale_calibration(explicit, image_size=(240,180), mode='upgrade_candidate')
     assert cal['geometry_engine_version']=='fixed-local-field-v2' and report['status']=='saved_model'
 
 
 def test_old_directional_field_missing_interval_is_not_completed():
     old = dict(type='local_field', mean=7., lines=[dict(LINE,segments_cm=[10.,None])])
-    cal, report = resolve_effective_scale_calibration(old, image_size=(240,180))
+    cal, report = resolve_effective_scale_calibration(old, image_size=(240,180), mode='upgrade_candidate')
     assert cal is None and report['status']=='incomplete_ruler_intervals'
 
 
@@ -64,26 +66,26 @@ def test_direct_planar_fit_rejects_missing_metric_interval():
         fit_planar_calibration([old,other],[],pixel_corners=ROI)
 
 
-def test_registered_csv_old_field_is_recomputed_by_same_policy_as_sqlite(tmp_path):
+def test_csv_and_sqlite_old_field_require_an_explicit_saved_upgrade(tmp_path):
     import json
     import pandas as pd
-    from core.annotation_geometry import registered_annotation_rows
     from core.annotation_store import ResultStore
     from examples.analysis_example.utils.readers import read_csv, read_sqlite
     rows = pd.DataFrame(dict(frame=[1,2],track_id=[1,1],x=[100.,160.],y=[20.,40.]))
     meta = dict(info_video=dict(width=240,height=180,fps=25,total_frames=2),info_points={},
                 scale_calibration=dict(type='local_field',mean=7.,lines=[LINE]))
-    values, old = registered_annotation_rows(rows, meta, scale_mode='saved')
     path = tmp_path / 'old.csv'
-    rows.assign(**values).to_csv(path,index=False)
-    path.with_suffix('.metadata.json').write_text(json.dumps(dict(meta, metric_coordinate_contract=old)),encoding='utf-8')
+    rows.to_csv(path,index=False)
+    path.with_suffix('.metadata.json').write_text(json.dumps(meta),encoding='utf-8')
     sql = tmp_path / 'source.sqlite'
     with ResultStore(sql) as store:
         store.save(rows, metadata_values=meta)
     result, reference = read_csv(path), read_sqlite(sql)
-    assert result.scale_version.eq('restricted-ruler-v2').all()
-    np.testing.assert_allclose(result[['x','y']],reference[['x','y']])
-    assert read_csv(path,scale_mode='saved').scale_model.eq('local_field').all()
+    for out in (result, reference):
+        assert out.attrs['metadata']['metric_coordinate_contract']['scale_status'] == 'needs_scale_upgrade'
+        assert out.analysis_admission.eq('excluded_needs_scale_upgrade').all()
+        assert not out.point_valid.any()
+    np.testing.assert_allclose(result[['x_raw','y_raw']],reference[['x_raw','y_raw']])
 
 
 def test_invalid_length_intent_survives_normalization():
@@ -132,6 +134,8 @@ def test_exact_source_pts_take_priority_over_nominal_camera_timeline():
         keyframes={1:[[0.,0.]],3:[[0.,0.]]},
         review=dict(policy=CAMERA_REVIEW_POLICY,roi_px=[[0,0],[100,0],[100,100],[0,100]],
                     observation_sigma_px=1.,max_disagreement_px=2.,timeline=dict(fps=50.,pts_us=[])))
+    from core.camera_solution import freeze_camera_solution
+    camera = freeze_camera_solution(camera, 3)
     rows = pd.DataFrame(dict(frame=[1,2,3],x=[10.,10.,10.],y=[20.,20.,20.]))
     values, contract = registered_annotation_rows(rows,dict(camera_anchor_keyframes=camera,scale_calibration=10.,
         geometry_timeline=dict(pts_us=[0,40000,120000],fps=25.),info_video=dict(width=100,height=100,fps=50.)))
@@ -166,7 +170,7 @@ def test_clock_correction_does_not_rebase_legacy_hive_relative_csv(tmp_path):
 ])
 def test_old_implicit_field_cannot_fabricate_missing_ruler_from_a_mean(line,diagnostic):
     saved=dict(type='local_field',mean=7.,lines=[line])
-    cal, report=resolve_effective_scale_calibration(saved,image_size=(240,180))
+    cal, report=resolve_effective_scale_calibration(saved,image_size=(240,180), mode='upgrade_candidate')
     assert cal is None and report['status']==diagnostic
 
 

@@ -29,7 +29,11 @@ def vfr(tmp_path):
     source = tmp_path / 'source.mp4'
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=64x48:r=25:d=0.48',
         '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:d=0.65',
-        '-vf', 'setpts=N+floor(N/3)', '-fps_mode', 'vfr', '-c:v', 'libx264', '-c:a', 'aac', str(source)], check=True)
+        # FFmpeg 7 can put the last VFR picture outside the generated MP4 edit
+        # list (12 packets but only 11 decoded pictures). Keep all 12 fixture
+        # pictures; do not weaken the production source-picture count guard.
+        '-vf', 'setpts=N+floor(N/3)', '-fps_mode', 'vfr', '-c:v', 'libx264', '-c:a', 'aac',
+        '-use_editlist', '0', str(source)], check=True)
     return source
 
 
@@ -53,6 +57,14 @@ def test_full_export_sources_keep_pts_last_duration_and_audio(vfr, tmp_path):
     sidecar = json.loads(output.with_suffix('.timing.json').read_text(encoding='utf-8'))
     assert sidecar['video_sha256'] == hashlib.sha256(output.read_bytes()).hexdigest()
     assert [row['source_frame'] for row in sidecar['frames']] == [2, 3, 4, 9, 10, 11, 12]
+
+
+def test_source_picture_count_mismatch_is_rejected(vfr):
+    # A packet/container count is not permission to renumber or duplicate
+    # annotations. The clock must agree with the decoded source-picture count.
+    with pytest.raises(ValueError, match='different lengths'):
+        make_export_clock(shutil.which('ffmpeg'), vfr, [(1, 10)], 13,
+                          mode='source', fps=25, speed=1., keep_audio=False)
 
 
 def test_failed_export_keeps_existing_output(vfr, tmp_path):

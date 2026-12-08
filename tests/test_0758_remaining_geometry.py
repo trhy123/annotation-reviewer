@@ -7,6 +7,7 @@ import pandas as pd
 from core.scale_calibration import fit_planar_calibration, RulerObservationError
 from core.annotation_geometry import registered_annotation_rows
 from core.camera_geometry import CAMERA_ENGINE_V2, CAMERA_REVIEW_POLICY
+from core.camera_solution import freeze_camera_solution
 
 
 def bars(offset):
@@ -38,6 +39,8 @@ def test_default_origin_uses_valid_camera_reference_when_frame_one_is_unregister
                   review=dict(policy=CAMERA_REVIEW_POLICY, roi_px=[[0, 0], [100, 0], [100, 100], [0, 100]],
                               observation_sigma_px=1., max_disagreement_px=2., timeline=dict(fps=25)))
     rows = pd.DataFrame(dict(frame=[10, 11, 12], x=[40, 41, 42], y=[40, 40, 40]))
+    # Fitting belongs to the explicit editor/save preparation, not this reader.
+    camera = freeze_camera_solution(camera, 12)
     metadata = dict(camera_anchor_keyframes=camera, scale_calibration=10.,
                     info_video=dict(fps=25, width=100, height=100, total_frames=12))
     data, contract = registered_annotation_rows(rows, metadata)
@@ -56,6 +59,8 @@ def test_explicit_origin_observation_on_unregistered_frame_is_not_rebound():
                               observation_sigma_px=1., max_disagreement_px=2., timeline=dict(fps=25)))
     rows = pd.DataFrame(dict(frame=[10, 11, 12], x=[40, 41, 42], y=[40, 40, 40]))
     explicit = dict(x=3., y=4., frame=1)
+    # Fitting belongs to the explicit editor/save preparation, not this reader.
+    camera = freeze_camera_solution(camera, 12)
     metadata = dict(camera_anchor_keyframes=camera, scale_calibration=10.,
                     info_points=dict(markers={'origin': explicit, 'hive': '${origin}'}))
     values, contract = registered_annotation_rows(rows, metadata)

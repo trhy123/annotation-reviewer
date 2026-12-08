@@ -7,9 +7,11 @@ import numpy as np
 import pandas as pd
 
 from core.markers import reference_markers
+from core.scale_binding import fixed_source_scale_binding
 from media.analysis_clock import resolve_analysis_timeline
 
-from core.camera_geometry import camera_geometry_fingerprint, saved_camera_motion, transform_points_homography
+from core.camera_geometry import camera_geometry_fingerprint, transform_points_homography
+from core.camera_solution import analysis_camera_motion
 from core.scale_calibration import (calibration_measurement_domain, calibration_metric_evidence,
                                     calibration_to_json_value, pixels_to_metric, planar_calibration_matrix,
                                     planar_metric_points, resolve_effective_scale_calibration,
@@ -34,7 +36,7 @@ def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibi
 
     camera = metadata.get('camera_anchor_keyframes') or {}
     timeline = resolve_analysis_timeline(metadata, camera.get('review'), confirmed_cfr_fps=confirmed_cfr_fps)
-    motion = saved_camera_motion(camera)
+    motion = analysis_camera_motion(camera)
     video = metadata.get('info_video') or {}
     original_scale = metadata.get('scale_calibration')
     calibration, scale_resolution = resolve_effective_scale_calibration(
@@ -51,7 +53,7 @@ def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibi
         scale_error = None
     if cal.get('space') == 'camera_canvas':
         scale_error = 'missing_source_scale_reference'
-    elif expected and expected != camera_hash:
+    elif expected and expected != camera_hash and fixed_source_scale_binding(cal) is None:
         scale_error = 'stale_scale_camera_binding'
     fps, times = timeline['fps'], timeline.get('pts_us') or []
     roi_frames = {line['reference_frame'] for line in cal.get('lines', ()) if 'reference_frame' in line}
@@ -187,7 +189,8 @@ def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibi
     contract = dict(version=3, unit=unit, coordinate_unit=unit, coordinate_dimension=dimension, space=space,
                     pixel_columns_space='camera_stabilized_reference', analysis_pixel_space='origin_relative', markers=markers, ruler_datum=datum,
                     camera_engine=motion.key, camera_evidence_sha256=camera_hash, scale=evidence,
-                    timeline=timeline,
+                    timeline=timeline, camera_solution_status=motion.solution_status,
+                    camera_solution_sha256=motion.solution_sha256,
                     geometry_reference_frame=motion.reference_frame,
                     frame_quality=quality, camera_review=motion.review,
                     camera_model=motion.reviewed_model() if motion.review and motion.samples else camera.get('model'),
@@ -203,11 +206,14 @@ def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibi
                     scale_status=scale_error or 'available', extrapolation_policy='label_separately',
                     position='projected_source_box_center', smoothing='none',
                     source_save_revision=metadata.get('save_revision'), qc=dict(zip(tags.tolist(), counts.tolist())))
+    if expected and expected != camera_hash and not scale_error:
+        contract['scale_camera_binding'] = dict(fixed_source_scale_binding(cal),
+            saved_camera_sha256=expected, effective_camera_sha256=camera_hash)
     if legacy:
         contract['legacy_displacement_sha256'] = geometry_fingerprint([displacement_space, displacements])
     contract['id'] = geometry_fingerprint(contract)
     values = (*stable.T, *coordinates.T, ruler, status, contract['id'], dimension, unit, evidence['quality'],
-              camera_status, camera_status, time_us, space, evidence['model'], evidence['version'], motion.key, *(native - origin).T)
+              camera_status, camera_status, time_us, space, evidence['model'], evidence['version'], motion.engine_version, *(native - origin).T)
     return dict(zip(REGISTERED_COLUMNS, values, strict=True)), contract
 
 

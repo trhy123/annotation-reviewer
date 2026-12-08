@@ -306,7 +306,10 @@ class PopupAndLayoutTests(unittest.TestCase):
                 self.app.processEvents()
                 grid = panel.advanced_page.widget().layout()
                 self.assertEqual(grid.columnCount(), 8)
-                self.assertEqual(grid.rowCount(), 3)
+                # Template-update status adds a fourth row. The acceptance
+                # requirement is that the controls fit without scrolling,
+                # not a fixed count of implementation-specific layout rows.
+                self.assertGreaterEqual(grid.indexOf(panel.update_state), 0)
                 self.assertEqual(window.command_mode_tabs.height(), 250)
                 self.assertEqual(panel.advanced_page.horizontalScrollBar().maximum(), 0)
                 self.assertEqual(panel.advanced_page.verticalScrollBar().maximum(), 0)

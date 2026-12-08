@@ -59,7 +59,7 @@ from ui.boutlist_dialog import BoutSelectDialog
 from ui.file_dialogs import ExportSettingsDialog, ManualTrackMetadataDialog
 from core.boutlist_edit import BoutlistEditor, BoutlistConflict
 from ui.widgets import QComboBox, QLineEdit
-from ui.worker_relays import AnnotationSaveGuiRelay, VideoExportGuiRelay
+from ui.worker_relays import AnnotationSaveGuiRelay, VideoExportGuiRelay, defer_open_window_callback
 from workers.annotation_save import AnnotationSaveWorker, SaveCancelled, SaveGate
 from ui.edit_commands import ProcessingInputFilter
 from workers.video_export import VideoExportWorker
@@ -1720,7 +1720,12 @@ class OperationsFileMixin:
         target = dict(scale_calibration=scale, camera_anchor_keyframes=camera)
         geometry_change = None
         if report is not None:
-            status = 'equivalent' if report['status'] == 'equivalent' and target == report.get('candidate' if not restore else 'previous') else 'review'
+            expected = report.get('candidate' if not restore else 'previous')
+            if isinstance(expected, dict):
+                expected = dict(expected, scale_calibration=calibration_to_json_value(expected.get('scale_calibration')))
+            # Adding a final-result serialization envelope is not a geometric
+            # change; compare both sides in the same persisted representation.
+            status = 'equivalent' if report['status'] == 'equivalent' and target == expected else 'review'
             revision = dict(report, previous=report.get('previous') or old, status=status, activated=not restore)
             if not restore:
                 revision['candidate'] = target
@@ -2474,7 +2479,7 @@ class OperationsFileMixin:
             QMessageBox.warning(self, tr("Nothing to save"), tr("Open or create annotations first."))
             return
         if (getattr(self, 'annotation_save_snapshot_pending', False)
-                or self.annotation_save_thread is not None and self.annotation_save_thread.isRunning()):
+                or self.annotation_save_thread is not None):
             QMessageBox.information(self, tr("Save running"), tr("The annotation database is already being saved."))
             return
         previous_project = self.session.last_saved_path or self.session.annotation_path
@@ -2719,11 +2724,13 @@ class OperationsFileMixin:
             self.annotation_save_snapshot_pending = False
 
         def show_saved(title: str, message: str) -> None:
+            if not isValid(self) or getattr(self, '_closing', False):
+                return
             self.set_background_progress(progress_key)
             QMessageBox.information(self, tr(title), tr(message))
 
         def show_post_save_dialogs() -> None:
-            if not isValid(self):
+            if not isValid(self) or getattr(self, '_closing', False):
                 return
             error = post_save.get("error")
             if error:
@@ -2776,7 +2783,7 @@ class OperationsFileMixin:
                  reason="The saved annotation metadata differs from the Boutlist. Update it?",include_empty=True))
 
             def run_prompt(index: int = 0) -> None:
-                if not isValid(self):
+                if not isValid(self) or getattr(self, '_closing', False):
                     return
                 if (self.session is not saving_session
                         or getattr(self.session, '_document_generation', 0) != saving_document
@@ -2790,7 +2797,7 @@ class OperationsFileMixin:
                 # Return through the event loop between modal dialogs.  This
                 # prevents the mouse/key release that closes one dialog from
                 # immediately accepting or rejecting the next one.
-                QTimer.singleShot(150, lambda: run_prompt(index + 1))
+                defer_open_window_callback(self, 150, lambda: run_prompt(index + 1))
 
             # Ask about the first boutlist update immediately. Showing the
             # generic Saved dialog first made all useful follow-up questions
@@ -2803,7 +2810,7 @@ class OperationsFileMixin:
             if post_save.get("result") is None and post_save.get("error") is None:
                 return
             post_save["dialogs_scheduled"] = True
-            QTimer.singleShot(0, show_post_save_dialogs)
+            defer_open_window_callback(self, 0, show_post_save_dialogs)
 
         def finish_save_ui() -> None:
             if not bool(post_save.get("ui_finished")):
@@ -2817,6 +2824,12 @@ class OperationsFileMixin:
             schedule_post_save_dialogs()
 
         def cleanup_save() -> None:
+            # finished is emitted before QThread has completed all deferred
+            # deletions. Join that final teardown before dropping its worker's
+            # Python wrapper on the GUI thread.
+            if not thread.wait(100):
+                QTimer.singleShot(10, self, cleanup_save)
+                return
             # File completion and the follow-up dialogs must not depend on the
             # worker event loop reaching QThread.finished.  Some large saves
             # finished writing successfully but left the command tabs disabled
@@ -2826,6 +2839,8 @@ class OperationsFileMixin:
             self.annotation_save_worker = None
             self.annotation_save_gui_relay = None
             self.annotation_save_revision = -1
+            relay.deleteLater()
+            thread.deleteLater()
 
         def on_finished(result: object) -> None:
             post_save["result"] = result
@@ -2863,7 +2878,6 @@ class OperationsFileMixin:
         worker.cancelled.connect(relay.accept_cancelled, Qt.ConnectionType.QueuedConnection)
         relay.stageChanged.connect(show_save_stage)
         relay.cancelled.connect(on_cancelled)
-        worker.cancelled.connect(worker.deleteLater)
         # These callbacks mutate Qt widgets and must run on the GUI thread.
         # Explicit queued connections also ensure the save worker has returned
         # from its signal emission before thread shutdown starts.
@@ -2882,10 +2896,12 @@ class OperationsFileMixin:
         relay.snapshotReady.connect(snapshot_ready)
         relay.finished.connect(on_finished)
         relay.failed.connect(on_failed)
-        worker.finished.connect(worker.deleteLater)
-        worker.failed.connect(worker.deleteLater)
-        thread.finished.connect(cleanup_save)
-        thread.finished.connect(thread.deleteLater)
+        # Retain the worker until its event loop finishes. Deleting it on the
+        # result signal races GUI cleanup of the Python wrapper in PySide.
+        # As for video export, route final cleanup through a GUI-owned slot.
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(relay.accept_thread_finished, Qt.ConnectionType.QueuedConnection)
+        relay.threadFinished.connect(cleanup_save)
         # CSV conversion still contains GIL-heavy pandas/string work. Running
         # it at low OS priority keeps repaint and dialog delivery responsive
         # without changing the immutable snapshot or file contents.

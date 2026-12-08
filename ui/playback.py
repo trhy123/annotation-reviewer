@@ -257,9 +257,18 @@ class PlaybackMixin:
         ffprobe = resolve_ffprobe_executable(ffprobe_text, ffmpeg_text)
         if not ffprobe:
             self._timeline_index_error = help_message('timeline.ffprobe_missing')
-            self.video_pts_future = Future()
-            self.video_pts_future.set_exception(RuntimeError(self._timeline_index_error))
-            begin_video_timeline(path, self.session.fps, self.video_pts_future)
+            # There is no running job to poll. Keep a failed job on the shared
+            # timeline so retry remains possible, without dropping picture
+            # identities already referenced by unsaved edits.
+            self.video_pts_future = None
+            self.video_pts_poll_timer.stop()
+            failed = Future()
+            failed.set_exception(RuntimeError(self._timeline_index_error))
+            book = get_video_timeline(path)
+            if book is not None:
+                book.future = failed
+            else:
+                begin_video_timeline(path, self.session.fps, failed)
             self.update_index_interface()
             return
         self.video_pts_future_generation = generation

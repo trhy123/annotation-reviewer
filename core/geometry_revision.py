@@ -112,8 +112,17 @@ def inspect_revision(metadata):
         candidate['camera_anchor_keyframes'] = revised
         if scale and not legacy:
             issues.append('review_scale_binding')
+    if upgrade and scale and not legacy and not directional:
+        # A complete saved Scale is not a request to replace the Camera too.
+        # Expose Camera's support losses separately, so Scale-only review can
+        # use its existing coordinate registration without hiding those losses.
+        report['camera_candidate'] = candidate['camera_anchor_keyframes']
+        report['camera_review_issues'] = issues.copy() or ['camera_review_changes_frame_quality']
+        candidate['camera_anchor_keyframes'] = old['camera_anchor_keyframes']
+        report.update(status='review', issues=[], scale_review_status='current')
+        return report
     if directional:
-        fitted, resolution = resolve_effective_scale_calibration(scale, image_size=(width, height),
+        fitted, resolution = resolve_effective_scale_calibration(scale, mode='upgrade_candidate', image_size=(width, height),
                                                                  camera_active=active)
         if upgrade:
             # The compatibility plane uses the already saved Camera reference.

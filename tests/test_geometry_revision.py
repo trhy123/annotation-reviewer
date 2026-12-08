@@ -119,16 +119,6 @@ class ScaleRevisionTests(unittest.TestCase):
         self.assertEqual(again['raw_click_points'], original)
 
 
-from core.camera_geometry import CAMERA_ENGINE_V2, CAMERA_REVIEW_POLICY, saved_camera_motion
-
-
-def camera_data(keys, times=None):
-    return dict(enabled=True, geometry_engine_version=CAMERA_ENGINE_V2, keyframes=keys,
-                review=dict(policy=CAMERA_REVIEW_POLICY, roi_px=[[0, 0], [100, 0], [100, 100], [0, 100]],
-                            observation_sigma_px=.3, max_disagreement_px=1.,
-                            timeline=dict(pts_us=times or [], fps=30.)))
-
-
     def test_all_planar_paths_report_the_original_tick_and_its_residual(self):
         rulers = [dict(id='L1', points=[[0, 0], [50, 0], [100, 0]],
                        raw_click_points=[[0, 0], [50, 30], [100, 0]], segments_cm=[5, 5]),
@@ -146,6 +136,17 @@ def camera_data(keys, times=None):
         result = scale.fit_planar_calibration(rulers, [], pixel_corners=roi)
         self.assertEqual(result['calibration']['type'], 'uniform')
         self.assertEqual(result['raw_click_diagnostics'][0]['total_px'], 2.)
+
+from core.camera_geometry import CAMERA_ENGINE_V2, CAMERA_REVIEW_POLICY, saved_camera_motion
+
+
+def camera_data(keys, times=None):
+    return dict(enabled=True, geometry_engine_version=CAMERA_ENGINE_V2, keyframes=keys,
+                review=dict(policy=CAMERA_REVIEW_POLICY, roi_px=[[0, 0], [100, 0], [100, 100], [0, 100]],
+                            observation_sigma_px=.3, max_disagreement_px=1.,
+                            timeline=dict(pts_us=times or [], fps=30.)))
+
+
 
 
 class CameraRevisionTests(unittest.TestCase):
@@ -246,7 +247,8 @@ class ContractTests(unittest.TestCase):
 
     def test_markers_with_separate_direction_observation_and_missing_reference(self):
         from core.annotation_geometry import registered_annotation_rows
-        cam = dict(camera_data({1: [[0., 0.]], 2: [[10., 0.]]}), geometry_reference_frame=1)
+        from core.camera_solution import freeze_camera_solution
+        cam = freeze_camera_solution(dict(camera_data({1: [[0., 0.]], 2: [[10., 0.]]}), geometry_reference_frame=1), 2)
         points = pd.DataFrame(dict(frame=[1], x=[40.], y=[20.], track_id=[1]))
         markers = dict(origin=dict(x=0., y=0., frame=1), hive='${origin}',
                        feed=dict(x=30., y=20., frame=1, direction_px=[40., 40.],
@@ -315,7 +317,8 @@ class ContractTests(unittest.TestCase):
 
     def test_pixel_only_and_fallback_keep_raw(self):
         from core.annotation_geometry import registered_annotation_rows
-        camera = camera_data({1: [[0, 0]], 2: [], 3: [], 4: [], 5: [[5, 0]]})
+        from core.camera_solution import freeze_camera_solution
+        camera = freeze_camera_solution(camera_data({1: [[0, 0]], 2: [], 3: [], 4: [], 5: [[5, 0]]}), 5)
         rows = pd.DataFrame(dict(frame=[1, 3, 5], x=[1, 4, 6], y=[2, 2, 2]))
         data, contract = registered_annotation_rows(rows, dict(camera_anchor_keyframes=camera))
         self.assertEqual(contract['coordinate_dimension'], 'pixel')

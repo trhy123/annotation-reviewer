@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QWidget
 from bisect import bisect_left, bisect_right
 from core.camera_geometry import (
-    CAMERA_ENGINE_V1, CAMERA_ENGINE_V2, CAMERA_MODE_MIN_POINTS, CAMERA_REVIEW_POLICY,
+    CAMERA_ENGINE_V1, CAMERA_ENGINE_V2, CAMERA_MODE_MIN_POINTS, CAMERA_REVIEW_POLICY, KEYFRAME_REVIEW_POLICIES,
     camera_anchor_references, camera_motion_from_anchors, normalize_camera_review,
     expanded_motion_bounds, interpolate_available_camera_points, interpolate_camera_points, inverse_camera_matrices,
     projection_domain_mask,
@@ -50,6 +50,31 @@ CAMERA_MODEL_TIPS = {
     'affine': 'Also allows shear and different horizontal and vertical scales. Requires three non-collinear anchors.',
     'perspective': 'Correct perspective on a plane. Requires four well-spaced anchors.',
 }
+
+
+def camera_model_resolution_text(motion, *, enabled=True, frame=None, reference_frame=None):
+    """Distinguish an unavailable registration from a measured stationary frame."""
+    if not enabled:
+        return tr('Off')
+    raw = motion.get('homography')
+    try:
+        matrix = np.asarray(raw, dtype=float).reshape(3, 3) if raw is not None else None
+    except (TypeError, ValueError):
+        matrix = None
+    if (motion.get('camera_status') in {'review_unresolved', 'missing_connected_reference', 'source_fallback', 'unregistered'}
+            or raw is not None and (matrix is None or not np.isfinite(matrix).all())):
+        return tr('Unresolved')
+    stationary = matrix is not None and np.allclose(matrix, np.eye(3), atol=1e-9, rtol=0.)
+    if stationary and frame is not None and frame == reference_frame:
+        return tr('Reference frame')
+    model = motion.get('model')
+    if model in CAMERA_MODE_MIN_POINTS:
+        return tr(model.capitalize())
+    if model == 'mixed':
+        return tr('Mixed')
+    if stationary:
+        return tr('No motion')
+    return tr('Unresolved')
 
 
 class OperationsCameraMixin:
@@ -380,28 +405,62 @@ class OperationsCameraMixin:
 
     def update_camera_auto_model(self):
         combo = self.camera_motion_model_combo
-        detail = ''
-        if combo.currentData() == 'auto':
-            if self.camera_motion_enable_check.isChecked():
-                motion = self.camera_motion_for_frame(self.current_frame)
-                model = motion.get('model', 'translation' if motion.get('active') else 'none')
-                detail = (tr('Unresolved') if motion.get('camera_status') in {'review_unresolved', 'missing_connected_reference'}
-                          else model.capitalize() if model in CAMERA_MODE_MIN_POINTS else 'No motion')
-            else:
-                detail = 'Off'
-        combo.setResolution('Auto', detail)
-        combo.setItemData(combo.findData('auto'), CAMERA_MODEL_TIPS['auto'], Qt.ItemDataRole.ToolTipRole)
+        requested = combo.currentData()
+        enabled = self.camera_motion_enable_check.isChecked()
+        motion = self.camera_motion_for_frame(self.current_frame) if enabled else {}
+        resolved = camera_model_resolution_text(motion, enabled=enabled, frame=self.current_frame,
+                                               reference_frame=self.camera_geometry_reference_frame())
+        # A manual Camera choice is a complexity cap under the existing
+        # policies. Show an actual lower-order fit without changing the stored
+        # choice, item data, or the historical solver used to replay a project.
+        for index in range(combo.count()):
+            mode = combo.itemData(index)
+            detail = ''
+            if mode == requested:
+                if mode == 'auto':
+                    detail = resolved
+                elif resolved != tr(str(mode).capitalize()):
+                    detail = (tr('Actual: {model}', model=resolved)
+                              if motion.get('model') in CAMERA_MODE_MIN_POINTS
+                              and resolved == tr(motion['model'].capitalize()) else resolved)
+            combo.setResolution(str(mode).capitalize(), detail)
+        combo.setItemData(combo.findData('auto'), tr(CAMERA_MODEL_TIPS['auto']), Qt.ItemDataRole.ToolTipRole)
         if self.camera_review_options() is not None and self.camera_motion_enable_check.isChecked():
             camera = self.trail_camera_motion()
             if camera is not None and camera.samples:
                 review = camera.review_for_frame(self.current_frame)
                 model = camera.reviewed_frame_matrix(self.current_frame)[1]
-                lines = [tr('Used model') + ' ' + (model or tr('Unresolved')),
-                         f"{tr('ROI model disagreement')}: {review.get('max_roi_disagreement_px', math.nan):.2f} px"]
+                lines = [tr('Used model') + ' ' + (tr(model.capitalize()) if model else tr('Unresolved')),
+                         f"{tr('ROI model disagreement')}: {review.get('eligible_roi_disagreement_px', review.get('max_roi_disagreement_px', math.nan)):.2f} px"]
+                slots = review.get('anchor_slots', [])
                 for name, candidate in review['candidates'].items():
-                    lines.append(f"{name} · {candidate['status']} · {candidate.get('inlier_count', 0)} "
-                                 + tr('inlier anchors') + (' ✓' if name in review['eligible'] else ''))
-                set_help(self.camera_review_button, '\n'.join(lines))
+                    reasons = candidate.get('rejection_reasons') or [candidate['status']]
+                    lines.append(f"{tr(name.capitalize())} · " + ', '.join(tr(reason) for reason in reasons)
+                                 + f" · {candidate.get('inlier_count', 0)} " + tr('inlier anchors')
+                                 + (' ✓' if name in review['eligible'] else ''))
+                    residuals = candidate.get('residuals_px', [])
+                    if residuals:
+                        ranked = sorted(enumerate(residuals), key=lambda item: item[1], reverse=True)
+                        labels = [f"{self.camera_anchor_name(slots[index] if index < len(slots) else index)}: {error:.2f} px"
+                                  for index, error in ranked]
+                        lines.append(tr('Anchor residuals') + ': ' + '; '.join(labels))
+                        lines.append(f"{tr('Holdout residual / ROI change')}: {candidate.get('holdout_max_px', 0.):.2f} / "
+                                     f"{candidate.get('holdout_roi_spread_px', 0.):.2f} px")
+                diagnostics = '\n'.join(lines)
+                set_help(self.camera_review_button, diagnostics)
+                set_help(self.camera_motion_status_label, diagnostics)
+                self.camera_motion_status_label.setStyleSheet('color: #d83b3b;' if model is None else '')
+                if model is None:
+                    self.camera_motion_status_label.setText(tr('Unresolved') + f' · F{self.current_frame}')
+                elif self.camera_motion_keyframes:
+                    self.camera_motion_status_label.setText(tr(
+                        '{v0} keyframes · {v1} anchors · {v2} from F{v3}',
+                        v0=len(self.camera_motion_keyframes), v1=int(self.camera_anchor_count),
+                        v2=tr(model.capitalize()), v3=self.camera_geometry_reference_frame()))
+        else:
+            set_help(self.camera_review_button, tr('Camera review settings'))
+            if hasattr(self, 'camera_motion_status_label'):
+                self.camera_motion_status_label.setStyleSheet('')
 
     def set_camera_motion_model_from_ui(self, _index: int) -> None:
         model = self.camera_motion_model_combo.currentData()
@@ -677,7 +736,7 @@ class OperationsCameraMixin:
             return None
         initial = next((k for k in sorted(frames) if any(p is not None for p in frames[k])), None)
         review = getattr(self, '_camera_review_settings', None)
-        if review is not None and review.get('policy', CAMERA_REVIEW_POLICY) == CAMERA_REVIEW_POLICY:
+        if review is not None and review.get('policy', CAMERA_REVIEW_POLICY) in KEYFRAME_REVIEW_POLICIES:
             if getattr(self, '_camera_geometry_reference_frame', None) is None:
                 self._camera_geometry_reference_frame = initial
             return self._camera_geometry_reference_frame
@@ -1717,7 +1776,7 @@ class OperationsCameraMixin:
             finite = np.isfinite(matrix).all()
             return dict(active=finite and not np.allclose(matrix, np.eye(3), atol=1e-9),
                         dx=float(matrix[0, 2]) if finite else 0., dy=float(matrix[1, 2]) if finite else 0.,
-                        homography=matrix.tolist(), scale=self.camera_motion_hud_scale(),
+                        homography=matrix.tolist(), scale=self.camera_motion_hud_scale(), model=camera.model_for_frame(frame_id) or 'none',
                         camera_status=camera.frame_quality(frame_id)['status'])
         if self.camera_motion_keyframes:
             self.compile_camera_motion_interpolator()
@@ -2437,7 +2496,7 @@ class OperationsCameraMixin:
         review = self.camera_review_options()
         if review is not None:
             payload['review'] = review
-            if review['policy'] == CAMERA_REVIEW_POLICY:
+            if review['policy'] in KEYFRAME_REVIEW_POLICIES:
                 timeline = review['timeline']
                 times, fps = timeline['pts_us'], timeline['fps']
                 frames = sorted(map(int, compact_keyframes))
@@ -2452,6 +2511,14 @@ class OperationsCameraMixin:
         if self.camera_motion_keyframes:
             self.compile_camera_motion_interpolator()
         compact_payload = self.compact_camera_state()
+        # Reuse an unchanged persisted final solution. The worker validates the
+        # complete checksum and frame domain before deciding whether to solve.
+        from core.camera_geometry import camera_geometry_fingerprint
+        stored = ((getattr(self.session, 'store_metadata', {}) or {}).get('camera_anchor_keyframes')
+                  or (getattr(self.session, 'metadata', {}) or {}).get('camera_anchor_keyframes') or {})
+        solution = stored.get('resolved_motion') if isinstance(stored, dict) else None
+        if isinstance(solution, dict) and solution.get('input_fingerprint') == camera_geometry_fingerprint(compact_payload):
+            compact_payload['resolved_motion'] = copy.deepcopy(solution)
         keyframes_text = json.dumps(
             compact_payload,
             ensure_ascii=True,

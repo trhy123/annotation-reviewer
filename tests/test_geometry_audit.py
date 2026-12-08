@@ -54,7 +54,9 @@ class SavedCameraTests(unittest.TestCase):
         options = dict(roi=[[0., 0.], [1000., 0.], [1000., 500.], [0., 500.]],
                        observation_sigma_px=1., max_disagreement_px=2.)
         review = review_camera_models(ref, current, **options)
-        self.assertEqual(review['status'], 'model_ambiguous')
+        self.assertEqual(review['status'], 'compatible_with_declared_noise')
+        self.assertGreater(review['max_roi_disagreement_px'], options['max_disagreement_px'])
+        self.assertEqual(review['eligible_roi_disagreement_px'], 0.)
         self.assertFalse(review['candidates']['perspective']['has_redundant_anchors'])
         self.assertEqual(set(review_camera_models(ref, current, mode='translation', **options)['candidates']), {'translation'})
 
@@ -112,6 +114,8 @@ class FixedCalibrationTests(unittest.TestCase):
         rows = pd.DataFrame({'frame': [1, 2], 'x': [100., 140.], 'y': [80., 80.]})
         cal = dict(type='uniform', mean=20.)
         camera = dict(enabled=True, model='translation', keyframes={'1': [[40., 50.]], '2': [[80., 50.]]})
+        from core.camera_solution import freeze_camera_solution
+        camera = freeze_camera_solution(camera, 2)  # Explicit editor/save phase.
         metadata = dict(scale_calibration=cal, camera_anchor_keyframes=camera,
                         info_points=dict(hive_x_px=100., hive_y_px=40., hive_reference_frame=2))
         physical, basis = registered_export_coordinates(rows, metadata)
@@ -851,8 +855,10 @@ class GeometryGuiTests(unittest.TestCase):
         self.assertTrue(np.isnan(metric[3]).all())
         window.load_camera_motion_from_working_df(compact_override=dict(enabled=True, anchor_count=1,
             keyframes={'1': [[9., 7.]], '2': [[12., 7.]]}))
-        self.assertTrue(window.scale_revision_stale(plane))
-        self.assertIsNone(window.scale_calibration_for_display(plane, 2))
+        # This ruler is tied to one immutable source picture. Camera changes
+        # how other frames reach that picture, not its stored pixel-to-cm map.
+        self.assertFalse(window.scale_revision_stale(plane))
+        self.assertIsNotNone(window.scale_calibration_for_display(plane, 2))
         self.assertEqual(calibration_to_json_value(window.current_committed_scale_calibration())['matrix_px_to_cm'],
                          calibration_to_json_value(plane)['matrix_px_to_cm'])
 

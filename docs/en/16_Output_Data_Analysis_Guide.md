@@ -30,9 +30,9 @@ Inspect the SQLite schema with `PRAGMA table_info(reviewed_detections)`. The cur
 
 Use `info_video` for dimensions and FPS, `info_points` for analysis windows and markers, `info_events` for events, and `scale_calibration` and `camera_anchor_keyframes` to review calibration and camera compensation. Use a CSV parser that handles commas and quoting, including quoted JSON. A CSV with only trajectory columns still supports pixel-based analysis. Obtain additional metadata from the companion file, video, or Boutlist. Keep companion files when archiving or sharing exports, including empty exports.
 
-The example readers use the same effective calibration rules for SQLite and CSV. They retain complete saved 2-D models. For an older ruler with complete along-ruler observations, they derive a 2-D model in memory using the first-tick cross-scale assumption. Missing tick positions or actual interval lengths require correction, and direction-only bars provide angles. An explicit Ruler 1D selection retains its along-ruler output.
+SQLite and CSV use one pipeline that reads final geometry results. Click uncertainty, least-squares fitting, model selection and Camera solving belong to the Reviewer or an explicit upgrade tool. Apply selection followed by Save/Save as stores final Scale parameters, diagnostics and per-picture Camera transforms. Analysis validates and applies those saved results; it does not solve again from rulers or anchors. Original observations remain available for later editing in the Reviewer.
 
-Inspect `metric_coordinate_contract` for the saved and effective model fingerprints, the Camera and Scale reference frames, the assumption source and the measurement ROI. `conditional_legacy_first_tick` identifies the compatibility default. Set `"scale_mode": "saved"` in the example configuration to replay the saved ruler mapping. Keep the original database or CSV and its metadata with the original analysis.
+Inspect `metric_coordinate_contract` for Scale and Camera solution fingerprints, reference frames, assumptions, domains and timing. Files containing evidence but no complete final result report `needs_scale_upgrade` or `missing_saved_camera_solution`: upgrade and save a revision first. Do not mix pixel fallback or a transient fit into centimetre analysis. Complete historical models and verified bound CSV values can be replayed under their saved definitions; `scale_mode="saved"` does not invent missing final parameters.
 
 ### 16.2.2 Read and analyze the data in Python
 
@@ -165,11 +165,27 @@ SQLite uses the shared registration API. To exchange registered coordinates, cho
 
 Raw x/y are source box centres. `registered_x_px/registered_y_px` are stable image positions; `origin_relative_x_px/origin_relative_y_px` use Origin as zero. Metric coordinates follow the same Camera→Scale→Origin chain. Model quality and mathematical validity are distinct.
 
-#### 16.2.4.2 Historical calibration and analysis policy
+#### 16.2.4.2 Saved results, historical projects and the analysis boundary
 
-The default `scale_mode='analysis_compatibility'` preserves complete historical 2-D models and explicitly selected fields. For an old ruler with complete longitudinal lengths but missing transverse scale, it derives a new 2-D model using equal cross scale at the first tick. Preserve the longitudinal gradient and never guess a missing tick/length. Check old implicit Local fields with only one or parallel measured directions and no explicit 2-D field definition in the same way; review uncertain historical intent. Explicit new `1d_only` results remain one-dimensional. Record analysis-default versus user-confirmed assumptions separately; do not write back to the original SQLite.
+Neither the default `scale_mode='analysis_compatibility'` nor `scale_mode='saved'` performs fitting. The former checks saved results against modern dimensional requirements; the latter can replay a historical model with sufficient final parameters, including the historical Projective 1D extension. Preserve complete valid Uniform/Affine/Homography, explicitly defined 2-D Local fields and explicit new `1d_only` intent. Parsing stored coefficients, matrix multiplication/inversion, evaluating a field and calculating track metrics apply a model; they do not select or refit it.
 
-`scale_mode='saved'` reproduces the saved model, including the old Projective 1D extension. It does not upgrade old assumptions. Old and new coordinates, domains and statistics can differ; retain separate result sets. An unapplied GUI candidate and default compatible analysis may use different models: use the same policy to compare them. Before changing a project, inspect a copy with `python -m core.geometry_revision --out revisions sample.sqlite`; `--apply` only automatically activates equivalent revisions; other candidates need review. Preserve the original contracts and results.
+An older directional ruler is upgraded **in the Reviewer or upgrade tool**. Complete longitudinal evidence defaults to equal perpendicular scale at the first tick while retaining the longitudinal gradient. Apply selection confirms that assumption. Missing ticks or actual interval lengths require correction; direction-only angle bars may have no length. Store the reviewed final 2-D parameters before analysis uses them. Readers no longer derive a different model from raw evidence on each load.
+
+| Saved item | Analysis responsibility |
+|---|---|
+| `scale_calibration.fit_result_version`, model and final matrix/ruler coefficients/field parameters | Validate and directly evaluate the double-precision result; no least-squares call |
+| Measurement ROI, transverse assumption, click uncertainty, fit residuals, holdouts and raw evidence | Interpret provenance, quality and domain; no new model selection |
+| `camera_anchor_keyframes.resolved_motion` | Verify evidence binding, complete-solution hash and matrix-payload hash; index stored transforms and quality by source-picture number |
+| Raw anchors and ruler clicks with frame/PTS provenance | Retain for later Reviewer edits; not analysis-time solver inputs |
+| Exact source PTS and source identity | Establish physical time; retain nominal-time labels and limits when absent |
+
+An enabled Camera with a missing, corrupt or stale saved solution cannot silently become a newly fitted result or a valid identity transform. Those frames have no registered centimetres. Explicit Camera Off for a stationary source is a valid identity assumption.
+
+Changing a Camera model does not necessarily invalidate Scale: when the calibration is explicitly defined in one fixed source picture, that picture's pixel-to-cm map is unchanged; Camera changes how other pictures are registered to it. Record the binding basis. Multi-picture or ambiguous evidence still needs re-registration and review. No invalid Camera frame becomes valid through this exception.
+
+Plan an upgrade without changing the input: `python scripts/plan_scale_migration.py sample.sqlite --out migration_plan`. The planner writes automatic / needs_review / blocked / unchanged decisions, candidates and contracts. It currently has no `--apply`; a future batch writer must save copies, reopen and verify them, and record input/output identities. An explicit request to change a particular Local field to Homography is a target-model revision and must not be skipped by the default rule that preserves complete 2-D models.
+
+Rows without final Scale parameters are marked `excluded_needs_scale_upgrade`, not admitted to centimetre statistics. Registered CSV requires the matching sidecar, valid coordinate contract and solution identity. Replaying stored historical CSV values does not trigger fitting. Keep the original database, contract and analysis output whenever saving a new revision.
 
 #### 16.2.4.3 Determine which metrics are supported
 

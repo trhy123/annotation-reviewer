@@ -81,8 +81,40 @@ class CsvSaveWorker(QObject):
         self.frame_range = frame_range
         self.replace_existing = replace_existing
 
+    def prepare_final_camera_solution(self) -> None:
+        """Freeze final Camera matrices on the save thread, before metadata export."""
+        if getattr(self, '_final_camera_solution_prepared', False):
+            return
+        import json
+        from core.camera_solution import freeze_camera_solution, editor_camera_frame_domain
+
+        text = self.camera_payload.get('keyframes_text')
+        camera = json.loads(text) if text else {}
+        if not camera and self.camera_payload.get('keyframes'):
+            camera = {key: self.camera_payload[key] for key in (
+                'keyframes', 'anchor_count', 'model', 'threshold', 'geometry_engine_version',
+                'review', 'geometry_reference_frame') if key in self.camera_payload}
+            camera['enabled'] = bool(self.camera_payload.get('camera_enabled', True))
+        if camera:
+            metadata = dict(getattr(self.session_snapshot, 'metadata', {}) or {})
+            metadata.update(getattr(self.session_snapshot, 'store_metadata', {}) or {})
+            rows = getattr(self.session_snapshot, 'working_df', None)
+            frame_values = pd.to_numeric(rows['frame'], errors='coerce').dropna().tolist() if rows is not None and 'frame' in rows else []
+            count, source = editor_camera_frame_domain(
+                camera, getattr(self.session_snapshot, 'total_frames', 0), metadata,
+                source_count_verified=bool(getattr(self.session_snapshot, 'video_frame_count_verified', False)),
+                frame_values=frame_values)
+            has_anchors = any(any(point is not None for point in points) for points in camera.get('keyframes', {}).values())
+            if has_anchors or not camera.get('enabled', True):
+                camera = freeze_camera_solution(camera, count, frame_count_source=source)
+            # An enabled but unfinished Camera may be saved as editing evidence;
+            # it has no valid final solution and analysis reports it unavailable.
+            self.camera_payload['keyframes_text'] = json.dumps(camera, ensure_ascii=True, separators=(',', ':'), allow_nan=False)
+        self._final_camera_solution_prepared = True
+
     def apply_export_only_columns(self) -> None:
         """Build large CSV-only columns on the save thread."""
+        self.prepare_final_camera_solution()
         # MainWindow already froze this dataframe before starting the thread.
         # Do not make a second full copy before the export-only transforms.
         out = self.session_snapshot.working_df

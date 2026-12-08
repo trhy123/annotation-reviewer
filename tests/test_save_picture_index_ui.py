@@ -147,12 +147,15 @@ class SavePictureIndexUiTests(unittest.TestCase):
     def test_missing_ffprobe_resets_old_poll_and_explains_safe_backup(self):
         self.add_pending_point()
         w = self.window
+        original_reference = self.book.reference(60)
         w.video_pts_future = self.future
         w.video_pts_poll_timer.start()
         with patch('ui.playback.resolve_ffprobe_executable', return_value=None):
             w.start_video_pts_index_build(self.path)
         self.assertIsNone(w.video_pts_future)
         self.assertFalse(w.video_pts_poll_timer.isActive())
+        self.assertEqual(self.book.reference(60), original_reference)
+        self.assertTrue(session_has_picture_refs(w.session))
         self.future.set_exception(RuntimeError('probe unavailable'))
         with patch('ui.playback.resolve_ffprobe_executable', return_value=None), \
              patch('ui.playback.QMessageBox.warning') as warning:

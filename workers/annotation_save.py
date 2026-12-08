@@ -77,6 +77,7 @@ class AnnotationSaveWorker(CsvSaveWorker):
             self.snapshotReady.emit()
             self.save_gate.check()
             stored = dict(getattr(snapshot, 'store_metadata', {}))
+            self.prepare_final_camera_solution()
             if getattr(snapshot, 'save_mode', 'full') == 'delta':
                 out = snapshot.working_df.drop(columns=list(COMPACT_COLUMNS & set(snapshot.working_df.columns)))
                 if self.camera_payload.get('enabled') and not out.empty:
