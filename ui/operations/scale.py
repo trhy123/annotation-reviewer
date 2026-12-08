@@ -1893,14 +1893,20 @@ class OperationsScaleMixin:
         point = origin_override or self.marker_reference_point('origin')
         placement = int(point[2]) if point is not None else 1
         lines = calibration.get('lines', ()) if isinstance(calibration, dict) else ()
-        reference = int(lines[0].get('reference_frame') or 1) if lines else 1
         expanded = self.camera_expanded_canvas_enabled()
         moving = self.camera_enabled_for_display()
+        legacy_canvas = isinstance(calibration, dict) and calibration.get('space') == 'camera_canvas'
+        camera_reference = 1
+        if moving and not legacy_canvas:
+            preview_geometry = getattr(self, '_display_geometry_review', None)
+            camera_reference = (preview_geometry['motion'].reference_frame if preview_geometry
+                                else self.camera_geometry_reference_frame()) or 1
+        reference = int((lines[0].get('reference_frame') if lines else None) or camera_reference)
         frame = int(self.current_frame)
         transform = np.eye(3)
         reference_to_motion = None
         origin = None if point is None else tuple(point[:2])
-        if isinstance(calibration, dict) and calibration.get('space') == 'camera_canvas':
+        if legacy_canvas:
             # Legacy Scale data expressed in the expanded canvas.
             source_to_canvas = self.camera_canvas_matrix_for_frame(reference)
             if source_to_canvas is not None:
@@ -1919,16 +1925,18 @@ class OperationsScaleMixin:
             else:
                 transform = np.full((3, 3), np.nan)
         elif moving:
-            if point is not None and placement != reference:
+            if point is None:
+                origin, placement = (0., 0.), camera_reference
+            if placement != reference:
                 origin = self.camera_canvas_transform_point(
-                    self.camera_reference_matrix(placement, reference, expanded=False), *point[:2])
+                    self.camera_reference_matrix(placement, reference, expanded=False), *origin)
             if expanded:
                 transform = self.camera_reference_matrix(reference, expanded=True)
             else:
                 reference_to_motion = inverse_camera_matrices([self.camera_motion_matrix_for_frame(reference)], strict=True)[0]
                 transform = self.camera_motion_matrix_for_frame(frame) @ reference_to_motion
 
-        if point is not None and origin is None:
+        if (point is not None or (moving and not legacy_canvas)) and origin is None:
             transform, reference_to_motion = np.full((3, 3), np.nan), None
         if not reviewed and self.scale_revision_stale(calibration):
             calibration = None
@@ -1940,7 +1948,7 @@ class OperationsScaleMixin:
             'calibration': calibration,
             'signature': (compact_scale_json(calibration), origin, spacing, samples),
             'origin': (0., 0.) if origin is None else origin,
-            'has_origin': origin is not None,
+            'has_origin': point is not None and origin is not None,
             'spacing': spacing,
             'samples': samples,
             'scope': scope,

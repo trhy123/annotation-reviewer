@@ -496,3 +496,39 @@ class ViewportTests(unittest.TestCase):
             r=np.asarray(run)
             self.assertGreater(len(r),2)
             self.assertTrue(np.all(r[:,0]<=45) or np.all(r[:,0]>=55))
+
+    def test_metric_overlay_uses_camera_reference_for_implicit_origin(self):
+        from types import SimpleNamespace
+        from ui.operations.scale import OperationsScaleMixin
+
+        def matrix(frame):
+            motion = np.eye(3)
+            motion[0, 2] = {1: np.nan, 7: 0, 8: 3}[frame]
+            return motion
+
+        def map_point(warp, x, y):
+            return tuple((warp @ [x, y, 1.])[:2])
+
+        window = SimpleNamespace(
+            marker_reference_point=lambda key: None,
+            camera_geometry_reference_frame=lambda: 7,
+            camera_expanded_canvas_enabled=lambda: False,
+            camera_enabled_for_display=lambda: True,
+            camera_motion_matrix_for_frame=matrix,
+            camera_reference_matrix=lambda start, end, **_: matrix(end) @ np.linalg.inv(matrix(start)),
+            camera_canvas_transform_point=map_point,
+            current_frame=8,
+            scale_revision_stale=lambda calibration: False,
+            metric_grid_size_spin=SimpleNamespace(value=lambda: 5.),
+            metric_grid_scope_combo=SimpleNamespace(currentData=lambda: 'canvas'),
+        )
+        scene = OperationsScaleMixin.metric_overlay_scene(window, dict(type='uniform', mean=10.))
+        self.assertEqual(scene['origin'], (0., 0.))
+        self.assertEqual(map_point(scene['transform'], *scene['origin']), (3., 0.))
+        source_scale = dict(type='uniform', mean=10., lines=[dict(reference_frame=8)])
+        scene = OperationsScaleMixin.metric_overlay_scene(window, source_scale)
+        self.assertEqual(scene['origin'], (3., 0.))
+        self.assertEqual(map_point(scene['transform'], *scene['origin']), (3., 0.))
+        scene = OperationsScaleMixin.metric_overlay_scene(window, source_scale, origin_override=(11., 5., 8))
+        self.assertEqual(scene['origin'], (11., 5.))
+        self.assertTrue(scene['has_origin'])
