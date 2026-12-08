@@ -2279,6 +2279,8 @@ class AnnotationSession:
                      duration_s=round(video['total_frames'] / video['fps'], 6) if video['fps'] else None)
         snapshot_id = uuid4().hex
         values['csv_snapshot_id'] = video['csv_snapshot_id'] = snapshot_id
+        if values.get('geometry_timeline'):
+            video['geometry_timeline'] = values['geometry_timeline']
         if 'metric_coordinate_contract' in values:
             video['metric_coordinate_contract'] = values['metric_coordinate_contract']
         values.update(info_video=video, video=source_video, origin_video_file=source_video,

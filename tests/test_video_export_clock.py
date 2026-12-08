@@ -261,3 +261,36 @@ def test_file_video_line_distinguishes_interlaced_fields_from_progressive_pictur
     for kind, label in [('i', '50i'), ('p', '25p')]:
         monkeypatch.setattr(export_clock, 'source_scan_info', lambda *args: (kind, None))
         assert f'25.000 ({label})' in Info().file_video_info_text()
+
+
+def test_keep_source_fields_checks_export_settings_before_queue(tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
+    from ui.file_dialogs import ExportSettingsDialog
+    from types import SimpleNamespace
+
+    app = QApplication.instance() or QApplication([])
+    main = QWidget()
+    main.session = SimpleNamespace(video_path=tmp_path/'interlaced.mp4')
+    main.video_rate_and_scan = lambda: (25., 'i')
+    main.camera_expanded_canvas_enabled = lambda: False
+    warnings = []
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: warnings.append(args[-1]))
+    dialog = ExportSettingsDialog(QSettings(str(tmp_path/'export.ini'), QSettings.Format.IniFormat),
+                                  main, canvas_size=(64,48))
+    dialog.scan_mode.setCurrentIndex(1)
+    for encoder, crop, expanded in [('mpeg4',(0,0,64,48),False),
+                                    ('libx264',(0,1,64,44),False),
+                                    ('libx264',(0,0,64,46),False),
+                                    ('libx264',(0,0,64,48),True)]:
+        main.camera_expanded_canvas_enabled = lambda: expanded
+        dialog.encoder_combo.setCurrentText(encoder)
+        dialog.set_crop_rect(crop)
+        dialog.accept()
+        assert dialog.result() != QDialog.DialogCode.Accepted
+        assert 'libx264' in warnings[-1]
+    dialog.scan_mode.setCurrentIndex(0)
+    dialog.accept()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert len(warnings) == 4
+    main.close()

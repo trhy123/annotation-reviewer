@@ -238,8 +238,11 @@ class ExportSettingsDialog(QDialog):
         from media.export_clock import decoded_picture_rate
         session = getattr(parent, 'session', None)
         index = getattr(parent, 'video_pts_index', None)
-        self.input_fps = (parent.video_rate_and_scan()[0] if hasattr(parent, 'video_rate_and_scan')
-                          else decoded_picture_rate(getattr(index, 'pts', ()), getattr(session, 'fps', 25.)))
+        if hasattr(parent, 'video_rate_and_scan'):
+            self.input_fps, self.source_scan = parent.video_rate_and_scan()
+        else:
+            self.input_fps = decoded_picture_rate(getattr(index, 'pts', ()), getattr(session, 'fps', 25.))
+            self.source_scan = None
         self.preview_speed = getattr(parent, 'speed_combo', None)
         speed = safe_float(self.preview_speed.currentText(), 1.) if self.preview_speed is not None else 1.
         self.export_speed = SimpleFloatEdit()
@@ -422,10 +425,16 @@ class ExportSettingsDialog(QDialog):
             if self.range_start_end_check.isChecked():
                 self.range_edit.setText(self.analysis_range_text())
         try:
-            crop_bounds(self.values()['frame_rect'], *self.canvas_size)
+            bounds = crop_bounds(self.values()['frame_rect'], *self.canvas_size)
             parse_frame_ranges(self.range_edit.text(), min_frame=self.min_frame, max_frame=self.max_frame)
         except ValueError as exc:
             QMessageBox.warning(self, tr('Invalid export range'), tr(str(exc)))
             return
+        if self.source_scan == 'i' and self.scan_mode.currentData() == 'source':
+            expanded = getattr(owner, 'camera_expanded_canvas_enabled', lambda: False)()
+            if expanded or self.encoder_combo.currentText() != 'libx264' or bounds[1] % 2 or bounds[3] % 4:
+                QMessageBox.warning(self, tr('Export settings'), tr(
+                    'Keep source fields requires libx264, no expanded canvas, an even crop top, and a crop height divisible by four.'))
+                return
         self.crop_pick_btn.setChecked(False)
         super().accept()

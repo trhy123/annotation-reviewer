@@ -424,7 +424,11 @@ class OperationsCameraMixin:
         if getattr(self, '_geometry_time_key', None) != key:
             from pathlib import Path
             import hashlib
-            times = [round(t * 1e6) for t in index.pts] if index and index.exact else []
+            video_path = self.session.video_path
+            same_source = index and video_path and Path(index.video_path).resolve() == Path(video_path).resolve()
+            times = [round(t * 1e6) for t in index.pts] if same_source and index.exact and index.seekable else []
+            if any(b <= a for a, b in zip(times, times[1:])):
+                times = []
             timeline = dict(pts_us=times, fps=fps if math.isfinite(fps) and fps > 0 else 0.,
                             timestamp_source='pts' if times else 'fps_derived' if fps > 0 else 'frame_index',
                             width=width, height=height)

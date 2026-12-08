@@ -83,7 +83,8 @@ def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None, register
     path = Path(path)
     df, meta = _metadata_sqlite(path)
     if registered and (meta.get('scale_calibration') is not None or meta.get('scale_px_per_cm') is not None
-                       or meta.get('camera_anchor_keyframes')):
+                       or meta.get('camera_anchor_keyframes') or meta.get('geometry_timeline')
+                       or (meta.get('info_video') or {}).get('geometry_timeline')):
         df = _register(df, meta, scale_mode, confirmed_cfr_fps=fps if assume_cfr else None)
     return normalize_rows(df, meta, source_format="annotation_reviewer_sqlite", source_path=path,
                           assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin,
@@ -131,10 +132,16 @@ def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_orig
     _geometry_import_path()
     from core.scale_calibration import needs_directional_scale_compatibility
     directional = needs_directional_scale_compatibility(saved)
-    explicit_clock = (assume_cfr and fps is not None and isinstance(basis, dict)
-                      and not (basis.get('timeline') or {}).get('pts_us'))
-    if bound and (directional or explicit_clock):
+    if bound:
         _registered_coordinates(df, basis, meta)
+        from core.annotation_geometry import resolve_analysis_timeline
+        saved_clock = basis.get('timeline') or {}
+        timeline = resolve_analysis_timeline(
+            meta, (meta.get('camera_anchor_keyframes') or {}).get('review'),
+            confirmed_cfr_fps=fps if assume_cfr else None, registered_timeline=saved_clock,
+        )
+        clock_change = (timeline['timestamp_source'] in ('pts', 'user_confirmed_cfr')
+                        and timeline != saved_clock)
         # Re-resolve historical directional evidence when the spatial policy
         # requires it. A pure clock correction must not change saved spatial
         # coordinates or turn an old Hive-relative contract into Origin-relative.
@@ -142,10 +149,7 @@ def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_orig
             (basis.get('scale_resolution') or {}).get('policy', 'saved') != scale_mode)
         if spatial_change:
             df = _register(df, meta, scale_mode, confirmed_cfr_fps=fps if assume_cfr else None)
-        elif explicit_clock:
-            from core.annotation_geometry import resolve_analysis_timeline
-            timeline = resolve_analysis_timeline(meta, (meta.get('camera_anchor_keyframes') or {}).get('review'),
-                                                 confirmed_cfr_fps=fps)
+        elif clock_change:
             frames = pd.to_numeric(df['frame'], errors='coerce').to_numpy(float)
             good = np.isfinite(frames) & (frames >= 1) & (frames == np.floor(frames))
             clock = np.full(len(df), np.nan)
@@ -159,7 +163,8 @@ def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_orig
             revised['id'] = _coordinate_fingerprint({key: value for key, value in revised.items() if key != 'id'})
             meta['metric_coordinate_contract'] = revised
             df = df.assign(geometry_time_us=clock, metric_contract_id=revised['id'])
-    elif not bound and (saved is not None or meta.get('scale_px_per_cm') is not None or meta.get('camera_anchor_keyframes')):
+    elif (saved is not None or meta.get('scale_px_per_cm') is not None or meta.get('camera_anchor_keyframes')
+          or meta.get('geometry_timeline') or (video or {}).get('geometry_timeline')):
         df = _register(df, meta, scale_mode, confirmed_cfr_fps=fps if assume_cfr else None)
     return normalize_rows(df, meta, source_format="annotation_reviewer_csv", source_path=path,
                           assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin,

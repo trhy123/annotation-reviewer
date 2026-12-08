@@ -168,3 +168,50 @@ def test_old_implicit_field_cannot_fabricate_missing_ruler_from_a_mean(line,diag
     saved=dict(type='local_field',mean=7.,lines=[line])
     cal, report=resolve_effective_scale_calibration(saved,image_size=(240,180))
     assert cal is None and report['status']==diagnostic
+
+
+@pytest.mark.parametrize('other', [
+    dict(pts_us=[0,41000,100000]),
+    dict(pts_us=[0,40000,100000], video_sample_sha256='another source'),
+    dict(pts_us=[0,40000,100000], width=320),
+])
+def test_conflicting_exact_clocks_are_rejected(other):
+    from core.annotation_geometry import resolve_analysis_timeline
+    source = dict(pts_us=[0,40000,100000], video_sample_sha256='source', width=240)
+    with pytest.raises(ValueError, match='conflict'):
+        resolve_analysis_timeline(dict(geometry_timeline=source), dict(timeline=other))
+
+
+@pytest.mark.parametrize('times', [[0,40000,40000], [0,float('nan'),80000], [0,40000], [0,True,80000]])
+def test_exact_clock_rejects_invalid_picture_index(times):
+    from core.annotation_geometry import resolve_analysis_timeline
+    with pytest.raises(ValueError, match='PTS'):
+        resolve_analysis_timeline(dict(geometry_timeline=dict(pts_us=times, decoded_picture_count=3)))
+
+
+def test_source_clock_binds_legacy_csv_without_changing_saved_coordinates(tmp_path):
+    import json
+    import pandas as pd
+    from core.annotation_geometry import registered_annotation_rows, geometry_fingerprint
+    from examples.analysis_example.utils.readers import read_csv
+    rows = pd.DataFrame(dict(frame=[1,2,3],track_id=[1,1,1],x=[40.,50.,60.],y=[20.,20.,20.]))
+    meta = dict(info_video=dict(width=240,height=180,fps=50,total_frames=3),
+                info_points={},scale_calibration=10.)
+    values,basis = registered_annotation_rows(rows,meta)
+    basis.update(version=2,space='registered_hive')
+    basis['id'] = geometry_fingerprint({key: value for key,value in basis.items() if key != 'id'})
+    values.update(metric_contract_id=basis['id'],registered_x_cm=[-5.,-4.,-3.])
+    path=tmp_path/'legacy.csv'
+    rows.assign(**values).to_csv(path,index=False)
+    meta['geometry_timeline']=dict(pts_us=[0,40000,120000],decoded_picture_count=3)
+    sidecar=path.with_suffix('.metadata.json')
+    sidecar.write_text(json.dumps(dict(meta,metric_coordinate_contract=basis)),encoding='utf-8')
+    out=read_csv(path,scale_mode='saved')
+    assert out.attrs['time_basis']=='pts'
+    assert out.attrs['metadata']['metric_coordinate_contract']['space']=='registered_hive'
+    np.testing.assert_allclose(out.x,[-5.,-4.,-3.])
+    np.testing.assert_allclose(out.time_s,[0.,.04,.12])
+    conflicting = dict(meta, camera_anchor_keyframes=dict(review=dict(timeline=dict(pts_us=[0,40000,80000]))))
+    sidecar.write_text(json.dumps(dict(conflicting,metric_coordinate_contract=basis)),encoding='utf-8')
+    with pytest.raises(ValueError, match='conflict'):
+        read_csv(path,scale_mode='saved')

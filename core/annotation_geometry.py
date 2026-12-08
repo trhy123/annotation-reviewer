@@ -27,32 +27,51 @@ def geometry_fingerprint(value):
     return hashlib.sha256(payload.encode('ascii')).hexdigest()
 
 
-def resolve_analysis_timeline(metadata, camera_review=None, *, confirmed_cfr_fps=None):
-    """Select the analysis clock without changing a saved spatial transform."""
+def resolve_analysis_timeline(metadata, camera_review=None, *, confirmed_cfr_fps=None,
+                              registered_timeline=None):
+    """Validate clocks for the same decoded pictures without rebasing spatial coordinates."""
     video = metadata.get('info_video') or {}
-    # A saved Camera review may contain only a nominal FPS while a newer,
-    # independently verified source timeline contains decoded-picture PTS.
-    # This affects analysis timestamps, not the saved Camera transform itself.
-    review_timeline = (camera_review or {}).get('timeline') or {}
-    source_timeline = metadata.get('geometry_timeline') or video.get('geometry_timeline') or {}
-    timeline = dict(review_timeline if review_timeline.get('pts_us') else
-                    source_timeline if source_timeline.get('pts_us') else
-                    review_timeline or source_timeline)
-    times = timeline.get('pts_us') or []
+    source = metadata.get('geometry_timeline') or {}
+    embedded = video.get('geometry_timeline') or {}
+    review = (camera_review or {}).get('timeline') or {}
+    registered = registered_timeline or {}
+    clocks = (source, embedded, review, registered)
+    exact = [clock for clock in clocks if clock.get('pts_us')]
+    if exact:
+        times = exact[0]['pts_us']
+        for clock in exact:
+            pts = clock['pts_us']
+            if (any(type(t) is not int for t in pts) or pts[0] != 0
+                    or any(b <= a for a, b in zip(pts, pts[1:]))
+                    or clock.get('decoded_picture_count', len(pts)) != len(pts)
+                    or (clock.get('end_us') is not None
+                        and (type(clock['end_us']) is not int or clock['end_us'] <= pts[-1]))):
+                raise ValueError('Invalid decoded-picture PTS or count in analysis timeline.')
+            if list(pts) != list(times):
+                raise ValueError('Decoded-picture PTS sources conflict.')
+        timeline = dict(exact[0])
+        for key in ('video_sample_sha256', 'width', 'height', 'decoded_picture_count', 'end_us'):
+            providers = (*clocks, video) if key in ('video_sample_sha256', 'width', 'height') else exact
+            known = {clock[key] for clock in providers if clock.get(key)}
+            if len(known) > 1:
+                raise ValueError(f'Analysis timeline sources conflict on {key}.')
+            if known:
+                timeline[key] = known.pop()
+    else:
+        timeline = dict(review or source or embedded or registered)
     fps = float(timeline.get('fps') or video.get('fps') or metadata.get('fps') or 0.)
-    timestamp_source = 'pts' if times else 'fps_derived' if fps > 0 else 'frame_index'
+    timestamp_source = 'pts' if exact else 'fps_derived' if fps > 0 else 'frame_index'
     if confirmed_cfr_fps is not None:
         rate = float(confirmed_cfr_fps)
         if not np.isfinite(rate) or rate <= 0:
             raise ValueError('Confirmed decoded-picture FPS must be finite and positive.')
-        if not times:
+        if not exact:
             fps = rate
             timestamp_source = 'user_confirmed_cfr'
     timeline.update(fps=fps if np.isfinite(fps) and fps > 0 else 0.,
                     timestamp_source=timestamp_source,
                     rate_verified=timestamp_source in ('pts', 'user_confirmed_cfr'))
     return timeline
-
 
 def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibility', confirmed_cfr_fps=None):
     """Map source centres once. Raw observations are authoritative in both file formats."""

@@ -2600,6 +2600,19 @@ class OperationsFileMixin:
             scale_calibration_text = compact_scale_json(scale_payload) if scale_payload is not None else ""
             camera_payload = self.camera_save_payload()
             saving_session = self.session
+            source_clock_fields = {}
+            if saving_session.video_path:
+                clock = self.geometry_timeline()
+                old_clock = saving_session.metadata.get('geometry_timeline') or {}
+                if clock.get('pts_us') and clock.get('video_sample_sha256'):
+                    pts = clock['pts_us']
+                    source_clock_fields['geometry_timeline'] = dict(
+                        clock, decoded_picture_count=len(pts),
+                        fps=(len(pts) - 1) * 1e6 / pts[-1] if len(pts) > 1 else clock['fps'],
+                    )
+                elif (clock.get('video_sample_sha256') and old_clock.get('video_sample_sha256')
+                      and clock['video_sample_sha256'] != old_clock['video_sample_sha256']):
+                    source_clock_fields['geometry_timeline'] = None
             match_fields = self.saved_match_metadata()
             saved_project_state = self.capture_project_state(frozen=True)
             saving_document = getattr(saving_session, '_document_generation', 0)
@@ -2665,6 +2678,7 @@ class OperationsFileMixin:
                 'manual_binding_manual_only_ranges': json.loads(encode_ignored_frame_ranges(binding_model.manual_only_frames) or '{}'),
                 'event_types': event_types,
                 **match_fields,
+                **source_clock_fields,
                 'camera_motion': int(camera_payload['camera_enabled']),
             }
             session_snapshot.metadata.update(raw_choice)
