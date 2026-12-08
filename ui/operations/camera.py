@@ -423,7 +423,7 @@ class OperationsCameraMixin:
         key = (id(index), self.session.video_path, width, height, fps)
         if getattr(self, '_geometry_time_key', None) != key:
             from pathlib import Path
-            import hashlib
+            from media.analysis_clock import source_video_fingerprint
             video_path = self.session.video_path
             same_source = index and video_path and Path(index.video_path).resolve() == Path(video_path).resolve()
             times = [round(t * 1e6) for t in index.pts] if same_source and index.exact and index.seekable else []
@@ -432,14 +432,8 @@ class OperationsCameraMixin:
             timeline = dict(pts_us=times, fps=fps if math.isfinite(fps) and fps > 0 else 0.,
                             timestamp_source='pts' if times else 'fps_derived' if fps > 0 else 'frame_index',
                             width=width, height=height)
-            if self.session.video_path and Path(self.session.video_path).is_file():
-                with Path(self.session.video_path).open('rb') as stream:
-                    size = stream.seek(0, 2)
-                    digest = hashlib.sha256(str(size).encode())
-                    for pos in (0, size // 2, max(0, size - 65536)):
-                        stream.seek(pos)
-                        digest.update(stream.read(65536))
-                    timeline['video_sample_sha256'] = digest.hexdigest()
+            if video_path and Path(video_path).is_file():
+                timeline['video_sample_sha256'] = source_video_fingerprint(video_path)
             self._geometry_time_key, self._geometry_time = key, timeline
         return self._geometry_time
 
