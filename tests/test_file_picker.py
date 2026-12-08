@@ -30,11 +30,13 @@ class FilePickerTests(unittest.TestCase):
         self.target.touch()
         self.other.touch()
 
-    def dialog(self, *, details=False):
+    def dialog(self, *, details=False, directory_notification=True):
         dialog = _FileSelectionDialog(None, 'Select file', self.target,
                                       'CSV (*.csv);;SQLite (*.sqlite);;All files (*)')
         self.addCleanup(dialog.deleteLater)
         self.addCleanup(dialog.close)
+        if not directory_notification:
+            dialog._files.directoryLoaded.disconnect(dialog._directory_loaded)
         if details:
             dialog.setViewMode(QFileDialog.ViewMode.Detail)
         dialog.show()
@@ -62,6 +64,12 @@ class FilePickerTests(unittest.TestCase):
         dialog, view = self.dialog(details=True)
         view.sortByColumn(0, Qt.SortOrder.AscendingOrder)
         self.app.processEvents()
+        selected = view.selectionModel().selectedRows()
+        self.assertEqual([Path(dialog._files.filePath(index)) for index in selected], [self.target])
+        self.assertTrue(view.viewport().rect().intersects(view.visualRect(selected[0])))
+
+    def test_detail_view_selection_recovers_without_a_directory_loaded_signal(self):
+        dialog, view = self.dialog(details=True, directory_notification=False)
         selected = view.selectionModel().selectedRows()
         self.assertEqual([Path(dialog._files.filePath(index)) for index in selected], [self.target])
         self.assertTrue(view.viewport().rect().intersects(view.visualRect(selected[0])))

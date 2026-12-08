@@ -3,7 +3,7 @@ from app.i18n import tr
 from pathlib import Path
 
 from PySide6.QtCore import QDir, QEvent, QItemSelectionModel, QTimer
-from PySide6.QtWidgets import QAbstractItemView, QDialog, QFileDialog, QFileSystemModel, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QDialog, QFileDialog, QFileSystemModel, QLineEdit, QWidget
 
 from app.config import PROJECT_DIR, resolve_config_path
 
@@ -14,6 +14,8 @@ class _FileSelectionDialog(QFileDialog):
         # The native Windows picker pre-fills the filename but exposes no Qt
         # API for selecting its file-list row. Use Qt only for this case.
         self.setOption(QFileDialog.Option.DontUseNativeDialog)
+        # Avoid shell icon queries during Qt's asynchronous Windows directory load.
+        self.setOption(QFileDialog.Option.DontUseCustomDirectoryIcons)
         self.setWindowTitle(tr(title))
         self.setFileMode(QFileDialog.FileMode.ExistingFile)
         self.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
@@ -35,8 +37,10 @@ class _FileSelectionDialog(QFileDialog):
         self._files = self.findChild(QFileSystemModel)
         self._files.directoryLoaded.connect(self._directory_loaded)
         self._files.layoutChanged.connect(self._queue_initial_selection)
+        self._files.rowsInserted.connect(self._queue_initial_selection)
         self.setDirectory(str(self._initial_file.parent))
-        self.selectFile(str(self._initial_file))
+        # Prefill without a second path lookup while the directory is loading.
+        self.findChild(QLineEdit, 'fileNameEdit').setText(self._initial_file.name)
         # Keys are delivered to the view or filename editor, rather than its
         # viewport. Never steal selection after the user has started interacting.
         for widget in [self, *self.findChildren(QWidget)]:
@@ -44,7 +48,7 @@ class _FileSelectionDialog(QFileDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._select_timer.start(0)
+        self._queue_initial_selection()
 
     def eventFilter(self, watched, event):
         if (event.type() in {QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress,
@@ -62,20 +66,27 @@ class _FileSelectionDialog(QFileDialog):
     def _queue_initial_selection(self, *_args):
         if self._selection_pending:
             self._scroll_timer.stop()
-            self._select_timer.start(0)
+            # A delayed fallback also works if directoryLoaded was missed.
+            self._select_timer.start(0 if self._directory_ready else 75)
 
     def _select_initial_file(self, *_args):
-        if not self._selection_pending or not self._directory_ready:
+        if not self._selection_pending:
             return
         index = self._files.index(str(self._initial_file))
         if not index.isValid():
             return
         for view in self.findChildren(QAbstractItemView):
-            if view.isVisible() and view.model() is self._files:
+            if view.isVisible() and view.model() is self._files and index.parent() == view.rootIndex():
+                if not self._directory_ready:
+                    directory = QDir(str(self._initial_file.parent))
+                    expected = directory.entryList(self._files.nameFilters(), self._files.filter())
+                    if self._files.rowCount(view.rootIndex()) < len(expected):
+                        return
                 view.doItemsLayout()
                 view.selectionModel().setCurrentIndex(index,
                     QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows)
                 view.setFocus()
+                self._directory_ready = True
                 self._scroll_timer.start(0)
                 return
 
