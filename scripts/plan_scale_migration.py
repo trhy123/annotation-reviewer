@@ -30,8 +30,9 @@ from core.annotation_geometry import registered_annotation_rows
 from core.camera_geometry import CAMERA_REVIEW_POLICY, camera_geometry_fingerprint
 from core.camera_solution import analysis_camera_motion, freeze_camera_solution
 from core.geometry_revision import _inherited_uniform_scale
+from core.scale_binding import fixed_source_scale_binding
 from core.scale_calibration import (calibration_to_json_value, load_saved_calibration, normalize_calibration,
-                                    needs_directional_scale_compatibility, resolve_effective_scale_calibration,
+                                    fit_planar_calibration, needs_directional_scale_compatibility, resolve_effective_scale_calibration,
                                     scale_definition_fingerprint)
 from examples.analysis_example.utils.readers import AR_APPLICATION_ID, AR_SCHEMA_VERSION, _json_load
 from media.analysis_clock import resolve_analysis_timeline
@@ -118,7 +119,7 @@ def _camera_scope(metadata):
                 separate_review_needed=active and (camera.get('review') or {}).get('policy') != CAMERA_REVIEW_POLICY)
 
 
-def classify_scale(metadata):
+def classify_scale(metadata, target_model=None, *, persist_missing_coefficients=False):
     """Classify an in-memory Scale-only proposal using shared application fitting."""
     prior = copy.deepcopy(metadata.get('scale_calibration'))
     video = metadata.get('info_video') or {}
@@ -130,12 +131,41 @@ def classify_scale(metadata):
     status = resolution['status']
     result = dict(classification='unchanged', reasons=[], resolution=resolution, previous_scale=prior,
                   candidate_scale=prior, assumption=None, camera=_camera_scope(metadata))
+    if target_model is not None:
+        if target_model not in ('uniform', 'affine', 'homography'):
+            raise ValueError('A batch target must be uniform, affine or homography.')
+        if not isinstance(prior, dict) or not prior.get('lines'):
+            return dict(result, candidate_scale=None, classification='blocked', reasons=['missing_scale_observations'])
+        if prior.get('space', 'source') != 'source' or (active and fixed_source_scale_binding(prior) is None
+                and len({line.get('reference_frame') for line in prior['lines']}) != 1):
+            return dict(result, candidate_scale=None, classification='blocked', reasons=['missing_source_scale_reference'])
+        if active and any(not line.get('reference_frame') for line in prior['lines']):
+            return dict(result, candidate_scale=None, classification='blocked', reasons=['missing_source_scale_reference'])
+        try:
+            width, height = size
+            roi = prior.get('measurement_roi_px') or [[0.,0.],[width,0.],[width,height],[0.,height]]
+            fit = fit_planar_calibration(prior['lines'], prior.get('constraints'), pixel_corners=roi,
+                                         requested=target_model, click_sigma_px=float(prior.get('click_sigma_px',1.)))
+        except (ValueError, KeyError, TypeError, ArithmeticError, np.linalg.LinAlgError) as error:
+            return dict(result, candidate_scale=None, classification='blocked', reasons=['invalid_scale_evidence'],
+                        target_diagnostics=dict(detail=str(error), ruler_id=getattr(error,'ruler_id',None),
+                            missing_segments=getattr(error,'missing_segments',()),missing_points=getattr(error,'missing_points',())))
+        fitted = fit.get('calibration')
+        candidate = calibration_to_json_value(fitted) if fitted is not None else None
+        if isinstance(candidate, dict) and active:
+            candidate['camera_geometry_fingerprint'] = camera_geometry_fingerprint(camera)
+        result.update(candidate_scale=candidate, classification='needs_review',
+                      reasons=['explicit_model_requires_review'] if candidate is not None else [fit['status']],
+                      target_diagnostics={k:v for k,v in fit.items() if k != 'calibration'})
+        return result
     if status in BLOCKING_RESOLUTIONS:
         result.update(classification='blocked', reasons=[status])
         return result
     if status == 'ruler_review_required' or status == 'insufficient_directional_evidence':
         result.update(classification='needs_review', reasons=[status])
         return result
+    if status == 'no_scale' and isinstance(prior, dict) and prior:
+        return dict(result, classification='blocked', reasons=['invalid_saved_scale'])
     if status in ('no_scale', 'no_absolute_length'):
         result['reasons'] = [status]
         return result
@@ -155,6 +185,11 @@ def classify_scale(metadata):
                 uniform['camera_geometry_fingerprint'] = camera_geometry_fingerprint(camera)
             result.update(classification='automatic', candidate_scale=calibration_to_json_value(uniform),
                           reasons=['algebraically_equivalent_uniform'])
+        elif persist_missing_coefficients and isinstance(prior, dict) and load_saved_calibration(prior) is None:
+            candidate = calibration_to_json_value(effective)
+            if candidate is None:
+                return dict(result, classification='blocked', reasons=['invalid_saved_scale'])
+            result.update(classification='automatic',candidate_scale=candidate,reasons=['persist_complete_legacy_scale'])
         else:
             result['reasons'] = ['explicit_1d_intent_preserved' if isinstance(prior, dict) and
                                  prior.get('dimension_intent') == '1d_only' else 'saved_complete_model_preserved']
@@ -167,10 +202,11 @@ def classify_scale(metadata):
     return result
 
 
-def plan_metadata(metadata, rows):
+def plan_metadata(metadata, rows, *, target_model=None, frame_count_source='declared_frame_count',
+                  persist_missing_coefficients=False):
     """Build pre/post coordinate contracts and sampled differences without saving."""
     original = copy.deepcopy(metadata)
-    result = classify_scale(metadata)
+    result = classify_scale(metadata, target_model, persist_missing_coefficients=persist_missing_coefficients)
     result.update(policy=POLICY, action='plan_only_no_database_write', original_scale_sha256=
                   scale_definition_fingerprint(metadata.get('scale_calibration')))
     result['candidate_scale_sha256'] = scale_definition_fingerprint(result['candidate_scale'])
@@ -196,7 +232,7 @@ def plan_metadata(metadata, rows):
             # Explicit upgrade work may fit the existing Camera once. Preserve
             # its chosen model/policy; the analysis Reader only sees this result.
             total = (metadata.get('info_video') or {}).get('total_frames')
-            frozen = freeze_camera_solution(old_camera, total)
+            frozen = freeze_camera_solution(old_camera, total, frame_count_source=frame_count_source)
             result['candidate_camera'] = frozen
             before_metadata['camera_anchor_keyframes'] = frozen
             result['camera'].update(action='freeze_existing_policy_without_model_change',
@@ -209,6 +245,8 @@ def plan_metadata(metadata, rows):
             result.update(classification='needs_review' if result['classification'] != 'blocked' else 'blocked',
                           reasons=[*result['reasons'], 'camera_solution_requires_review'])
             return result
+    if result['classification'] == 'blocked' or (target_model is not None and result['candidate_scale'] is None):
+        return result
     try:
         # If the historical file lacks final Scale parameters, reconstruct its
         # old rule only within this explicit planning tool for a labeled baseline.
