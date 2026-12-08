@@ -215,3 +215,16 @@ def test_source_clock_binds_legacy_csv_without_changing_saved_coordinates(tmp_pa
     sidecar.write_text(json.dumps(dict(conflicting,metric_coordinate_contract=basis)),encoding='utf-8')
     with pytest.raises(ValueError, match='conflict'):
         read_csv(path,scale_mode='saved')
+
+
+def test_sqlite_registration_validates_raw_camera_pts_before_numeric_coercion():
+    import pandas as pd
+    from core.annotation_geometry import registered_annotation_rows
+    from core.camera_geometry import CAMERA_ENGINE_V2, CAMERA_REVIEW_POLICY
+    camera = dict(enabled=True, model='translation', geometry_engine_version=CAMERA_ENGINE_V2,
+        keyframes={1:[[0.,0.]],3:[[0.,0.]]},
+        review=dict(policy=CAMERA_REVIEW_POLICY,roi_px=[[0,0],[100,0],[100,100],[0,100]],
+                    observation_sigma_px=1.,max_disagreement_px=2.,timeline=dict(pts_us=[0,40000.7,80000])))
+    rows = pd.DataFrame(dict(frame=[1,2,3],x=[10.,10.,10.],y=[20.,20.,20.]))
+    with pytest.raises(ValueError, match='PTS'):
+        registered_annotation_rows(rows,dict(camera_anchor_keyframes=camera,scale_calibration=10.))

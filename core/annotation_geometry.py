@@ -33,6 +33,7 @@ def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibi
     from core.scale_calibration import ruler_axis_positions
 
     camera = metadata.get('camera_anchor_keyframes') or {}
+    timeline = resolve_analysis_timeline(metadata, camera.get('review'), confirmed_cfr_fps=confirmed_cfr_fps)
     motion = saved_camera_motion(camera)
     video = metadata.get('info_video') or {}
     original_scale = metadata.get('scale_calibration')
@@ -52,7 +53,6 @@ def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibi
         scale_error = 'missing_source_scale_reference'
     elif expected and expected != camera_hash:
         scale_error = 'stale_scale_camera_binding'
-    timeline = resolve_analysis_timeline(metadata, motion.review, confirmed_cfr_fps=confirmed_cfr_fps)
     fps, times = timeline['fps'], timeline.get('pts_us') or []
     roi_frames = {line['reference_frame'] for line in cal.get('lines', ()) if 'reference_frame' in line}
     if motion.samples and len(roi_frames) > 1:
