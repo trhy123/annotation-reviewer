@@ -1662,14 +1662,40 @@ def _plane_roi_disagreement(m0, m1, roi):
     return distance, max(local)
 
 
+def _planar_raw_click_diagnostics(lines, limit_px):
+    diagnostics = []
+    for line in lines:
+        if 'raw_click_points' not in line or (axis := line_direction(line)) is None:
+            continue
+        clicks = np.asarray(line['raw_click_points'], dtype=float)
+        projected = np.asarray(line['points'], dtype=float)
+        delta = clicks - projected
+        along = np.abs(delta @ axis)
+        off_line = np.abs(delta @ [-axis[1], axis[0]])
+        total = np.hypot(along, off_line)
+        worst = int(total.argmax())
+        diagnostics.append(dict(ruler_id=line['id'], point_index=worst,
+                                along_px=float(along[worst]), off_line_px=float(off_line[worst]),
+                                total_px=float(total[worst]), limit_px=float(limit_px),
+                                raw_click_px=clicks[worst].tolist(), projected_px=projected[worst].tolist()))
+    return diagnostics
+
+
 def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1.,
                            length_rel_tol=FIT_LENGTH_REL_TOL, angle_deg_tol=FIT_ANGLE_DEG_TOL,
                            model_disagreement_rel=0.01, requested='auto'):
     """Fit explicitly requested physical plane candidates and retain rejected evidence."""
     lines = normalize_lines(bars)
+    if not math.isfinite(click_sigma_px) or click_sigma_px <= 0:
+        raise ValueError('Planar calibration requires positive click uncertainty')
+    raw_diagnostics = _planar_raw_click_diagnostics(lines, 3 * click_sigma_px)
+    worst = max(raw_diagnostics, key=lambda item: item['total_px'], default=None)
+    if worst and worst['total_px'] > worst['limit_px']:
+        return dict(status='invalid_ruler_observation', calibration=None, candidates={},
+                    ruler_observation_error=worst, raw_click_diagnostics=raw_diagnostics)
     lengths_native = line_length_observations(lines)
     if not lengths_native:
-        return dict(status='no_absolute_length', calibration=None, candidates={})
+        return dict(status='no_absolute_length', calibration=None, candidates={}, raw_click_diagnostics=raw_diagnostics)
     lookup = _line_lookup(lines)
     cons = [c for raw in constraints or () if (c := normalize_constraint(raw))
             and c['line_a'] in lookup and c['line_b'] in lookup]
@@ -1742,7 +1768,7 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
             report['validation_status'] = 'held_out'
     accepted = [model for model, report in candidates.items() if not report['rejection_reasons']]
     result = dict(calibration=None, candidates=candidates, status='no_compatible_plane',
-                  assumptions=dict(click_sigma_px=click_sigma_px, length_rel_tol=length_rel_tol,
+                  raw_click_diagnostics=raw_diagnostics, assumptions=dict(click_sigma_px=click_sigma_px, length_rel_tol=length_rel_tol,
                                    angle_deg_tol=angle_deg_tol, model_disagreement_rel=model_disagreement_rel),
                   measurement_roi_px=roi.tolist())
     if requested != 'auto':

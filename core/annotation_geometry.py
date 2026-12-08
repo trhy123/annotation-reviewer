@@ -52,7 +52,7 @@ def registered_annotation_rows(rows, metadata):
     reference = next(iter(roi_frames), None) if not scale_error else None
     stable_to_scale = motion.matrix(reference) if reference is not None else np.eye(3)
     info = metadata.get('info_points') or {}
-    markers = reference_markers(info)
+    markers = reference_markers(info, default_origin_frame=motion.reference_frame)
     frames = pd.to_numeric(rows['frame'], errors='coerce').to_numpy(float)
     frame_ok = np.isfinite(frames) & (frames >= 1) & (frames == np.floor(frames))
     offset_columns = ['camera_motion_dx', 'camera_motion_dy']

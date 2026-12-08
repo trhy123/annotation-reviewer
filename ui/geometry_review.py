@@ -333,6 +333,9 @@ class GeometryReviewDialog(QDialog):
                         except (ValueError, ArithmeticError) as exc:
                             details.append(tr(str(exc)))
                     proposed, result = w.solve_scale_review(mode, self.settings())
+                    if error := result.get('ruler_observation_error'):
+                        raise RulerObservationError(error['ruler_id'], error['point_index'],
+                                                    error['along_px'], error['off_line_px'], error['limit_px'])
                     ready = proposed is not None
                     if ready and mode == 'auto':
                         details.append(tr('Auto recommends: {model}', model=w.scale_model_name(proposed)))

@@ -209,7 +209,7 @@ def validate_marker_reference(key, target, coordinate_keys, values):
         target = reference_key(values.get(target))
 
 
-def reference_markers(info):
+def reference_markers(info, *, default_origin_frame=1):
     """Resolve saved aliases without moving the axis when Hive is independent."""
     values = dict(info.get('markers') or {})
     hive = values.get('hive')
@@ -220,7 +220,7 @@ def reference_markers(info):
     origin = values.get('origin') or info.get('axis_origin')
     if not origin and isinstance(hive, dict):
         origin, hive = hive, '${origin}'
-    values['origin'] = origin or dict(x=0., y=0., frame=1, basis='image_origin')
+    values['origin'] = origin or dict(x=0., y=0., frame=default_origin_frame, basis='image_origin')
     values['hive'] = hive or '${origin}'
     resolved = {}
     for key, value in values.items():

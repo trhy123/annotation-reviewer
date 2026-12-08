@@ -129,6 +129,25 @@ def camera_data(keys, times=None):
                             timeline=dict(pts_us=times or [], fps=30.)))
 
 
+    def test_all_planar_paths_report_the_original_tick_and_its_residual(self):
+        rulers = [dict(id='L1', points=[[0, 0], [50, 0], [100, 0]],
+                       raw_click_points=[[0, 0], [50, 30], [100, 0]], segments_cm=[5, 5]),
+                  dict(id='L2', points=[[0, 0], [0, 100]], length_cm=10),
+                  dict(id='L3', points=[[0, 0], [60, 80]], length_cm=10)]
+        roi = [[0, 0], [120, 0], [120, 120], [0, 120]]
+        for requested in ('auto', 'uniform', 'affine', 'homography'):
+            with self.subTest(requested=requested):
+                result = scale.fit_planar_calibration(rulers, [], pixel_corners=roi, requested=requested)
+                self.assertIsNone(result['calibration'])
+                error = result['ruler_observation_error']
+                self.assertEqual((error['ruler_id'], error['point_index']), ('L1', 1))
+                self.assertEqual((error['along_px'], error['off_line_px'], error['limit_px']), (0., 30., 3.))
+        rulers[0]['raw_click_points'][1][1] = 2.
+        result = scale.fit_planar_calibration(rulers, [], pixel_corners=roi)
+        self.assertEqual(result['calibration']['type'], 'uniform')
+        self.assertEqual(result['raw_click_diagnostics'][0]['total_px'], 2.)
+
+
 class CameraRevisionTests(unittest.TestCase):
     def test_sparse_majority_does_not_erase_rotation_at_supported_keys(self):
         from core.camera_geometry import transform_points_homography
