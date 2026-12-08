@@ -43,17 +43,20 @@ class ManualMergeTests(unittest.TestCase):
     def test_geometry_walkthrough_uses_translated_controls(self):
         _, strings = json.loads((ROOT/'translations/zh_CN.json').read_text(encoding='utf-8'))
         chapter_controls = {
-            '09': ('Add bar', 'Ruler setup', '2D compare', 'Apply selection',
+            '09': ('Add bar', 'Pin bar', 'Ruler', '2D fit', 'Apply selection',
                    'Keep original', 'Grid coverage', 'Entire canvas'),
             '10': ('Enable', 'Review', 'Fixed video', 'Fixed canvas'),
         }
         for number, controls in chapter_controls.items():
             chapter = next((ROOT/'docs/zh').glob(f'{number}_*.md'))
             text = chapter.read_text(encoding='utf-8')
+            english_chapter = next((ROOT/'docs/en').glob(f'{number}_*.md'))
+            english_text = english_chapter.read_text(encoding='utf-8')
             for english in controls:
                 with self.subTest(chapter=chapter.name, control=english):
                     label = f'**{strings[english]}**（{english}）'
-                    self.assertTrue(label in text, f'Missing GUI label {label}')
+                    self.assertIn(label, text, f'Missing GUI label {label}')
+                    self.assertRegex(english_text, rf'(?<!\w){re.escape(english)}(?!\w)')
 
     def test_scale_section_links_match_both_source_manuals(self):
         for language in ('en', 'zh'):

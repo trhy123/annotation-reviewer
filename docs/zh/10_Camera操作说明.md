@@ -18,7 +18,7 @@ Camera 把不同源画面中的同一个静止背景点注册到共同参考空�
 
 | 控件 | 实际作用 |
 |---|---|
-| Enable | 启用补偿；关闭保留 Anchor 数据，使用未补偿源画面，不等于 Clear |
+| **启用**（Enable） | 启用补偿；关闭保留 Anchor 数据，使用未补偿源画面，不等于 Clear |
 | Anchor | 三态显示选项；只改标记可见性，不增删或验证观测 |
 | HUD / HUD scale | 显示 Camera 辅助信息；HUD scale 调整运动箭头的长度比例，不是字体大小；HUD 与 Display → HUD → Camera 对应 |
 | Set anchor | 按名称选择操作槽位；空白取消选择；删除其他槽位后保留原有名称 |
@@ -31,7 +31,7 @@ Camera 把不同源画面中的同一个静止背景点注册到共同参考空�
 | Track | 跟踪当前选中的一个背景 Anchor |
 | Estimate | 用相邻画面的整体位移预填关键帧 |
 | Threshold | 位移阈值，单位 px；用于相关运动提示、Estimate 和低位移冗余观测清理，不能替代 Review 的点击误差设置 |
-| Review | 设置测量区域、点击误差、ROI 分歧及参考关键帧；悬停查看当前帧诊断 |
+| **复核**（Review） | 设置测量区域、点击误差、ROI 分歧及参考关键帧；悬停查看当前帧诊断 |
 
 Anchor 三态：全选时各页显示画面 Anchor 和进度条 `+`；半选（默认）时各页显示画面 Anchor，`+` 只在 Camera 页显示；不选时隐藏画面 Anchor，Camera 页仍保留 `+`。画面 Anchor 还受 Enable 控制。
 
@@ -147,8 +147,8 @@ ROI 噪声近似使用锚点中心化坐标的奇异值和 ROI 相对距离估�
 
 在 Display → Camera canvas 二选一：
 
-- **Fixed video**：原视频固定在查看窗口，Axis、Grid 和固定参照随背景运动，适合对照原画面。
-- **Fixed canvas**：建立共同扩展画布，背景尽量固定，视频移动，便于观察相对于实验场地的运动。
+- **固定画面**（Fixed video）将原视频固定在查看窗口。Axis、Grid 和固定参照随背景运动，适合对照原画面。
+- **固定画布**（Fixed canvas）将背景稳定在共同的扩展画布上，便于观察相对于实验场地的运动。
 
 两者共用源坐标和注册结果，不改变厘米尺度。缩放、平移查看区域只改变显示；拖动 Anchor 才改变配准。原图外填充区没有新增影像。当前 Render 为 mpv_gl 时，选择 Fixed canvas 会提示切换到 cpu_frames 以便变换视频帧；这不等于禁止使用 OpenGL 叠加渲染。
 
