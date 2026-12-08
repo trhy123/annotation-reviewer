@@ -1898,8 +1898,8 @@ class OperationsScaleMixin:
         legacy_canvas = isinstance(calibration, dict) and calibration.get('space') == 'camera_canvas'
         camera_reference = 1
         if moving and not legacy_canvas:
-            preview_geometry = getattr(self, '_display_geometry_review', None)
-            camera_reference = (preview_geometry['motion'].reference_frame if preview_geometry
+            preview_motion = (getattr(self, '_display_geometry_review', None) or {}).get('motion')
+            camera_reference = (preview_motion.reference_frame if preview_motion is not None
                                 else self.camera_geometry_reference_frame()) or 1
         reference = int((lines[0].get('reference_frame') if lines else None) or camera_reference)
         frame = int(self.current_frame)

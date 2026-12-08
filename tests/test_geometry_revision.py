@@ -525,6 +525,7 @@ class ViewportTests(unittest.TestCase):
         scene = OperationsScaleMixin.metric_overlay_scene(window, dict(type='uniform', mean=10.))
         self.assertEqual(scene['origin'], (0., 0.))
         self.assertEqual(map_point(scene['transform'], *scene['origin']), (3., 0.))
+        window._display_geometry_review = {'calibration': dict(type='uniform', mean=10.)}
         source_scale = dict(type='uniform', mean=10., lines=[dict(reference_frame=8)])
         scene = OperationsScaleMixin.metric_overlay_scene(window, source_scale)
         self.assertEqual(scene['origin'], (3., 0.))
