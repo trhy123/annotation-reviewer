@@ -316,11 +316,8 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
     out['coordinate_unit'] = basis['unit'] if registered else 'pixel'
     if registered:
         out['metric_quality'] = basis['scale']['quality']
-    keep = pd.Series(True, index=out.index)
-    if 'analysis_keep' in out:
-        numeric_keep = pd.to_numeric(out.analysis_keep, errors='coerce')
-        text_keep = out.analysis_keep.astype(str).str.strip().str.lower()
-        keep = numeric_keep.ne(0) & ~text_keep.isin(('false', 'no'))
+    from core.annotation_geometry import analysis_keep_mask
+    keep = analysis_keep_mask(out)
     out['point_valid'] &= keep
     if along:
         group = [name for name in ('class', 'track_id') if name in out]

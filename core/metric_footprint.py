@@ -152,7 +152,7 @@ def inverse_coordinates(calibration, metric, origin, *, engine=None):
     metric = np.asarray(metric, dtype=float).reshape(-1, 2)
     points = engine.metrics_to_pixel(calibration, metric, origin_px=origin)
     def project(xy):
-        return engine.pixels_to_metric(calibration, xy, origin_px=origin, samples=28)
+        return engine.pixels_to_metric(calibration, xy, origin_px=origin)
     error = metric - project(points)
     for _ in range(8):
         active = np.flatnonzero(np.isfinite(error).all(axis=1) & (np.linalg.norm(error, axis=1) > 1.e-6))
@@ -187,7 +187,7 @@ def measurement_footprint(calibration, source, origin, *, engine=None, tolerance
     def inverse(metric):
         return inverse_coordinates(cal, metric, origin, engine=engine)
     def measured_project(xy):
-        return engine.pixels_to_metric(cal, xy, origin_px=origin, samples=28)
+        return engine.pixels_to_metric(cal, xy, origin_px=origin)
     try:
         domain = _clip_declared_support(engine, cal, source)
         if domain.is_empty:

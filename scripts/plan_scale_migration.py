@@ -26,6 +26,7 @@ import pandas as pd
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from core.migration_rows import _json_safe
 from core.annotation_geometry import registered_annotation_rows
 from core.camera_geometry import CAMERA_REVIEW_POLICY, camera_geometry_fingerprint
 from core.camera_solution import analysis_camera_motion, freeze_camera_solution
@@ -50,19 +51,6 @@ INFORMATIONAL_FIT_WARNINGS = {'noise_tolerated_ruler_observation', 'noise_tolera
 def file_sha256(path):
     with Path(path).open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-
-def _json_safe(value):
-    """JSON has no NaN: report unavailable numeric values explicitly as null."""
-    if isinstance(value, dict):
-        return {str(k): _json_safe(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple, np.ndarray)):
-        return [_json_safe(v) for v in value]
-    if isinstance(value, np.generic):
-        return _json_safe(value.item())
-    if isinstance(value, float) and not np.isfinite(value):
-        return None
-    return value
 
 
 def _identity(path):

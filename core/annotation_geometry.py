@@ -30,6 +30,15 @@ def geometry_fingerprint(value):
     return hashlib.sha256(payload.encode('ascii')).hexdigest()
 
 
+def analysis_keep_mask(rows):
+    """Use the same explicit exclusion flags in every analysis reader."""
+    if 'analysis_keep' not in rows:
+        return pd.Series(True, index=rows.index)
+    numeric = pd.to_numeric(rows.analysis_keep, errors='coerce')
+    text = rows.analysis_keep.astype(str).str.strip().str.lower()
+    return numeric.ne(0).fillna(True) & ~text.isin(('false', 'no'))
+
+
 def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibility', confirmed_cfr_fps=None):
     """Map source centres once. Raw observations are authoritative in both file formats."""
     from core.scale_calibration import ruler_axis_positions

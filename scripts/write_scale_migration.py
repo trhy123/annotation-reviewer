@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import os
@@ -27,6 +26,7 @@ from core import camera_geometry, camera_solution, scale_calibration
 from core.annotation_geometry import geometry_fingerprint, registered_annotation_rows
 from core.annotation_store import packed
 from core.metric_footprint import measurement_footprint
+from core.migration_rows import row_content_digest, source_rows, source_scope as _scope
 from media.analysis_clock import resolve_analysis_timeline, source_video_fingerprint
 from media.export_clock import probe_source_timing
 from scripts.plan_scale_migration import _identity, _json_safe, _snapshot_metadata_rows, _write_new_json, plan_metadata
@@ -56,55 +56,12 @@ def _verified_source_clock(video, metadata, ffmpeg):
 
 def _rows(path):
     with closing(_open_read(path)) as db:
-        db.execute('PRAGMA query_only=ON')
-        cols = {row[1] for row in db.execute('PRAGMA table_info(reviewed_detections)')}
-        names = [k for k in ('frame','x','y','class','track_id','camera_motion_dx','camera_motion_dy') if k in cols]
-        return pd.read_sql_query('SELECT '+','.join(f'"{k}"' for k in names)+' FROM reviewed_detections ORDER BY rowid',db)
+        return source_rows(db)
 
 
 def _row_content_digest(path):
     with closing(_open_read(path)) as db:
-        db.execute('PRAGMA query_only=ON')
-        cursor=db.execute('SELECT * FROM reviewed_detections ORDER BY rowid')
-        digest=hashlib.sha256(repr(cursor.description).encode())
-        for group in iter(lambda:cursor.fetchmany(4096), []):
-            digest.update(repr(group).encode('utf-8'))
-        return digest.hexdigest()
-
-
-def _scope(rows, project, count):
-    """Keep every row, but bind acceptance to an explicit, reviewable source window."""
-    frames=pd.to_numeric(rows.frame,errors='coerce').to_numpy(float)
-    invalid=~np.isfinite(frames)|(frames<1)|(frames!=np.floor(frames))
-    declared=project.get('analysis_range')
-    if declared is None and invalid.any():
-        raise ValueError('Malformed decoded picture IDs require an explicit analysis_range and exclusion record.')
-    bounds=declared if declared is not None else (frames.min(),frames.max())
-    if not isinstance(bounds,(list,tuple)) or len(bounds)!=2:
-        raise ValueError('analysis_range must contain two positive integer source picture IDs.')
-    numeric=np.asarray(bounds,dtype=float)
-    if not np.isfinite(numeric).all() or np.any(numeric!=np.floor(numeric)):
-        raise ValueError('analysis_range boundaries must be integer source picture IDs.')
-    first,last=map(int,numeric)
-    if first<1 or first>last or last>count:
-        raise ValueError(f'Analysis requires pictures {first}–{last}, but the decoded source has {count}.')
-    inside=np.isfinite(frames)&(frames>=first)&(frames<=last)
-    if np.any(invalid&inside):
-        raise ValueError('Malformed decoded picture IDs inside the analysis range must be repaired from source evidence.')
-    exclusions=None
-    if invalid.any():
-        # A NaN/unknown ID cannot be placed outside a window; do not infer its time.
-        outside=np.isfinite(frames)&((frames<first)|(frames>last))
-        if np.any(invalid&~outside):
-            raise ValueError('Rows with unknown source picture IDs cannot be assigned outside the analysis range.')
-        reason=project.get('invalid_rows_reason')
-        if project.get('invalid_rows_policy')!='preserve_exclude_outside_analysis' or not isinstance(reason,str) or not reason.strip():
-            raise ValueError('Malformed picture IDs outside the window need invalid_rows_policy=preserve_exclude_outside_analysis and invalid_rows_reason.')
-        selected=rows.loc[invalid,['frame','x','y']]
-        exclusions=dict(policy='preserve_exclude_outside_analysis',reason=reason.strip(),
-            count=int(invalid.sum()),source_row_positions_0_based=np.flatnonzero(invalid).tolist(),
-            source_frames=selected.frame.tolist(),raw_evidence_sha256=geometry_fingerprint(_json_safe(selected.to_dict('records'))))
-    return first,last,~invalid&(frames<=count),inside&~invalid,exclusions
+        return row_content_digest(db)
 
 
 def _motion_coverage(camera, first, last, width, height):
