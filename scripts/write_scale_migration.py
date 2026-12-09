@@ -266,11 +266,19 @@ def write_migration_copy(project, directory, *, apply=False):
         report['approval_id']=review_id
         approval_reasons={'explicit_model_requires_review','conditional_fit_requires_review',
                           'save_final_camera_solution_once'}
-        geometry_only=(report['publication_scope']=='geometry_only' and status_issues=={'unregistered_origin'}
-            and coverage['valid'] and not coverage['invalid'] and after.get('scale_status')=='available')
+        # Explicit geometry-only publication may preserve a valid saved solution
+        # with a partial Camera domain. It is never an approval of its missing
+        # registrations, and it must not admit bad source IDs or bad Scale maps.
+        missing_origin_only=(status_issues=={'unregistered_origin'} and not coverage['invalid'])
+        partial_saved_camera=(motion.solution_status=='saved_camera_solution' and coverage['invalid']>0
+            and status_issues<={'camera_unregistered','unregistered_origin'})
+        geometry_only=(report['publication_scope']=='geometry_only' and coverage['valid']>0
+            and after.get('scale_status')=='available' and (missing_origin_only or partial_saved_camera))
         reasons=set(report['reasons'])
         if geometry_only:
             approval_reasons.add('candidate_coordinate_registration_needs_review')
+            if partial_saved_camera:
+                approval_reasons.add('invalid_camera_frames_excluded')
         approved=(report['classification']=='needs_review' and bool(reasons&{
                 'explicit_model_requires_review','conditional_fit_requires_review'})
             and reasons<=approval_reasons and candidate is not None and project.get('approval_id')==review_id
@@ -279,7 +287,9 @@ def write_migration_copy(project, directory, *, apply=False):
             and reasons <= {'saved_complete_model_preserved','save_final_camera_solution_once',
                 'candidate_coordinate_registration_needs_review','algebraically_equivalent_uniform',
                 'persist_complete_legacy_scale','persist_final_parameters_and_source_clock',
-                'complete_longitudinal_evidence_default_first_tick_cross_axis'})
+                'explicit_1d_intent_preserved',
+                'complete_longitudinal_evidence_default_first_tick_cross_axis',
+                *({'invalid_camera_frames_excluded'} if partial_saved_camera else set())})
         eligible=(report['classification'] in ('automatic','unchanged') or approved or preserve_geometry_only)
         if not apply or not eligible:
             return report
