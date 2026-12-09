@@ -316,14 +316,19 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
     out['coordinate_unit'] = basis['unit'] if registered else 'pixel'
     if registered:
         out['metric_quality'] = basis['scale']['quality']
+    keep = pd.Series(True, index=out.index)
+    if 'analysis_keep' in out:
+        numeric_keep = pd.to_numeric(out.analysis_keep, errors='coerce')
+        text_keep = out.analysis_keep.astype(str).str.strip().str.lower()
+        keep = numeric_keep.ne(0) & ~text_keep.isin(('false', 'no'))
+    out['point_valid'] &= keep
     if along:
         group = [name for name in ('class', 'track_id') if name in out]
         out = out.sort_values([*group, 'frame'], kind='stable')
         valid = np.isfinite(out.ruler_s_cm) & out.track_id.notna() & ~out.duplicated([*group, 'frame'], keep=False)
         if needs_scale_upgrade:
             valid &= False
-        if 'analysis_keep' in out:
-            valid &= pd.to_numeric(out.analysis_keep, errors='coerce').ne(0)
+        valid &= keep.reindex(out.index)
         out['point_valid'] = valid
         tracks = out.groupby(group, dropna=False)
         link = tracks.frame.diff().eq(1) & valid & tracks.point_valid.shift(fill_value=False)
@@ -358,13 +363,15 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
         extrapolated = out.metric_status.eq('extrapolated')
         out.loc[extrapolated & out.point_valid, 'analysis_admission'] = 'included_extrapolated'
         out.loc[extrapolated & ~out.point_valid, 'analysis_admission'] = 'excluded_extrapolated'
+        out.loc[~keep.reindex(out.index), 'analysis_admission'] = 'excluded_analysis_keep'
         if needs_scale_upgrade:
             out['analysis_admission'] = 'excluded_needs_scale_upgrade'
         out.attrs['analysis_geometry_qc'] = dict(
             include_extrapolated=bool(include_extrapolated),
             included=int(out.point_valid.sum()), excluded=int((~out.point_valid).sum()),
             included_extrapolated=int((extrapolated & out.point_valid).sum()),
-            excluded_extrapolated=int((extrapolated & ~out.point_valid).sum()))
+            excluded_extrapolated=int((extrapolated & ~out.point_valid).sum()),
+            excluded_analysis_keep=int((~keep).sum()))
     return out.sort_values(["track_id", "frame"], kind="stable").reset_index(drop=True)
 
 

@@ -39,7 +39,8 @@ def _active(camera):
     return True
 
 
-def _normalize_wrapper(camera):
+def normalize_camera_payload(camera):
+    """Copy current Camera metadata or wrap a historical frame-to-anchors map."""
     if camera is not None and not isinstance(camera, dict):
         raise TypeError('Camera metadata must be a mapping.')
     result = copy.deepcopy(camera or {})
@@ -109,7 +110,7 @@ def freeze_camera_solution(camera, total_frames, *, frame_count_source='declared
     retained. This does not upgrade the Camera policy. All decoded pictures are
     saved, including invalid poses as NaN and their explicit quality status.
     """
-    result = _normalize_wrapper(camera)
+    result = normalize_camera_payload(camera)
     if not _active(result):
         return result
     count = _frame_count(total_frames)
@@ -275,7 +276,7 @@ def _decode(camera, solution):
 def analysis_camera_motion(camera):
     """Load final poses only. Invalid or absent active results remain unavailable."""
     try:
-        camera = _normalize_wrapper(camera)
+        camera = normalize_camera_payload(camera)
     except (ValueError, TypeError):
         return SavedCameraSolution(dict(enabled=True), status='invalid_saved_camera_solution')
     if not _active(camera):
@@ -294,6 +295,7 @@ def analysis_camera_motion(camera):
 
 def editor_camera_frame_domain(camera, total_frames, metadata=None, *, source_count_verified=False, frame_values=()):
     """Choose the save domain without promoting a bad Anchor ID into a video count."""
+    camera = normalize_camera_payload(camera)
     metadata = metadata or {}
     video = metadata.get('info_video') or {}
     timelines = [metadata.get('geometry_timeline'), video.get('geometry_timeline'),

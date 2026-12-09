@@ -42,7 +42,9 @@ BLOCKING_RESOLUTIONS = {
     'incomplete_ruler_intervals', 'missing_ruler_points', 'unsupported_scale_version',
     'invalid_saved_scale', 'missing_source_scale_reference', 'missing_measurement_area',
 }
-CONDITIONAL_LEVELS = {'conditional_minimum_constraints', 'conditional_uncertain_validation'}
+CONDITIONAL_LEVELS = {'conditional_minimum_constraints', 'conditional_uncertain_validation',
+                      'conditional_ruler_observations'}
+INFORMATIONAL_FIT_WARNINGS = {'noise_tolerated_ruler_observation', 'noise_tolerated_residual'}
 
 
 def file_sha256(path):
@@ -119,18 +121,29 @@ def _camera_scope(metadata):
                 separate_review_needed=active and (camera.get('review') or {}).get('policy') != CAMERA_REVIEW_POLICY)
 
 
-def classify_scale(metadata, target_model=None, *, persist_missing_coefficients=False):
+def classify_scale(metadata, target_model=None, *, persist_missing_coefficients=False, click_sigma_px=None):
     """Classify an in-memory Scale-only proposal using shared application fitting."""
     prior = copy.deepcopy(metadata.get('scale_calibration'))
+    fit_prior = copy.deepcopy(prior)
+    if click_sigma_px is not None:
+        sigma = float(click_sigma_px)
+        if not np.isfinite(sigma) or sigma <= 0:
+            raise ValueError('click_sigma_px must be a finite positive measurement uncertainty.')
+        if not isinstance(fit_prior, dict) or (target_model is None and not needs_directional_scale_compatibility(prior)):
+            raise ValueError('Changing click uncertainty needs an explicit model target or an incomplete directional model.')
+        fit_prior['click_sigma_px'] = sigma
     video = metadata.get('info_video') or {}
     size = video.get('size') or (video.get('width'), video.get('height'))
     camera = metadata.get('camera_anchor_keyframes') or {}
     active = _camera_scope(metadata)['active']
-    effective, resolution = resolve_effective_scale_calibration(prior, metadata.get('scale_px_per_cm'),
+    effective, resolution = resolve_effective_scale_calibration(fit_prior, metadata.get('scale_px_per_cm'),
                                                                image_size=size, camera_active=active, mode='upgrade_candidate')
     status = resolution['status']
     result = dict(classification='unchanged', reasons=[], resolution=resolution, previous_scale=prior,
                   candidate_scale=prior, assumption=None, camera=_camera_scope(metadata))
+    if click_sigma_px is not None:
+        result['click_uncertainty'] = dict(requested_sigma_px=sigma, previous_sigma_px=prior.get('click_sigma_px', 1.),
+                                           source='explicit_migration_manifest')
     if target_model is not None:
         if target_model not in ('uniform', 'affine', 'homography'):
             raise ValueError('A batch target must be uniform, affine or homography.')
@@ -145,7 +158,7 @@ def classify_scale(metadata, target_model=None, *, persist_missing_coefficients=
             width, height = size
             roi = prior.get('measurement_roi_px') or [[0.,0.],[width,0.],[width,height],[0.,height]]
             fit = fit_planar_calibration(prior['lines'], prior.get('constraints'), pixel_corners=roi,
-                                         requested=target_model, click_sigma_px=float(prior.get('click_sigma_px',1.)))
+                                         requested=target_model, click_sigma_px=float(fit_prior.get('click_sigma_px',1.)))
         except (ValueError, KeyError, TypeError, ArithmeticError, np.linalg.LinAlgError) as error:
             return dict(result, candidate_scale=None, classification='blocked', reasons=['invalid_scale_evidence'],
                         target_diagnostics=dict(detail=str(error), ruler_id=getattr(error,'ruler_id',None),
@@ -174,6 +187,7 @@ def classify_scale(metadata, target_model=None, *, persist_missing_coefficients=
             result.update(classification='needs_review', reasons=[status])
             return result
         candidate = calibration_to_json_value(effective)
+        candidate['original_scale_sha256'] = scale_definition_fingerprint(prior)
         candidate['camera_geometry_fingerprint'] = camera_geometry_fingerprint(camera)
         result.update(classification='automatic', candidate_scale=candidate,
                       reasons=['complete_longitudinal_evidence_default_first_tick_cross_axis'],
@@ -196,17 +210,27 @@ def classify_scale(metadata, target_model=None, *, persist_missing_coefficients=
     diagnostics = (result['candidate_scale'] or {}).get('diagnostics', {}) if isinstance(result['candidate_scale'], dict) else {}
     review_reasons = diagnostics.get('review_reasons') or (result['candidate_scale'].get('review_reasons')
                     if isinstance(result['candidate_scale'], dict) else None)
-    if result['classification'] == 'automatic' and (review_reasons or
-                                                   diagnostics.get('validation_level') in CONDITIONAL_LEVELS):
-        result.update(classification='needs_review', reasons=['conditional_fit_requires_review'])
+    diagnostic_reasons = set(review_reasons or ())
+    manual_reasons = diagnostic_reasons - INFORMATIONAL_FIT_WARNINGS
+    validation_level = str(diagnostics.get('validation_level') or '')
+    # Ordinary clicks within the accepted error budget are not unresolved
+    # model evidence. Keep their diagnostics while allowing a complete default
+    # directional upgrade. Unknown reasons and conditional validation remain
+    # opt-in; shared interval budgets, holdouts and ambiguity are not waived.
+    if result['classification'] == 'automatic':
+        result['nonblocking_warnings'] = sorted(diagnostic_reasons & INFORMATIONAL_FIT_WARNINGS)
+        if manual_reasons or validation_level in CONDITIONAL_LEVELS or validation_level.startswith('conditional_'):
+            result.update(classification='needs_review', reasons=['conditional_fit_requires_review'],
+                          manual_review_reasons=sorted(manual_reasons))
     return result
 
 
 def plan_metadata(metadata, rows, *, target_model=None, frame_count_source='declared_frame_count',
-                  persist_missing_coefficients=False):
+                  persist_missing_coefficients=False, click_sigma_px=None):
     """Build pre/post coordinate contracts and sampled differences without saving."""
     original = copy.deepcopy(metadata)
-    result = classify_scale(metadata, target_model, persist_missing_coefficients=persist_missing_coefficients)
+    result = classify_scale(metadata, target_model, persist_missing_coefficients=persist_missing_coefficients,
+                            click_sigma_px=click_sigma_px)
     result.update(policy=POLICY, action='plan_only_no_database_write', original_scale_sha256=
                   scale_definition_fingerprint(metadata.get('scale_calibration')))
     result['candidate_scale_sha256'] = scale_definition_fingerprint(result['candidate_scale'])

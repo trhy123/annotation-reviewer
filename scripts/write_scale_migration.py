@@ -13,7 +13,7 @@ import subprocess
 import sys
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from contextlib import closing
+from contextlib import ExitStack, closing
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -31,7 +31,7 @@ from media.analysis_clock import resolve_analysis_timeline, source_video_fingerp
 from media.export_clock import probe_source_timing
 from scripts.plan_scale_migration import _identity, _json_safe, _snapshot_metadata_rows, _write_new_json, plan_metadata
 
-POLICY = 'saved-geometry-revision-v1'
+POLICY = 'saved-geometry-revision-v2'
 
 
 def _open_read(path):
@@ -73,14 +73,38 @@ def _row_content_digest(path):
 
 
 def _scope(rows, project, count):
+    """Keep every row, but bind acceptance to an explicit, reviewable source window."""
     frames=pd.to_numeric(rows.frame,errors='coerce').to_numpy(float)
     invalid=~np.isfinite(frames)|(frames<1)|(frames!=np.floor(frames))
-    if invalid.any():
-        raise ValueError(f'{int(invalid.sum())} annotation rows have malformed decoded picture IDs.')
-    first,last = [int(t) for t in (project.get('analysis_range') or (frames.min(),frames.max()))]
+    declared=project.get('analysis_range')
+    if declared is None and invalid.any():
+        raise ValueError('Malformed decoded picture IDs require an explicit analysis_range and exclusion record.')
+    bounds=declared if declared is not None else (frames.min(),frames.max())
+    if not isinstance(bounds,(list,tuple)) or len(bounds)!=2:
+        raise ValueError('analysis_range must contain two positive integer source picture IDs.')
+    numeric=np.asarray(bounds,dtype=float)
+    if not np.isfinite(numeric).all() or np.any(numeric!=np.floor(numeric)):
+        raise ValueError('analysis_range boundaries must be integer source picture IDs.')
+    first,last=map(int,numeric)
     if first<1 or first>last or last>count:
         raise ValueError(f'Analysis requires pictures {first}–{last}, but the decoded source has {count}.')
-    return first,last,frames<=count
+    inside=np.isfinite(frames)&(frames>=first)&(frames<=last)
+    if np.any(invalid&inside):
+        raise ValueError('Malformed decoded picture IDs inside the analysis range must be repaired from source evidence.')
+    exclusions=None
+    if invalid.any():
+        # A NaN/unknown ID cannot be placed outside a window; do not infer its time.
+        outside=np.isfinite(frames)&((frames<first)|(frames>last))
+        if np.any(invalid&~outside):
+            raise ValueError('Rows with unknown source picture IDs cannot be assigned outside the analysis range.')
+        reason=project.get('invalid_rows_reason')
+        if project.get('invalid_rows_policy')!='preserve_exclude_outside_analysis' or not isinstance(reason,str) or not reason.strip():
+            raise ValueError('Malformed picture IDs outside the window need invalid_rows_policy=preserve_exclude_outside_analysis and invalid_rows_reason.')
+        selected=rows.loc[invalid,['frame','x','y']]
+        exclusions=dict(policy='preserve_exclude_outside_analysis',reason=reason.strip(),
+            count=int(invalid.sum()),source_row_positions_0_based=np.flatnonzero(invalid).tolist(),
+            source_frames=selected.frame.tolist(),raw_evidence_sha256=geometry_fingerprint(_json_safe(selected.to_dict('records'))))
+    return first,last,~invalid&(frames<=count),inside&~invalid,exclusions
 
 
 def _motion_coverage(camera, first, last, width, height):
@@ -134,14 +158,17 @@ def _verify_published(snapshot, rows, expected_meta, expected_contract, expected
     metadata, _, _ = _snapshot_metadata_rows(snapshot, 2)
     if _row_content_digest(snapshot)!=expected_row_hash:
         raise ValueError('Reviewed annotation records changed in the revision.')
-    if metadata['geometry_revision']['id']!=expected_meta['geometry_revision']['id']:
-        raise ValueError('Existing revision does not match the request.')
+    if any(metadata.get(key)!=_json_safe(value) for key,value in expected_meta.items()):
+        raise ValueError('Existing revision metadata or historical provenance does not match the request.')
     message='Committed analysis geometry must never fit calibration data'
     # The final check runs in this migration worker, separate from GUI editing.
-    with patch.object(camera_solution,'saved_camera_motion',side_effect=AssertionError(message)), \
-         patch.object(scale_calibration,'derive_calibration',side_effect=AssertionError(message)), \
-         patch.object(scale_calibration,'fit_ruler_line',side_effect=AssertionError(message)), \
-         patch.object(scale_calibration,'_lm_fit',side_effect=AssertionError(message)):
+    with ExitStack() as guard:
+        for module,names in ((camera_solution,('saved_camera_motion',)),
+            (camera_geometry,('fit_camera_motion',)),
+            (scale_calibration,('derive_calibration','fit_planar_calibration','fit_directional_scale',
+                'fit_ruler_line','_fit_line_run','_lm_fit','ruler_line_calibration','fixed_local_field'))):
+            for name in names:
+                guard.enter_context(patch.object(module,name,side_effect=AssertionError(message)))
         coords, contract=registered_annotation_rows(rows,metadata,scale_mode='saved')
     if contract['id']!=expected_contract['id']:
         raise ValueError('Coordinate or time contract changed after SQLite round trip.')
@@ -157,7 +184,11 @@ def write_migration_copy(project, directory, *, apply=False):
     directory.mkdir(parents=True,exist_ok=True)
     original=_identity(source)
     report=dict(policy=POLICY,source=str(source),source_identity=original,
-                bout_id=project.get('bout_id'),target_model=project.get('target_model'))
+                bout_id=project.get('bout_id'),target_model=project.get('target_model'),
+                publication_scope=project.get('publication_scope','analysis_ready'),geometry_published=False,
+                geometry_ready=False,metric_time_ready=False,analysis_ready=False)
+    if report['publication_scope'] not in ('analysis_ready','geometry_only'):
+        raise ValueError('publication_scope must be analysis_ready or geometry_only.')
     expected=project.get('source_sha256')
     if expected is not None and expected!=original['sha256']:
         return dict(report,classification='blocked',reasons=['source_revision_changed'])
@@ -190,24 +221,40 @@ def write_migration_copy(project, directory, *, apply=False):
             report['video']=str(video)
             report['timing']={k:v for k,v in clock.items() if k!='pts_us'}
         metadata['info_video']=video_info
+        if project.get('confirmed_cfr_fps') is not None:
+            evidence=project.get('timing_evidence')
+            if not isinstance(evidence,str) or not evidence.strip():
+                raise ValueError('confirmed_cfr_fps needs nonempty timing_evidence from source verification.')
+            confirmed=resolve_analysis_timeline(metadata,(metadata.get('camera_anchor_keyframes') or {}).get('review'),
+                                               confirmed_cfr_fps=project['confirmed_cfr_fps'])
+            if confirmed['timestamp_source']!='pts':
+                confirmed['cfr_confirmation']=dict(fps=confirmed['fps'],source='explicit_migration_manifest',
+                                                   evidence=evidence.strip())
+                metadata['geometry_timeline']=confirmed
+                report['time_confirmation']=confirmed['cfr_confirmation']
         if not metadata.get('scale_calibration') and not metadata.get('scale_px_per_cm') and project.get('scale_px_per_cm'):
             scale=float(project['scale_px_per_cm'])
             if math.isfinite(scale) and scale>0:
                 metadata['scale_px_per_cm']=scale
                 report['scale_scalar_source']='registered_boutlist'
-        first,last,decoded_rows=_scope(rows,project,count)
-        analysis_rows=rows.loc[decoded_rows]
+        first,last,decoded_rows,in_range,row_exclusions=_scope(rows,project,count)
+        analysis_rows=rows.loc[in_range]
+        if analysis_rows.empty:
+            return dict(report,classification='blocked',reasons=['empty_analysis_range'])
+        report['analysis_range']=[first,last]
+        report['row_exclusions']=row_exclusions
         report.update(rows=len(rows), outside_decoded_pictures=int((~decoded_rows).sum()),
                       declared_picture_count=declared_count, decoded_picture_count=count)
         plan=plan_metadata(metadata,analysis_rows,target_model=report['target_model'],frame_count_source=frame_count_source,
-                           persist_missing_coefficients=True)
+                           persist_missing_coefficients=True,click_sigma_px=project.get('click_sigma_px'))
         report.update({key:plan[key] for key in ('classification','scale_classification','reasons','candidate_scale',
-            'resolution','target_diagnostics','candidate_registration_issues','camera','sample_comparison',
+            'resolution','target_diagnostics','candidate_registration_issues','camera','sample_comparison','click_uncertainty',
+            'nonblocking_warnings','manual_review_reasons',
             'original_scale_sha256','candidate_scale_sha256','time')
                        if key in plan})
         comparison=report.get('sample_comparison')
         if comparison is not None:
-            comparison['note']='All reviewed rows with verified picture IDs; missing source pictures counted separately.'
+            comparison['note']='Every reviewed row in the declared analysis range; all rows retained and classified separately.'
         if 'after' not in plan.get('contracts',{}):
             return report
         candidate=plan['candidate_scale']
@@ -223,7 +270,18 @@ def write_migration_copy(project, directory, *, apply=False):
         report['camera_coverage']=coverage
         coords,final_contract=registered_annotation_rows(rows,updated,scale_mode='saved')
         report['all_row_status']=dict(Counter(coords['metric_status']))
-        report['status_in_analysis_range']=dict(Counter(coords['metric_status'][rows.frame.between(first,last).to_numpy()]))
+        report['status_in_analysis_range']=dict(Counter(coords['metric_status'][in_range]))
+        allowed_status={'valid','extrapolated'}
+        if final_contract.get('unit')=='cm_along_ruler':
+            allowed_status.add('valid_1d')
+        status_issues=set(report['status_in_analysis_range'])-allowed_status
+        report['geometry_ready']=bool(not status_issues and coverage['valid'] and not coverage['invalid']
+                                      and final_contract.get('scale_status')=='available')
+        report['metric_time_ready']=bool(final_contract.get('timeline',{}).get('rate_verified'))
+        report['analysis_ready']=report['geometry_ready'] and report['metric_time_ready']
+        report['analysis_ready_scope']='geometry_and_verified_source_time; study-specific filters still apply'
+        if not report['metric_time_ready']:
+            report['time']['publication_limit']='geometry_only_until_source_timing_is_verified'
         report['coordinate_contract_id']=final_contract['id']
         report['prior_coordinate_contract_id']=before['id']
         report['camera_solution_id']=motion.solution_sha256
@@ -246,17 +304,29 @@ def write_migration_copy(project, directory, *, apply=False):
         clock_id=geometry_fingerprint(metadata.get('geometry_timeline'))
         review_id=geometry_fingerprint(dict(policy=POLICY,source=original,scale=scale_calibration.scale_definition_fingerprint(candidate),
             camera=motion.solution_sha256,clock=clock_id,target=report['target_model'],contract=final_contract['id'],
-            **({'analysis_range':[first,last]} if report['target_model'] else {})))
+            analysis_range=[first,last],publication_scope=report['publication_scope'],row_exclusions=row_exclusions,
+            click_uncertainty=report.get('click_uncertainty')))
         report['approval_id']=review_id
-        approval_reasons = {'explicit_model_requires_review','save_final_camera_solution_once'}
-        approved=(report['classification']=='needs_review' and report['target_model']
-                  and set(report['reasons']) <= approval_reasons and candidate is not None
-                  and project.get('approval_id')==review_id and coverage['valid'] and not coverage['invalid']
-                  and after.get('scale_status')=='available'
-                  and not (set(report['status_in_analysis_range']) - {'valid','extrapolated'}))
-        if not apply or report['classification'] not in ('automatic','unchanged') and not approved:
+        approval_reasons={'explicit_model_requires_review','conditional_fit_requires_review',
+                          'save_final_camera_solution_once'}
+        geometry_only=(report['publication_scope']=='geometry_only' and status_issues=={'unregistered_origin'}
+            and coverage['valid'] and not coverage['invalid'] and after.get('scale_status')=='available')
+        reasons=set(report['reasons'])
+        if geometry_only:
+            approval_reasons.add('candidate_coordinate_registration_needs_review')
+        approved=(report['classification']=='needs_review' and bool(reasons&{
+                'explicit_model_requires_review','conditional_fit_requires_review'})
+            and reasons<=approval_reasons and candidate is not None and project.get('approval_id')==review_id
+            and (report['geometry_ready'] or geometry_only))
+        preserve_geometry_only=(geometry_only and report['scale_classification'] in ('automatic','unchanged')
+            and reasons <= {'saved_complete_model_preserved','save_final_camera_solution_once',
+                'candidate_coordinate_registration_needs_review','algebraically_equivalent_uniform',
+                'persist_complete_legacy_scale','persist_final_parameters_and_source_clock',
+                'complete_longitudinal_evidence_default_first_tick_cross_axis'})
+        eligible=(report['classification'] in ('automatic','unchanged') or approved or preserve_geometry_only)
+        if not apply or not eligible:
             return report
-        if coverage['valid']==0 or after.get('scale_status')!='available':
+        if not report['geometry_ready'] and not geometry_only:
             return dict(report,classification='needs_review',reasons=[*report['reasons'],'unusable_saved_geometry'])
         row_hash=_row_content_digest(snapshot)
         previous={k:old_metadata.get(k) for k in ('scale_calibration','scale_px_per_cm','camera_anchor_keyframes',
@@ -266,7 +336,11 @@ def write_migration_copy(project, directory, *, apply=False):
             updates['scale_px_per_cm']=scale_calibration.calibration_mean_scale(candidate)
         updates['geometry_revision']=_json_safe(dict(id=review_id,policy=POLICY,previous=previous,
             source_identity=original,reviewed_rows_sha256=row_hash,coordinate_contract=final_contract,
-            reasons=report['reasons'],approval='explicit_project_approval' if approved else None))
+            reasons=report['reasons'],approval='explicit_project_approval' if approved else None,
+            validation_scope=dict(analysis_range=[first,last],publication_scope=report['publication_scope'],
+                                  geometry_ready=report['geometry_ready'],metric_time_ready=report['metric_time_ready'],
+                                  analysis_ready=report['analysis_ready'],row_exclusions=row_exclusions),
+            click_uncertainty=report.get('click_uncertainty')))
         updates['metric_coordinate_contract']=dict(version=1,space='legacy_source_derived')
         with closing(sqlite3.connect(snapshot)) as db:
             db.execute('PRAGMA journal_mode=DELETE')
@@ -289,7 +363,7 @@ def write_migration_copy(project, directory, *, apply=False):
                 os.link(snapshot,destination)
             except FileExistsError:
                 _verify_published(destination,rows,updates,final_contract,coords,row_hash)
-        return dict(report,published=str(destination),published_sha256=_identity(destination)['sha256'],
+        return dict(report,published=str(destination),geometry_published=True,published_sha256=_identity(destination)['sha256'],
                     source_unchanged=_identity(source)==original,reviewed_rows_sha256=row_hash,explicitly_approved=bool(approved))
 
 
@@ -304,7 +378,7 @@ def _run(project, directory, apply):
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--manifest',type=Path,required=True,help='JSON list of projects with source and optional video, bout_id, target_model, approval_id.')
+    parser.add_argument('--manifest',type=Path,required=True,help='JSON projects: source; optional video/bout_id/analysis_range/target_model/click_sigma_px/approval_id; publication_scope; invalid_rows_policy/reason; confirmed_cfr_fps/timing_evidence.')
     parser.add_argument('--out',type=Path,required=True)
     parser.add_argument('--workers',type=int,default=1)
     parser.add_argument('--apply',action='store_true',help='Publish new validated copies in the output directory.')
@@ -321,10 +395,17 @@ def main(argv=None):
             records.append(result)
             print(result.get('bout_id'),result['classification'],result.get('published'),result.get('error',''),flush=True)
     ordered=sorted(records,key=lambda r:str(r.get('bout_id') or r.get('source')))
-    manifest=dict(policy=POLICY,apply=args.apply,summary=dict(Counter(r['classification'] for r in ordered)),projects=ordered)
+    manifest=dict(policy=POLICY,apply=args.apply,summary=dict(Counter(r['classification'] for r in ordered)),
+        publication_summary=dict(geometry_published=sum(bool(r.get('geometry_published')) for r in ordered),
+            analysis_ready_published=sum(bool(r.get('geometry_published') and r.get('analysis_ready')) for r in ordered),
+            geometry_only_published=sum(bool(r.get('geometry_published') and not r.get('analysis_ready')) for r in ordered),
+            unverified_time_published=sum(bool(r.get('geometry_published') and not r.get('metric_time_ready')) for r in ordered),
+            unpublished=sum(not bool(r.get('geometry_published')) for r in ordered)),projects=ordered)
     _write_new_json(args.out/('written-revisions.json' if args.apply else 'review-plan.json'),manifest)
     if args.apply:
-        return int(any(not r.get('published') or not r.get('source_unchanged') for r in ordered))
+        if any(r['classification']=='blocked' for r in ordered):
+            return 2
+        return int(any(not r.get('published') or not r.get('source_unchanged') or not r.get('analysis_ready') for r in ordered))
     return int(any(r['classification'] == 'blocked' for r in ordered))
 
 

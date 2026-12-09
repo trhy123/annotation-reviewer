@@ -12,7 +12,7 @@ from ui.geometry_diagnostics import diagnostic_html, geometry_issue_text
 from core.annotation_geometry import registered_annotation_rows
 from core.camera_geometry import camera_geometry_fingerprint, saved_camera_motion
 from core.camera_solution import freeze_camera_solution
-from core.scale_calibration import (RulerIntervalError, RulerLengthConflict, RulerObservationError, RulerPointError,
+from core.scale_calibration import (RulerAngleConflict, RulerIntervalError, RulerLengthConflict, RulerObservationError, RulerPointError,
                                     calibration_to_json_value, normalize_calibration)
 from ui.widgets import QCheckBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton, QTextEdit
 
@@ -177,7 +177,8 @@ class GeometryReviewDialog(QDialog):
 
     def advanced_changed(self, *_):
         self.set_field_visibility(self.solve_mode())
-        self.diagnostics.setVisible(self.advanced.isChecked() or self.preview is None or not self.preview.get('ready'))
+        self.diagnostics.setVisible(self.advanced.isChecked() or self.preview is None or not self.preview.get('ready')
+                                    or bool(self.review_highlights))
         self.fit_controls()
 
     def settings(self):
@@ -378,14 +379,26 @@ class GeometryReviewDialog(QDialog):
                 elif isinstance(exc, RulerPointError):
                     details.append(tr('{ruler}: place ticks {points} before applying.', ruler=exc.ruler_id,
                                       points=', '.join(str(i + 1) for i in exc.missing_points)))
+                    failed_ruler_point = (exc.ruler_id, exc.missing_points[0])
+                    for point in exc.missing_points[1:]:
+                        self.review_actions.append((tr('Locate {ruler} point {point} (check evidence)',
+                            ruler=exc.ruler_id, point=point + 1), (exc.ruler_id, point)))
                 elif isinstance(exc, RulerLengthConflict):
                     details.append(tr('{ruler} interval {interval}: expected {expected:.4g} cm, reference predicts {predicted:.4g} cm.',
                                       ruler=exc.ruler_id, interval=exc.segment + 1,
                                       expected=exc.expected_cm, predicted=exc.predicted_cm))
                     missing_intervals = [(exc.ruler_id, exc.segment, 'interval')]
+                elif isinstance(exc, RulerAngleConflict):
+                    details.append(tr('{first} ∠ {second}: {expected:.4g}° → {predicted:.4g}°; accepted limit {limit:.4g}°. Check both direction bars.',
+                        first=exc.line_a, second=exc.line_b, expected=exc.expected_deg,
+                        predicted=exc.predicted_deg, limit=exc.limit_deg))
+                    for ruler in (exc.line_a, exc.line_b):
+                        self._highlight_ruler(ruler, 'error')
+                    self.review_actions.append((tr('Inspect angle {first} ∠ {second}',
+                        first=exc.line_a, second=exc.line_b), (exc.line_a, exc.line_b, 'angle')))
                 elif isinstance(exc, RulerObservationError):
                     failed_ruler_point = (exc.ruler_id, exc.point_index)
-                    details.append(tr('{ruler} point {point} · total {total:.3f} px · along {along:.3f} px · off-line {off_line:.3f} px · 3σ limit {limit:.3f} px',
+                    details.append(tr('{ruler} point {point} · total {total:.3f} px · along {along:.3f} px · off-line {off_line:.3f} px · accepted click-error limit {limit:.3f} px',
                                       ruler=exc.ruler_id, point=exc.point_index + 1, total=exc.total_px,
                                       along=exc.along_px, off_line=exc.off_line_px, limit=exc.limit_px))
                 else:
@@ -439,7 +452,7 @@ class GeometryReviewDialog(QDialog):
             with QSignalBlocker(self.advanced):
                 self.advanced.setChecked(True)
             self.set_field_visibility(solve_mode)
-        self.diagnostics.setVisible(self.advanced.isChecked() or not ready)
+        self.diagnostics.setVisible(self.advanced.isChecked() or not ready or bool(self.review_highlights))
         saved = w.scale_model_name(active)
         candidate = w.scale_model_name(proposed) if self.preview else tr('Active geometry shown')
         self.status.setText(tr('Active: {active} · Main canvas preview: {candidate}', active=saved, candidate=candidate))
@@ -485,34 +498,60 @@ class GeometryReviewDialog(QDialog):
                 if row.get('normalized_error', 0.) > 1.:
                     details.append(dict(text=tr('Holding out {ruler} exceeded tolerance by a factor of {ratio}.',
                                       ruler=row['held_out_ruler'], ratio=f"{row['normalized_error']:.3g}"), severity='warning'))
-            for row in item.get('length_residuals', []):
-                if row['predicted_cm'] is None:
-                    continue
-                severity = row.get('severity', 'ok')
-                details.append(dict(text=tr('{ruler} interval {interval}: {expected:.4g} → {predicted:.4g} cm; residual {error:+.4g} cm; accepted limit {limit:.4g} cm.',
-                    ruler=row['line'], interval=row['segment']+1, expected=row['expected_cm'], predicted=row['predicted_cm'],
-                    error=row['error_cm'], limit=row.get('limit_cm', math.nan)), severity=severity))
-                if severity in ('error', 'warning'):
-                    self._highlight_ruler(row['line'], severity)
-                    self.review_actions.append((tr('Edit {ruler} interval {interval}', ruler=row['line'], interval=row['segment']+1),
-                                                (row['line'], row['segment'], 'interval')))
-            for row in item.get('angle_residuals', []):
-                if row['predicted_deg'] is None:
-                    continue
-                severity = row.get('severity', 'ok')
-                details.append(dict(text=tr('{first} ∠ {second}: {expected:.4g}° → {predicted:.4g}°; residual {error:+.4g}°; accepted limit {limit:.4g}°.',
-                    first=row['line_a'], second=row['line_b'], expected=row['expected_deg'], predicted=row['predicted_deg'],
-                    error=row['error_deg'], limit=row.get('limit_deg', math.nan)), severity=severity))
-                if severity in ('error', 'warning'):
-                    for ruler in (row['line_a'], row['line_b']):
-                        self._highlight_ruler(ruler, severity)
-                    self.review_actions.append((tr('Inspect angle {first} ∠ {second}', first=row['line_a'], second=row['line_b']),
-                                                (row['line_a'], row['line_b'], 'angle')))
-            if self.review_highlights:
-                details.append(tr('Fit accepts the stated click uncertainty; this is a measurement-error model, not proof of the physical ground truth.'))
-                details.append(tr('Highlighted rulers participate in the residual; this does not prove which endpoint or stated angle is wrong. Red: conflict. Amber: review.'))
+            details.extend(self.constraint_details(item))
+        details.extend(self.observation_details(result))
+        if not candidates:
+            details.extend(self.constraint_details(result))
+        if self.review_highlights:
+            details.append(tr('Fit accepts the stated click uncertainty; this is a measurement-error model, not proof of the physical ground truth.'))
+            details.append(tr('Highlighted rulers participate in the residual; this does not prove which endpoint or stated angle is wrong. Red: conflict. Amber: review.'))
         if result.get('max_roi_relative_local_scale_disagreement') is not None:
             details.append(tr('Maximum local scale disagreement: {value}%', value=f"{100*result['max_roi_relative_local_scale_disagreement']:.3g}"))
+        return details
+
+    def observation_details(self, result):
+        details = []
+        for review in result.get('ruler_observation_reviews', []):
+            for point in review.get('points', []):
+                severity = point.get('severity', 'ok')
+                if severity not in ('warning', 'error'):
+                    continue
+                ruler, index = point['ruler_id'], point['point_index']
+                details.append(dict(text=tr('{ruler} point {point}: residual {total:.3f} px; accepted click-error limit {limit:.3f} px. The original click is retained.',
+                    ruler=ruler, point=index + 1, total=point['total_px'], limit=point['limit_px']), severity=severity))
+                self._highlight_ruler(ruler, severity)
+                self.review_actions.append((tr('Locate {ruler} point {point} (check evidence)',
+                    ruler=ruler, point=index + 1), (ruler, index)))
+        return details
+
+    def constraint_details(self, item):
+        details = []
+        for row in item.get('length_residuals', []):
+            if row['predicted_cm'] is None:
+                continue
+            severity = row.get('severity', 'ok')
+            details.append(dict(text=tr('{ruler} interval {interval}: {expected:.4g} → {predicted:.4g} cm; residual {error:+.4g} cm; accepted limit {limit:.4g} cm.',
+                ruler=row['line'], interval=row['segment']+1, expected=row['expected_cm'], predicted=row['predicted_cm'],
+                error=row['error_cm'], limit=row.get('limit_cm', math.nan)), severity=severity))
+            if row.get('review_basis') == 'shared_primary_tick_budget':
+                details.append(dict(text=tr('The ordinary interval limit is {base:.4g} cm. This conditional candidate uses the same two reviewed tick uncertainties, with limit {limit:.4g} cm.',
+                    base=row['base_limit_cm'], limit=row['limit_cm']), severity='warning'))
+            if severity in ('error', 'warning'):
+                self._highlight_ruler(row['line'], severity)
+                self.review_actions.append((tr('Edit {ruler} interval {interval}', ruler=row['line'], interval=row['segment']+1),
+                                            (row['line'], row['segment'], 'interval')))
+        for row in item.get('angle_residuals', []):
+            if row['predicted_deg'] is None:
+                continue
+            severity = row.get('severity', 'ok')
+            details.append(dict(text=tr('{first} ∠ {second}: {expected:.4g}° → {predicted:.4g}°; residual {error:+.4g}°; accepted limit {limit:.4g}°.',
+                first=row['line_a'], second=row['line_b'], expected=row['expected_deg'], predicted=row['predicted_deg'],
+                error=row['error_deg'], limit=row.get('limit_deg', math.nan)), severity=severity))
+            if severity in ('error', 'warning'):
+                for ruler in (row['line_a'], row['line_b']):
+                    self._highlight_ruler(ruler, severity)
+                self.review_actions.append((tr('Inspect angle {first} ∠ {second}', first=row['line_a'], second=row['line_b']),
+                                            (row['line_a'], row['line_b'], 'angle')))
         return details
 
     def _highlight_ruler(self, ruler, severity):

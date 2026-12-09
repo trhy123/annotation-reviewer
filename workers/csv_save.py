@@ -86,7 +86,7 @@ class CsvSaveWorker(QObject):
         if getattr(self, '_final_camera_solution_prepared', False):
             return
         import json
-        from core.camera_solution import freeze_camera_solution, editor_camera_frame_domain
+        from core.camera_solution import freeze_camera_solution, editor_camera_frame_domain, normalize_camera_payload
 
         text = self.camera_payload.get('keyframes_text')
         camera = json.loads(text) if text else {}
@@ -96,6 +96,7 @@ class CsvSaveWorker(QObject):
                 'review', 'geometry_reference_frame') if key in self.camera_payload}
             camera['enabled'] = bool(self.camera_payload.get('camera_enabled', True))
         if camera:
+            camera = normalize_camera_payload(camera)
             metadata = dict(getattr(self.session_snapshot, 'metadata', {}) or {})
             metadata.update(getattr(self.session_snapshot, 'store_metadata', {}) or {})
             rows = getattr(self.session_snapshot, 'working_df', None)

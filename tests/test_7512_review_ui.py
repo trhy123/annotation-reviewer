@@ -1,0 +1,86 @@
+"""Imperfect ruler acceptance must remain visible and actionable in both languages."""
+import unittest
+from unittest.mock import patch
+
+import test_7511_review_and_binding as fixtures
+
+
+class ImperfectRulerReviewTests(unittest.TestCase):
+    setUpClass = fixtures.ReviewGuiTests.__dict__['setUpClass']
+    setUp = fixtures.ReviewGuiTests.setUp
+    tearDown = fixtures.ReviewGuiTests.tearDown
+
+    def ruler(self, bad_click=False):
+        w = self.window
+        w.session.width, w.session.height = 1200, 1100
+        w.begin_scale_edit()
+        w.scale_pending_bars = [dict(id='R', reference_frame=1,
+            points=[[100., 50.], [100., 378.], [150. if bad_click else 100., 704.], [100., 1008.]],
+            lengths_cm=[dict(segment=i, cm=15.) for i in range(3)])]
+        return w
+
+    def test_conditional_ruler_is_applicable_and_warning_is_visible_without_advanced(self):
+        w = self.ruler()
+        dialog = w.open_geometry_review('restricted')
+        self.assertTrue(dialog.confirm_button.isEnabled(), dialog.diagnostics.toPlainText())
+        self.assertEqual(dialog.preview['calibration']['type'], 'homography')
+        self.assertEqual(dialog.review_highlights['R'], 'warning')
+        dialog.advanced.setChecked(False)
+        self.assertFalse(dialog.diagnostics.isHidden())
+        self.assertIn('#e8a137', dialog.diagnostics.toHtml().lower())
+        actions = [dialog.locate.itemData(i) for i in range(dialog.locate.count())]
+        self.assertTrue(any(isinstance(a, tuple) and len(a) == 2 and a[0] == 'R' for a in actions))
+        self.assertTrue(any(isinstance(a, tuple) and a[-1] == 'interval' for a in actions))
+        dialog.reject()
+
+    def test_accepted_residual_text_changes_language_without_refitting(self):
+        from app.i18n import install
+        w = self.ruler()
+        dialog = w.open_geometry_review('restricted')
+        self.assertIn('accepted click-error limit', dialog.diagnostics.toPlainText())
+        with patch.object(dialog, 'recalculate') as solve:
+            install(self.app, 'zh_CN')
+            self.assertIn('点击误差容许值', dialog.diagnostics.toPlainText())
+            self.assertIn('保留原始点击', dialog.diagnostics.toPlainText())
+            self.assertNotIn('accepted click-error limit', dialog.diagnostics.toPlainText())
+            solve.assert_not_called()
+        dialog.reject()
+
+    def test_large_wrong_click_remains_red_and_blocked(self):
+        w = self.ruler(bad_click=True)
+        dialog = w.open_geometry_review('restricted')
+        self.assertFalse(dialog.confirm_button.isEnabled())
+        self.assertEqual(dialog.review_highlights['R'], 'error')
+        self.assertIn('accepted click-error limit', dialog.diagnostics.toPlainText())
+        self.assertIn('#ef5350', dialog.diagnostics.toHtml().lower())
+        dialog.reject()
+
+    def test_missing_tick_is_red_and_locatable(self):
+        from core.scale_calibration import RulerPointError
+        w = self.ruler()
+        with patch.object(w, 'solve_scale_review', side_effect=RulerPointError('R', [1, 2])):
+            dialog = w.open_geometry_review('restricted')
+        self.assertFalse(dialog.confirm_button.isEnabled())
+        self.assertEqual(dialog.review_highlights['R'], 'error')
+        actions = [dialog.locate.itemData(i) for i in range(dialog.locate.count())]
+        self.assertIn(('R', 1), actions)
+        self.assertIn(('R', 2), actions)
+        dialog.reject()
+
+    def test_directional_angle_conflict_highlights_both_bars_and_translates(self):
+        from app.i18n import install
+        from core.scale_calibration import RulerAngleConflict
+        w = self.ruler()
+        w.scale_pending_bars.append(dict(id='D', role='direction_only', reference_frame=1,
+                                         points=[[100., 50.], [700., 50.]]))
+        with patch.object(w, 'solve_scale_review', side_effect=RulerAngleConflict('R', 'D', 90., 80., .5)):
+            dialog = w.open_geometry_review('restricted')
+        self.assertFalse(dialog.confirm_button.isEnabled())
+        self.assertEqual(dialog.review_highlights, dict(R='error', D='error'))
+        actions = [dialog.locate.itemData(i) for i in range(dialog.locate.count())]
+        self.assertIn(('R', 'D', 'angle'), actions)
+        with patch.object(dialog, 'recalculate') as solve:
+            install(self.app, 'zh_CN')
+            self.assertIn('检查两条方向棒', dialog.diagnostics.toPlainText())
+            solve.assert_not_called()
+        dialog.reject()

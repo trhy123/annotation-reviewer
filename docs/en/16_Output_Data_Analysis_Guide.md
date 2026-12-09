@@ -183,13 +183,36 @@ An enabled Camera with a missing, corrupt or stale saved solution cannot silentl
 
 Changing a Camera model does not necessarily invalidate Scale: when the calibration is explicitly defined in one fixed source picture, that picture's pixel-to-cm map is unchanged; Camera changes how other pictures are registered to it. Record the binding basis. Multi-picture or ambiguous evidence still needs re-registration and review. No invalid Camera frame becomes valid through this exception.
 
-Plan an upgrade without changing the input: `python scripts/plan_scale_migration.py sample.sqlite --out migration_plan`. The planner writes automatic / needs_review / blocked / unchanged decisions, candidates and contracts.
+**Batch upgrades: preflight, review, then publish independent revisions**
 
-For a full-row preflight, run `python scripts/write_scale_migration.py --manifest projects.json --out revisions`. Each entry in the JSON list requires `source` and can supply the registered `video`, `bout_id`, `analysis_range` and `scale_px_per_cm`. Include `source_sha256` when tying the request to a reviewed input revision. Run the same command with `--apply` to publish verified SQLite copies. It includes committed WAL records, preserves the raw rows and prior geometry, and checks the round trip with the calibration solvers disabled. Use the resulting `written-revisions.json` when building the analysis Boutlist. An apply run exits with a nonzero status whenever any listed project is left unpublished. The receipt lists the reasons.
+Start with a read-only inventory: `python scripts/plan_scale_migration.py sample.sqlite --out migration_plan`. This samples records and does not replace publication-time validation. Run the full-row preflight with `python scripts/write_scale_migration.py --manifest projects.json --out review_plan`. The manifest is a JSON list: each entry requires `source` and may include `video`, `bout_id`, `analysis_range` and `source_sha256`. A registered Boutlist may supply `scale_px_per_cm` only when no calibration is present. A supplied video is checked for its actual decoded pictures and PTS; without it, nominal FPS is not described as verified timing.
 
-For an explicit change such as Local field to Homography, put `"target_model": "homography"` in that entry. Examine the full-row report and the diagnostics before entering its `approval_id` and applying. The approval binds the source revision, video clock, model and analysis range. Projects with missing source or invalid geometry stay pending. A changed input requires a fresh preflight.
+| Preflight case | Action |
+|---|---|
+| Complete, readable historical 2-D model or explicit 1-D intent | Preserve the model. Freeze the existing Camera policy if necessary; missing modern labels alone do not trigger model replacement |
+| Complete longitudinal intervals but no transverse scale evidence | Build a complete 2-D candidate using equal transverse scale at the first tick, retaining the longitudinal gradient; automatic publication is available when all numerical and domain checks pass without review items |
+| Ordinary clicks inside the accepted error budget, with only informational residual warnings and a complete valid mapping | Preserve the point warnings and allow automatic migration; a yellow warning alone is not a failed model |
+| Complete candidate needing a shared primary-ruler interval budget, uncertain holdout predictions or other conditional review | `needs_review`; inspect the candidate and per-ruler diagnostics, then confirm the current `approval_id`. Keep the chosen model and original clicks |
+| Missing ticks, missing declared interval lengths, corrupt matrix, conflicting clock or unidentifiable measurement space | A specific blocked/pending state; restore the missing evidence rather than overriding it with a larger uncertainty or approval token |
+| Complete Scale and Camera with only a manual Origin lacking its source observation frame | Pending by default. Explicit `publication_scope: "geometry_only"` saves final transforms with `geometry_published=true` and `analysis_ready=false`; it does not invent an Origin or valid origin-relative centimetres |
 
-Rows without final Scale parameters are marked `excluded_needs_scale_upgrade`, not admitted to centimetre statistics. Registered CSV requires the matching sidecar, valid coordinate contract and solution identity. Replaying stored historical CSV values does not trigger fitting. Keep the original database, contract and analysis output whenever saving a new revision.
+The report separates all-row status from status in the analysis window and records Camera coverage, coordinate changes, model fingerprints, source identity and an `approval_id`. Extrapolated points are counted separately. Their presence alone does not reject a complete model or convert them into in-domain observations; analysis still uses the stated domain and admission policy.
+
+For a deliberate Local field to Homography change, specify `"target_model": "homography"`, inspect the report and supply its `approval_id`. The same review mechanism accepts a complete directional-upgrade candidate requiring conditional review without `target_model`. Ordinary in-budget `noise_tolerated_ruler_observation` / `noise_tolerated_residual` warnings alone do not require manual approval. Shared interval budgets, uncertain holdouts, ambiguity and unknown review reasons still do. Approval binds the original revision, final model, Camera, clock, analysis range, click uncertainty and exclusion receipt. Changed inputs require a fresh preflight. Complete historical 2-D models are not automatically refitted.
+
+A reviewed per-click uncertainty can be supplied as `click_sigma_px` for a directional upgrade or an explicit model target. It is a justified standard deviation for one click, not a number automatically increased until a fit passes. The report and SQLite revision record the prior value, requested value and source; raw points and physical interval lengths remain unchanged. Changing uncertainty on a complete model requires an explicit model target to avoid accidental recalibration.
+
+Historical rows with picture IDs such as `-2/-1/0` before the declared window can be retained with an explicit exclusion receipt. Supply `analysis_range`, `invalid_rows_policy: "preserve_exclude_outside_analysis"` and a nonempty `invalid_rows_reason`. The original table and IDs remain intact; the receipt stores source row positions, frame IDs, count and an evidence hash. Fractional IDs inside the window or unknown IDs that cannot be located in time remain blocked. Do not guess a frame shift. Acceptance applies to the declared window.
+
+Add `--apply` to publish independently validated SQLite copies. Prefer separate preflight and publication directories: a different report cannot overwrite an earlier one. Copies include committed WAL records, preserve the entire annotation table and prior geometry, and are reopened with Scale and Camera solving disabled to compare coordinates, statuses and contracts. Reusing an existing output also checks all revision metadata and historical provenance, not merely its revision ID.
+
+`written-revisions.json` reports `publication_summary` counts for saved geometry, analysis-ready published projects, geometry-only published projects and unpublished projects. `geometry_ready` means the stated window has usable geometry and source-frame coverage. `metric_time_ready` requires verified PTS or an evidenced CFR declaration. Only both together make `analysis_ready=true`; study-specific inclusion rules still apply. Unverified nominal FPS permits saving geometry, but the project stays out of the analysis-ready registry. An apply exit code of 0 means every item was published with `analysis_ready=true` (both geometry and timing ready); 1 means review or geometry-only completion remains; 2 means a blocking error occurred.
+
+When source inspection establishes genuine CFR, the manifest can include `confirmed_cfr_fps` and nonempty `timing_evidence`. The declaration and its evidence are stored in SQLite and retain `user_confirmed_cfr` after reopening. Existing PTS takes precedence. A 50i label is not a declaration of 50 decoded pictures per second, and an average VFR rate cannot replace the source clock.
+
+To finish an Origin-only case, open the source video in the Reviewer, record or verify Origin/Hive on an identifiable picture and save its source observation frame. Do not default an unknown frame to picture 1 or replace a previously defined Hive with an arbitrary image origin. Complete Scale and Camera results remain reusable; adding this provenance does not mean the entire ruler failed.
+
+Rows without final Scale parameters are marked `excluded_needs_scale_upgrade`, not admitted to centimetre statistics. Registered CSV requires the matching sidecar, valid coordinate contract and solution identity. Replaying stored historical CSV values does not trigger fitting. Keep the original database, contract and analysis outputs when saving a new revision.
 
 #### 16.2.4.3 Determine which metrics are supported
 
@@ -229,6 +252,8 @@ for result in (strict, expanded, legacy):
 ~~~
 
 Record original/effective fingerprints, assumption source, extrapolation counts and admission denominators. Inspect coordinate differences by project, interval and metric, not just means. Keep derived and historical results in separate directories.
+
+The public Reader respects explicit `analysis_keep=0/false` in both 2-D and 1-D records. It retains stored coordinates but labels the rows `excluded_analysis_keep`, excluding them from `point_valid` and the admitted denominator.
 
 #### 16.2.4.5 Reference markers, FOV and time-dependent metrics
 

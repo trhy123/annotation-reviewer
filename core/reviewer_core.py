@@ -2357,6 +2357,47 @@ class AnnotationSession:
         values.update({key: points[key] for key in ('bout_id', 'trial_id') if key in points})
         values.update(nest_x_px=points.get('hive_x_px'), nest_y_px=points.get('hive_y_px'))
 
+    def adopt_saved_camera_solution(self, snapshot, *, current_camera=None):
+        """Reuse a successful save's final poses if its Anchor evidence is current.
+
+        Save workers own a frozen copy. Publishing its result must not require a
+        reopen, or overwrite a Camera edit made while that copy was being saved.
+        Presentation-only fields are retained from the current camera payload.
+        """
+        from core.camera_geometry import camera_geometry_fingerprint
+        from core.camera_solution import analysis_camera_motion, normalize_camera_payload
+
+        saved = getattr(snapshot, '_saved_camera_payload', None)
+        if not isinstance(saved, dict):
+            return
+        if current_camera is None:
+            current_camera = getattr(self, 'store_metadata', {}).get(
+                'camera_anchor_keyframes', self.metadata.get('camera_anchor_keyframes'))
+            if current_camera is None and 'camera_anchor_keyframes' in self.working_df:
+                entries = self.working_df['camera_anchor_keyframes'].dropna().astype(str).str.strip()
+                entries = entries[entries != '']
+                if len(entries):
+                    current_camera = json.loads(entries.iloc[0])
+        if not isinstance(current_camera, dict):
+            return
+        try:
+            current_camera = normalize_camera_payload(current_camera)
+            if camera_geometry_fingerprint(current_camera) != camera_geometry_fingerprint(saved):
+                return
+        except (ValueError, TypeError, KeyError):
+            return
+        status = analysis_camera_motion(saved).solution_status
+        if status not in ('saved_camera_solution', 'camera_disabled', 'missing_saved_camera_solution'):
+            return
+        current = copy.deepcopy(current_camera)
+        if status == 'saved_camera_solution':
+            current['resolved_motion'] = copy.deepcopy(saved['resolved_motion'])
+        else:
+            current.pop('resolved_motion', None)
+        self.metadata['camera_anchor_keyframes'] = current
+        if 'camera_anchor_keyframes' in getattr(self, 'store_metadata', {}):
+            self.store_metadata['camera_anchor_keyframes'] = copy.deepcopy(current)
+
     def _annotation_verification_fields(self, values):
         from core.boutlist_fields import nonstandard_point_fields, verification_field_names
 
@@ -2423,6 +2464,7 @@ class AnnotationSession:
                 self._save_command_signatures[token] = self._command_signature()
             result = snapshot.save_edited_as(csv_out, copy_working=False, replace_existing=replace_existing, progress=progress)
             self.mark_saved(token, snapshot.saved_store_revision, result[0])
+            self.adopt_saved_camera_solution(snapshot)
             return result
         if history_entries is None:
             history_entries = self._prepared_history
@@ -2466,7 +2508,7 @@ class AnnotationSession:
         # This is an explicit editor save, unlike analysis/registered CSV reads.
         # Persist final Camera poses here as well as in GUI save workers so a
         # headless annotation edit has the same saved-result contract.
-        from core.camera_solution import editor_camera_frame_domain, freeze_camera_solution
+        from core.camera_solution import editor_camera_frame_domain, freeze_camera_solution, normalize_camera_payload
         camera = values.get('camera_anchor_keyframes', self.metadata.get('camera_anchor_keyframes'))
         if camera is None and 'camera_anchor_keyframes' in export:
             camera_values = export['camera_anchor_keyframes'].dropna().astype(str).str.strip()
@@ -2474,6 +2516,7 @@ class AnnotationSession:
             if len(camera_values):
                 camera = json.loads(camera_values.iloc[0])
         if isinstance(camera, dict):
+            camera = normalize_camera_payload(camera)
             has_anchors = any(any(point is not None for point in points) for points in camera.get('keyframes', {}).values())
             if has_anchors or not camera.get('enabled', True):
                 count, count_source = editor_camera_frame_domain(
@@ -2533,6 +2576,7 @@ class AnnotationSession:
                            remove_metadata=remove_metadata,
                            undo_state=undo_state, progress=progress)
             self.saved_store_revision = store.revision
+        self._saved_camera_payload = copy.deepcopy(values.get('camera_anchor_keyframes'))
         self.last_saved_path = csv_out
         self.dirty = False
         return csv_out, None, None

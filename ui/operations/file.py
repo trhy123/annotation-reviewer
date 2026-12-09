@@ -2849,9 +2849,12 @@ class OperationsFileMixin:
                 self.last_annotation_save_path = Path(result[0])
                 saving_session._save_command_signatures[save_token] = save_source._save_command_signatures[save_token]
                 saving_session.mark_saved(save_token, session_snapshot.saved_store_revision, Path(result[0]))
+                saving_session.adopt_saved_camera_solution(
+                    session_snapshot, current_camera=self.compact_camera_state())
                 saving_session.metadata.update(raw_choice)
                 if not saving_session.dirty:
                     saving_session.metadata.update(match_fields)
+                    saving_session.metadata.update(source_clock_fields)
                 saving_session.metadata['export_frame_range'] = list(frame_range) if frame_range else None
                 if raw_choice.get('raw_cache'):
                     saving_session.metadata.update(raw_cache=str(Path(result[0]).resolve()), raw_storage='embedded')

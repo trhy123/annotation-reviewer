@@ -563,6 +563,20 @@ class OperationsScaleMixin:
         if excluded:
             cal['excluded_lines'] = copy.deepcopy(excluded)
             cal['original_constraints'] = copy.deepcopy(constraints)
+        # Keep the directional/one-dimensional review as visible as the planar
+        # optimizer report. These are saved diagnostics, not a second fit.
+        result = dict(result)
+        diagnostic = cal.get('diagnostics') or {}
+        for name in ('ruler_observation_reviews', 'review_reasons'):
+            if diagnostic.get(name):
+                result.setdefault(name, diagnostic[name])
+        observation = (cal.get('ruler_fit') or {}).get('observation_review')
+        if observation and not result.get('ruler_observation_reviews'):
+            result['ruler_observation_reviews'] = [observation]
+        if not result.get('candidates'):
+            for name in ('length_residuals', 'angle_residuals'):
+                if diagnostic.get(name):
+                    result[name] = diagnostic[name]
         cal['camera_geometry_fingerprint'] = self.scale_camera_fingerprint()
         return cal, result
 

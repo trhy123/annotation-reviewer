@@ -139,6 +139,20 @@ def bind_label_help(root):
             visit(layout)
 
 WINDOW_HELP = {
+    'track_labels_check': 'Show identity labels beside displayed annotations.',
+    'decoder_device_apply': 'Apply the decoder settings to the current video.',
+    'indexes_btn': 'Inspect and rebuild the source video frame and timestamp indexes.',
+    'decoder_advanced_button': 'Expand or collapse advanced decoder settings.',
+    'edit_sync_fields_btn': 'Choose the bout-list fields synchronized with annotation metadata.',
+    'edit_review_fields_btn': 'Choose the bout-list fields shown for review.',
+    'language_browse_btn': 'Load an external interface language catalogue.',
+    'history_pending_btn': 'Review changes that have not yet been saved to the project.',
+    'clear_class_btn': 'Clear the requested class change without modifying annotations.',
+    'merge_target_label_btn': 'Select the identity entered in the merge target field.',
+    'merge_source_label_btn': 'Select the identity entered in the merge source field.',
+    'clear_change_id_btn': 'Clear the requested replacement identity.',
+    'marker_direction_button': 'Set or revise the direction attached to the selected coordinate marker.',
+    'index_retry_btn': 'Retry building the source picture timestamp index after an indexing error.',
     'seg_first_btn': 'Seek to the first frame of the selected continuous ID segment. Shortcut: [.',
     'seg_last_btn': 'Seek to the last frame of the selected continuous ID segment. Shortcut: ].',
     'prev_segment_select_btn': 'Select the preceding continuous segment of this ID.',

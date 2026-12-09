@@ -139,7 +139,7 @@ $$
 q(r)=\frac{ar+b}{cr+1},\qquad r(q)=\frac{q-b}{a-cq}.
 $$
 
-$c=0$ is uniform; $c\ne0$ expresses a longitudinal gradient. The selected axis direction fixes the sign. Three ticks with two complete intervals are the minimum gradient evidence; extra independent ticks provide validation. The fit must be monotonic over its observed interval and satisfy along/off-line click residual checks. Output is one-dimensional cm referenced to the first tick, not a two-dimensional point anywhere in the plane.
+$c=0$ is uniform; $c\ne0$ expresses a longitudinal gradient. The selected axis direction fixes the sign. Three ticks with two complete intervals are the minimum gradient evidence; extra independent ticks provide validation. The fit must be monotonic over its observed interval, preserve strictly increasing raw tick order and satisfy along/off-line click residual checks. For four or more ticks, new fits use the linear solution as an initializer and minimize geometric pixel residuals $\sum_i[q_i-q(r_i)]^2$. Clicks and real interval lengths are retained unchanged. This does not refit coefficients already saved in historical files. Output is one-dimensional cm referenced to the first tick, not a two-dimensional point anywhere in the plane. New fits use the observed endpoint-to-endpoint pixel interval as their support. With noise, an accepted clicked endpoint may map slightly below zero or above the stated total length; it remains valid without clipping its fitted value. Historical saved models retain their earlier evaluation semantics.
 
 ### 9.4.5 Ruler-based 2D
 
@@ -150,7 +150,7 @@ X=\frac{k v}{a-cq},\qquad Y=\frac{\varepsilon(q-b)}{a-cq},\qquad
 k=\frac{a-cq_{\rm ref}}{s_\perp}.
 $$
 
-$s_\perp$ is local transverse px/cm at the stated reference. The default reference is the first tick, with a perpendicular direction and equal local longitudinal/transverse scale. This creates complete conditional coordinates for distances and areas. Internally $c=0$ is a restricted affine map and $c\ne0$ a restricted homography. The gradient survives; it is not replaced by a mean px/cm. The domain must stay on a valid branch of $a-cq\ne0$.
+$s_\perp$ is local transverse px/cm at the stated reference. At the same point the along-ruler px/cm is $(a-cq)^2/(a-bc)$; the default clicked first point has $q=0$ and therefore uses $a^2/(a-bc)$. A nonzero $b$ from a multi-tick least-squares fit must not substitute the derivative $a-bc$ evaluated at a different point, $q=b$. The default reference is the first tick, with a perpendicular direction and equal local longitudinal/transverse scale. This creates complete conditional coordinates for distances and areas. Internally $c=0$ is a restricted affine map and $c\ne0$ a restricted homography. The gradient survives; it is not replaced by a mean px/cm. The domain must stay on a valid branch of $a-cq\ne0$.
 
 ### 9.4.6 Affine
 
@@ -197,7 +197,7 @@ Changing Origin subtracts a constant and does not move the integration reference
 1. Click Apply, Ruler or 2D fit to open nonmodal review. It shows the active and previewed models. Choose Auto or a specific candidate.
 2. Valid candidates preview on the **main canvas**, not inside the review window. Inspect Grid, Axis and ruler; seek, zoom and pan freely.
 3. Ordinary use needs only the model and transverse assumption. Expand Show advanced settings and diagnostics for the measurement region, direction, click uncertainty, relative length error, angle error, ROI disagreement and fit diagnostics. General plane and directional review expose different relevant tolerances.
-4. If no candidate is available, the active model remains visible and Apply selection is disabled. Read the ruler/interval/point ID, along/off-line residual, 3-sigma limit, length/angle residuals, rank and validation. Locate ruler/point seeks to the observation and selects the relevant evidence. Use Edit rulers to modify it.
+4. If no candidate is available, the active model remains visible and Apply selection is disabled. Read the ruler/interval/point ID, along/off-line residual, the applicable click-error limit, length/angle residuals, rank and validation. Locate ruler/point seeks to the observation and selects the relevant evidence. Use Edit rulers to modify it.
 5. Supply a missing real interval, correct an off-line tick, or verify conflicting lengths/angles against the experiment. Exclude/restore permits excluding a demonstrably unreliable selected ruler without deleting it. Set click uncertainty to reflect actual placement precision. The fit can accommodate small measurement differences; substantial conflicts still need investigation rather than a larger uncertainty chosen merely to pass.
 6. Changes recalculate; Recalculate also runs the review. Revert preview restores the active display. Apply selection commits as one History operation. Cancel/Keep original retains the active model and discards the candidate.
 7. Save writes the current file; for substantial geometry changes use Save as to keep the previous file. Undo/Redo applies to committed changes and is not a substitute for preserving historical files.
@@ -215,7 +215,18 @@ Changing Origin subtracts a constant and does not move the integration reference
 
 Read the selected model's diagnostics first. An angle belongs to a pair of bars: highlight both, with text explaining that a residual cannot identify a unique culprit. Colour is accompanied by a severity label.
 
-General plane review defaults to a 1% length tolerance floor, 0.5-degree angle floor and 1-pixel click standard deviation. For each observation, use the larger of its stated tolerance floor and three propagated click standard deviations through the fitted map. A short direction bar legitimately has a larger angular noise budget than a long one; this is not a blanket increase in angle tolerance. Leave-one review separates observation noise from training-parameter sensitivity. Broad prediction uncertainty is not automatic validation or a calibrated global confidence interval.
+General plane and directional-ruler length/angle review default to a 1% length tolerance floor, 0.5-degree angle floor and 1-pixel click standard deviation. The pixel unit is a **pixel in the Scale reference-image coordinate system**, not an enlarged on-screen pixel; preview zoom does not change this unit. For each observation, use the larger of its stated tolerance floor and three propagated click standard deviations through the fitted map. A short direction bar legitimately has a larger angular noise budget than a long one; this is not a blanket increase in angle tolerance. Leave-one review separates observation noise from training-parameter sensitivity. Broad prediction uncertainty is not automatic validation or a calibrated global confidence interval.
+
+**Review click error over a whole multi-tick ruler.** A separate fixed 3-pixel rejection at every tick causes false rejection to rise with the number of observations. For $n$ ticks the default whole-ruler budget uses $\alpha=0.01$. For a tick at fractional position $t$ between the endpoints, the first-order endpoint-defined-line uncertainty bound is
+
+$$
+\sigma_{\rm eff}(t)=\sigma_{\rm click}\sqrt{1+(1-t)^2+t^2},\qquad
+L(t)=\sigma_{\rm eff}(t)\sqrt{2\ln(n/\alpha)}.
+$$
+
+A combined along/off-line residual below its applicable $L(t)$ can produce a candidate; a residual exceeding the old three-click-sigma level remains an orange warning. This 99% family-wise engineering budget assumes independent isotropic Gaussian click errors and local propagation. **It is not a 99% accuracy guarantee for centimetre coordinates.** The software does not infer a larger click sigma from the same residuals to make a fit pass. Declare 2 px or 4 px only when justified by real image/mark localisation uncertainty; that value is retained.
+
+An interval residual on the fitted primary ruler is the difference of two reviewed tick residuals, not independent evidence against those same ticks. If its ordinary length limit is exceeded but the two propagated tick budgets still explain it, the candidate retains **conditional review** with the ordinary limit, applicable shared budget and actual difference. Conflicting independent rulers still require correction. Missing ticks/interval lengths, reversed tick order, gross outliers and invalid projection domains cannot be repaired or approved by increasing this budget.
 
 For example, lengths of 50/45/35 cm can fit as 49.979/44.989/35.023 cm while a pair of roughly 200-pixel direction bars has a 0.85-degree angular residual. Investigate that pair's noise and independent validation instead of describing all rulers as impossible to fit. Software-drawn intermediate ticks are not independent observations.
 
@@ -271,6 +282,8 @@ Run a read-only inventory/plan first, then create new revision copies only for e
 - **Keep saved model:** a complete 2-D model already meets the requirements and no mode change was requested.
 
 Automatic coverage is not evidence of quality. Every new SQLite must contain the final numerical solution; analysis does not finish the fit on its behalf.
+
+A conditional candidate does not invalidate the historical model. Locate the orange ticks or intervals, then approve that specific candidate in the batch plan. Approval is bound to its fingerprint; changing observations or click sigma requires a new plan. Automatic and explicitly approved conditional cases remain separate in the report. Missing evidence or the absence of a valid solution cannot be bypassed by approval.
 
 ## 9.9 Final checks and troubleshooting
 

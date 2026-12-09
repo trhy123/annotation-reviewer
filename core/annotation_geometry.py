@@ -65,6 +65,9 @@ def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibi
     markers = reference_markers(info, default_origin_frame=motion.reference_frame)
     frames = pd.to_numeric(rows['frame'], errors='coerce').to_numpy(float)
     frame_ok = np.isfinite(frames) & (frames >= 1) & (frames == np.floor(frames))
+    picture_count = timeline.get('decoded_picture_count')
+    if picture_count is not None:
+        frame_ok &= frames <= picture_count
     offset_columns = ['camera_motion_dx', 'camera_motion_dy']
     displacement_space = metadata.get('legacy_displacement_space')
     offsets = None
@@ -84,6 +87,13 @@ def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibi
         if not point:
             return np.full(2, np.nan)
         frame = point.get('source_observation_frame', point.get('frame'))
+        if frame is not None:
+            fid = pd.to_numeric(frame, errors='coerce')
+            if (isinstance(frame, (bool, np.bool_)) or not np.isfinite(fid)
+                    or fid < 1 or fid != np.floor(fid)
+                    or picture_count is not None and fid > picture_count):
+                return np.full(2, np.nan)
+            frame = int(fid)
         if legacy:
             if point.get('basis') == 'image_origin':
                 return np.asarray(xy, dtype=float)
@@ -113,6 +123,7 @@ def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibi
     native = transform_points_homography(stable, stable_to_scale)
     mapped = valid & np.isfinite(native).all(axis=1)
     status = np.full(len(rows), 'invalid_source_point', dtype=object)
+    status[~frame_ok] = 'invalid_source_frame'
     status[valid] = 'camera_unregistered'
     status[mapped] = 'invalid_scale_projection'
     coordinates = np.full(xy.shape, np.nan)
@@ -190,6 +201,8 @@ def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibi
                     pixel_columns_space='camera_stabilized_reference', analysis_pixel_space='origin_relative', markers=markers, ruler_datum=datum,
                     camera_engine=motion.key, camera_evidence_sha256=camera_hash, scale=evidence,
                     timeline=timeline, camera_solution_status=motion.solution_status,
+                    frame_domain=dict(first=1, last=picture_count,
+                                      basis='decoded_picture_count' if picture_count is not None else 'unbounded_legacy'),
                     camera_solution_sha256=motion.solution_sha256,
                     geometry_reference_frame=motion.reference_frame,
                     frame_quality=quality, camera_review=motion.review,

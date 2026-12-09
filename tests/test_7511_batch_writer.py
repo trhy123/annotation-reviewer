@@ -53,9 +53,10 @@ def test_batch_cli_reuses_its_receipt_when_inputs_match(tmp_path):
     manifest.write_text(json.dumps([dict(source=str(source))]), encoding='utf-8')
     output = tmp_path / 'revisions'
     argv = ['--manifest', str(manifest), '--out', str(output), '--apply']
-    assert main(argv) == 0
+    # Geometry can be saved, but an unverified nominal FPS is not analysis-ready.
+    assert main(argv) == 1
     files = {path.name: path.read_bytes() for path in output.iterdir()}
-    assert main(argv) == 0
+    assert main(argv) == 1
     assert {path.name: path.read_bytes() for path in output.iterdir()} == files
 
 

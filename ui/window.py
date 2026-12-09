@@ -577,6 +577,7 @@ class MainWindow(
         self.scale_edit_baseline: Any = None
         self.scale_pending_bars: list[dict[str, Any]] = []
         self.scale_pending_constraints: list[dict[str, Any]] = []
+        self._excluded_scale_ids: set[str] = set()
         self.scale_pending_space = "source"
         self.scale_selected_point: tuple[int, int] | None = None
         self.scale_selected_lines: list[int] = []

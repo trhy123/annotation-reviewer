@@ -64,7 +64,7 @@ class ScaleRevisionTests(unittest.TestCase):
 
     def test_ruler_residual_identifies_the_specific_tick(self):
         line = dict(id='L1', points=[[0, 0], [50, 10], [100, 0]], segments_cm=[5, 5])
-        with self.assertRaisesRegex(ValueError, r'L1 point 2: combined residual .* off-line .* 3-sigma limit'):
+        with self.assertRaisesRegex(ValueError, r'L1 point 2: combined residual .* off-line .* accepted click-error limit'):
             scale.fit_ruler_line(line, positive_direction_px=[1, 0], click_sigma_px=.5)
 
     def test_auto_single_ruler_fits_complete_evidence_before_choosing(self):
@@ -107,7 +107,7 @@ class ScaleRevisionTests(unittest.TestCase):
 
     def test_ruler_fit_reports_off_line_click_after_normalization(self):
         line = dict(id='L1', points=[[10, 10], [60, 18], [110, 10], [160, 10]], segments_cm=[5, 5, 5])
-        with self.assertRaisesRegex(ValueError, r'L1 point 2: combined residual .* off-line .* 3-sigma limit'):
+        with self.assertRaisesRegex(ValueError, r'L1 point 2: combined residual .* off-line .* accepted click-error limit'):
             scale.fit_ruler_line(line, positive_direction_px=[1, 0], click_sigma_px=.5)
 
     def test_raw_click_points_survive_repeated_line_normalization(self):
@@ -131,7 +131,9 @@ class ScaleRevisionTests(unittest.TestCase):
                 self.assertIsNone(result['calibration'])
                 error = result['ruler_observation_error']
                 self.assertEqual((error['ruler_id'], error['point_index']), ('L1', 1))
-                self.assertEqual((error['along_px'], error['off_line_px'], error['limit_px']), (0., 30., 3.))
+                self.assertEqual((error['along_px'], error['off_line_px']), (0., 30.))
+                self.assertGreater(error['limit_px'], 3.)
+                self.assertLess(error['limit_px'], error['total_px'])
         rulers[0]['raw_click_points'][1][1] = 2.
         result = scale.fit_planar_calibration(rulers, [], pixel_corners=roi)
         self.assertEqual(result['calibration']['type'], 'uniform')

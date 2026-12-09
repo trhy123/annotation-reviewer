@@ -2042,7 +2042,43 @@ def _plane_roi_disagreement(m0, m1, roi):
     return distance, max(local)
 
 
-def _planar_raw_click_diagnostics(lines, limit_px):
+def _ruler_click_review(line, along, off_line, click_sigma_px):
+    """Review a whole straight ruler without treating every tick as a new hard 3-sigma test.
+
+    Endpoints define the displayed line. At fraction t, its first-order
+    perpendicular error adds (1-t)^2 + t^2 endpoint variances to a tick's own
+    variance. Use this conservative bound for the two residual components and
+    a Bonferroni radial Gaussian threshold over all ticks. This is an engineering
+    noise model (99% family-wise coverage under its assumptions), not 99%
+    confidence in a physical scale or permission to estimate noise from the fit.
+    """
+    points = np.asarray(line['points'], dtype=float)
+    axis = line_direction(line)
+    span = float(np.linalg.norm(points[-1] - points[0]))
+    fractions = np.clip((points - points[0]) @ axis / span, 0., 1.)
+    propagated = float(click_sigma_px) * np.sqrt(1. + (1. - fractions)**2 + fractions**2)
+    count = len(points)
+    alpha = .01
+    multiplier = math.sqrt(2. * math.log(count / alpha))
+    limits = multiplier * propagated
+    total = np.hypot(along, off_line)
+    rows = []
+    for index in range(count):
+        ratio = float(total[index] / limits[index])
+        rows.append(dict(ruler_id=line['id'], point_index=index,
+                         along_px=float(abs(along[index])), off_line_px=float(abs(off_line[index])),
+                         total_px=float(total[index]), propagated_sigma_px=float(propagated[index]),
+                         limit_px=float(limits[index]), normalized_error=ratio,
+                         severity='error' if ratio > 1. else
+                                  ('warning' if total[index] > 3. * click_sigma_px else 'ok')))
+    return dict(policy='ruler_familywise_click_v1', familywise_alpha=alpha,
+                click_sigma_px=float(click_sigma_px), point_count=count,
+                max_normalized_error=max(row['normalized_error'] for row in rows), points=rows,
+                review_reasons=['noise_tolerated_ruler_observation']
+                    if any(row['severity'] == 'warning' for row in rows) else [])
+
+
+def _planar_raw_click_diagnostics(lines, click_sigma_px):
     diagnostics = []
     for line in lines:
         if 'raw_click_points' not in line or (axis := line_direction(line)) is None:
@@ -2052,12 +2088,11 @@ def _planar_raw_click_diagnostics(lines, limit_px):
         delta = clicks - projected
         along = np.abs(delta @ axis)
         off_line = np.abs(delta @ [-axis[1], axis[0]])
-        total = np.hypot(along, off_line)
-        worst = int(total.argmax())
-        diagnostics.append(dict(ruler_id=line['id'], point_index=worst,
-                                along_px=float(along[worst]), off_line_px=float(off_line[worst]),
-                                total_px=float(total[worst]), limit_px=float(limit_px),
-                                raw_click_px=clicks[worst].tolist(), projected_px=projected[worst].tolist()))
+        review = _ruler_click_review(line, along, off_line, click_sigma_px)
+        worst = max(review['points'], key=lambda row: row['normalized_error'])
+        index = worst['point_index']
+        diagnostics.append(dict(worst, policy=review['policy'], familywise_alpha=review['familywise_alpha'], observation_review=review,
+                                raw_click_px=clicks[index].tolist(), projected_px=projected[index].tolist()))
     return diagnostics
 
 
@@ -2068,11 +2103,12 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
     lines, _ = prepare_ruler_evidence(bars, constraints or ())
     if not math.isfinite(click_sigma_px) or click_sigma_px <= 0:
         raise ValueError('Planar calibration requires positive click uncertainty')
-    raw_diagnostics = _planar_raw_click_diagnostics(lines, 3 * click_sigma_px)
-    worst = max(raw_diagnostics, key=lambda item: item['total_px'], default=None)
+    raw_diagnostics = _planar_raw_click_diagnostics(lines, click_sigma_px)
+    worst = max(raw_diagnostics, key=lambda item: item['normalized_error'], default=None)
     if worst and worst['total_px'] > worst['limit_px']:
         return dict(status='invalid_ruler_observation', calibration=None, candidates={},
-                    ruler_observation_error=worst, raw_click_diagnostics=raw_diagnostics)
+                    ruler_observation_error=worst, raw_click_diagnostics=raw_diagnostics,
+                    ruler_observation_reviews=[row['observation_review'] for row in raw_diagnostics])
     lengths_native = line_length_observations(lines)
     if not lengths_native:
         return dict(status='no_absolute_length', calibration=None, candidates={}, raw_click_diagnostics=raw_diagnostics)
@@ -2155,7 +2191,9 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
             report.setdefault('review_reasons', []).append('some_rulers_not_independently_validated')
     accepted = [model for model, report in candidates.items() if not report['rejection_reasons']]
     result = dict(calibration=None, candidates=candidates, requested_model=requested, status='no_compatible_plane',
-                  raw_click_diagnostics=raw_diagnostics, assumptions=dict(click_sigma_px=click_sigma_px, length_rel_tol=length_rel_tol,
+                  raw_click_diagnostics=raw_diagnostics,
+                  ruler_observation_reviews=[row['observation_review'] for row in raw_diagnostics],
+                  assumptions=dict(click_sigma_px=click_sigma_px, length_rel_tol=length_rel_tol,
                                    angle_deg_tol=angle_deg_tol, model_disagreement_rel=model_disagreement_rel),
                   measurement_roi_px=roi.tolist())
     if requested != 'auto':
@@ -2181,6 +2219,8 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
         else ('conditional_uncertain_validation' if candidates[model]['validation_status'] == 'uncertain_prediction'
               else 'conditional_minimum_constraints'))
     result['review_reasons'] = candidates[model].get('review_reasons', []).copy()
+    if any(row['severity'] == 'warning' for row in raw_diagnostics):
+        result['review_reasons'].append('noise_tolerated_ruler_observation')
     result['selected_model'] = model
     diag = calibration_diagnostics_from_parts(lines, cons, lengths_native, selected_type=model,
                                               affine_fit=fits.get('affine'), homography_fit=fits.get('homography'))
@@ -2188,12 +2228,12 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
     if model == 'uniform':
         result['calibration'] = normalize_calibration(dict(type='uniform', lines=lines, constraints=cons,
             mean=1. / candidates[model]['matrix_px_to_cm'][0][0], geometry_engine_version='uniform-v2',
-            fit_engine_version='plane-fit-7511-noise-review-v1',
+            fit_engine_version='plane-fit-7512-click-family-v1',
             uniform_basis='measured_multiple_directions', measurement_roi_px=roi.tolist(), diagnostics=diag))
         return result
     result['calibration'] = normalize_calibration(dict(type=model, lines=lines, constraints=cons,
         matrix_px_to_cm=candidates[model]['matrix_px_to_cm'], geometry_engine_version='plane-v2',
-        fit_engine_version='plane-fit-7511-noise-review-v1',
+        fit_engine_version='plane-fit-7512-click-family-v1',
         measurement_roi_px=roi.tolist(), diagnostics=diag))
     return result
 
@@ -2222,6 +2262,17 @@ class RulerLengthConflict(ValueError):
                          f'predicted {predicted_cm:.4g} cm using the reference ruler.')
 
 
+class RulerAngleConflict(ValueError):
+    """A typed angle disagreement so UI/batch can identify both bars without parsing text."""
+    def __init__(self, line_a, line_b, expected_deg, predicted_deg, limit_deg):
+        self.line_a, self.line_b = line_a, line_b
+        self.expected_deg, self.predicted_deg = float(expected_deg), float(predicted_deg)
+        self.limit_deg = float(limit_deg) if limit_deg is not None else math.nan
+        super().__init__(f'{line_a} / {line_b}: the ruler plane conflicts with the recorded angle. '
+                         f'Expected {self.expected_deg:g} deg, predicted {self.predicted_deg:.4g} deg; '
+                         f'limit {self.limit_deg:.4g} deg.')
+
+
 def prepare_ruler_evidence(bars, constraints):
     """Classify direction bars and validate declared ticks and measured intervals before a new fit."""
     angle_lines = {c[key] for raw in constraints if (c := normalize_constraint(raw)) is not None
@@ -2247,6 +2298,12 @@ def prepare_ruler_evidence(bars, constraints):
         if role == 'direction_only' or (role is None and not has_lengths and name in angle_lines):
             line['role'] = 'direction_only'
         else:
+            # Straightening is for display, not permission to reorder measured
+            # ticks. A reversed/coincident interval needs correction even when
+            # the dislocation happens to lie within the declared noise budget.
+            clicks = np.asarray(line.get('raw_click_points', line['points']), dtype=float)
+            if np.any(np.diff((clicks - clicks[0]) @ line_direction(line)) <= 1e-9):
+                raise ValueError(f'{name}: measured ticks must remain in strictly increasing order.')
             known = {} if 'legacy_total_length_only_cm' in line else _length_map(line)
             gaps = sorted(set(range(len(raw_points) - 1)) - known.keys())
             if gaps:
@@ -2277,7 +2334,52 @@ class RulerObservationError(ValueError):
         self.total_px = math.hypot(self.along_px, self.off_line_px)
         super().__init__(f'{ruler_id} point {point_index + 1}: combined residual {self.total_px:.3f} px '
                          f'(along {self.along_px:.3f} px, off-line {self.off_line_px:.3f} px) '
-                         f'exceeds the 3-sigma limit {limit_px:.3f} px')
+                         f'exceeds the accepted click-error limit {limit_px:.3f} px')
+
+
+def _refine_ruler_coefficients(real_cm, observed_px, coefficients):
+    """Minimize geometric pixel residuals for a new fit; never alter stored legacy fits.
+
+    The historical linear system is only an initializer: it minimizes denominator-
+    weighted algebraic error, which can bias a strongly graded noisy ruler.
+    Normalized three-parameter LM keeps the optimization small and NumPy-only.
+    """
+    length = float(real_cm[-1])
+    span = max(float(np.ptp(observed_px)), 1.)
+    t, measured = real_cm / length, observed_px / span
+    a, b, c = coefficients
+    params = np.array([a * length / span, b / span, c * length], dtype=float)
+    damping = 1e-3
+    for _ in range(60):
+        a, b, c = params
+        denominator = 1. + c * t
+        if np.any(denominator <= 1e-9) or a - b*c <= 1e-12:
+            return list(coefficients)
+        predicted = (a*t + b) / denominator
+        residual = measured - predicted
+        jacobian = np.column_stack((t/denominator, 1./denominator, -t*predicted/denominator))
+        normal = jacobian.T @ jacobian
+        try:
+            step = np.linalg.solve(normal + damping * np.diag(np.maximum(np.diag(normal), 1e-12)),
+                                   jacobian.T @ residual)
+        except np.linalg.LinAlgError:
+            break
+        trial = params + step
+        den = 1. + trial[2] * t
+        if np.any(den <= 1e-9) or trial[0] - trial[1]*trial[2] <= 1e-12:
+            damping *= 10.
+            continue
+        trial_residual = measured - (trial[0]*t + trial[1]) / den
+        if np.dot(trial_residual, trial_residual) < np.dot(residual, residual):
+            params = trial
+            damping = max(damping / 3., 1e-12)
+            if np.linalg.norm(step) <= 1e-11 * (1. + np.linalg.norm(params)):
+                break
+        else:
+            damping *= 10.
+            if damping > 1e12:
+                break
+    return [float(params[0] * span / length), float(params[1] * span), float(params[2] / length)]
 
 
 def fit_ruler_line(line, *, positive_direction_px, click_sigma_px=1.):
@@ -2300,6 +2402,8 @@ def fit_ruler_line(line, *, positive_direction_px, click_sigma_px=1.):
         raise ValueError('Supply an along-line positive direction and positive click uncertainty')
     if np.max(np.abs(linear_residual)) <= math.sqrt(2.) * click_sigma_px:
         fit.update(type='uniform_1d', coeff=[q[-1] / s[-1], 0., 0.])
+    elif len(points) > 3:
+        fit['coeff'] = _refine_ruler_coefficients(s, q, fit['coeff'])
     a, b, c = fit['coeff']
     if 1 + c * s[-1] <= 1e-9 or a - b * c <= 0 or np.any(np.diff(q) <= 0):
         raise ValueError('The fitted ruler is not monotonic over the observed interval')
@@ -2311,14 +2415,14 @@ def fit_ruler_line(line, *, positive_direction_px, click_sigma_px=1.):
     raw_delta = clicks - points[0]
     along_residual = raw_delta @ axis - (a * s + b) / (1 + c * s)
     off_line = np.abs(raw_delta @ [-axis[1], axis[0]])
-    residual_norm = np.hypot(along_residual, off_line)
-    worst = int(residual_norm.argmax())
-    limit_px = 3 * click_sigma_px
-    if residual_norm[worst] > limit_px:
-        raise RulerObservationError(normalized['id'], worst, abs(along_residual[worst]), off_line[worst], limit_px)
+    review = _ruler_click_review(normalized, along_residual, off_line, click_sigma_px)
+    worst = max(review['points'], key=lambda row: row['normalized_error'])
+    if worst['severity'] == 'error':
+        raise RulerObservationError(normalized['id'], worst['point_index'], worst['along_px'],
+                                    worst['off_line_px'], worst['limit_px'])
     return dict(fit, positive_direction_px=positive.tolist(), axis_sign=float(np.sign(direction)),
-                click_sigma_px=click_sigma_px, residual_px=residual.tolist(),
-                line=normalized)
+                click_sigma_px=click_sigma_px, residual_px=residual.tolist(), observation_review=review,
+                fit_engine_version='ruler-geometric-click-family-v1', line=normalized)
 
 
 def ruler_cross_axis_preset(line, *, click_sigma_px=1.):
@@ -2334,8 +2438,9 @@ def ruler_cross_axis_preset(line, *, click_sigma_px=1.):
     unit = direction / length
     try:
         fit = fit_ruler_line(line, positive_direction_px=direction, click_sigma_px=click_sigma_px)
-        a, b, c = fit['coeff']
-        scale = float(a - b * c)
+        # The stored reference is the clicked first point (q=0), not the fitted
+        # s=0 location (q=b). They differ after a noisy multi-tick least-squares fit.
+        scale = bar_local_scale_at_pixel(fit, *points[0], clamp=False)
         provisional = False
     except ValueError:
         first_cm = _length_map(line).get(0)
@@ -2352,10 +2457,12 @@ def ruler_line_calibration(line, *, positive_direction_px, click_sigma_px=1.):
     points = ruler['line']['points']
     mean = np.linalg.norm(np.subtract(points[-1], points[0])) / ruler['length_cm']
     return _DerivedCalibration(type='ruler_1d', space=DEFAULT_SPACE, lines=[ruler['line']], mean=float(mean),
-                               geometry_engine_version=RULER_LINE, ruler_fit=ruler,
+                               geometry_engine_version=RULER_LINE, fit_engine_version=ruler['fit_engine_version'], ruler_fit=ruler,
                                positive_direction_px=ruler['positive_direction_px'], click_sigma_px=click_sigma_px,
                                diagnostics=dict(absolute_scale=True, line_count=1, length_count=len(points)-1,
-                                                fit_status=ruler['type'], residual_px=ruler['residual_px']))
+                                                fit_status=ruler['type'], residual_px=ruler['residual_px'],
+                                                ruler_observation_reviews=[ruler['observation_review']],
+                                                review_reasons=ruler['observation_review']['review_reasons']))
 
 
 def single_ruler_auto_mode(ruler, *, equal_cross_scale=True, reverse_direction=False):
@@ -2384,7 +2491,17 @@ def ruler_axis_positions(value, points):
     a, b, c = ruler['coeff']
     with np.errstate(divide='ignore', invalid='ignore'):
         s = (q - b) / (a - c * q)
-    valid = (np.abs(cross) <= 3 * ruler['click_sigma_px']) & (s >= -1e-9) & (s <= ruler['length_cm'] + 1e-9)
+    along_valid = (s >= -1e-9) & (s <= ruler['length_cm'] + 1e-9)
+    if ruler.get('observation_review', {}).get('policy') == 'ruler_familywise_click_v1':
+        # A geometric fit can place s=0/length slightly beyond an accepted clicked
+        # endpoint (b need not be zero). Support is the observed pixel interval;
+        # do not turn accepted endpoints into NaN or clip their metric values.
+        line = ruler.get('line') or next((line for line in cal['lines']
+            if line['id'] == ruler['line_id']), None)
+        if line is not None:
+            observed_q = (np.asarray(line['points'])[[0, -1]] - ruler['origin_px']) @ direction
+            along_valid = (q >= min(observed_q) - 1e-9) & (q <= max(observed_q) + 1e-9)
+    valid = (np.abs(cross) <= 3 * ruler['click_sigma_px']) & along_valid & np.isfinite(s)
     return np.where(valid, s * ruler['axis_sign'], np.nan)
 
 
@@ -2432,7 +2549,9 @@ def restricted_ruler_calibration(ruler, *, cross_direction_px, cross_scale_px_pe
         measurement_roi_px=roi.tolist(), positive_direction_px=ruler['positive_direction_px'],
         cross_direction_px=cross.tolist(), cross_scale_px_per_cm=cross_scale_px_per_cm,
         cross_scale_reference_px=reference.tolist(), diagnostics=dict(fit_status='assumed_cross_axis',
-            residual_px=ruler['residual_px'], click_sigma_px=ruler['click_sigma_px'])))
+            residual_px=ruler['residual_px'], click_sigma_px=ruler['click_sigma_px'],
+            ruler_observation_reviews=[ruler.get('observation_review', {})],
+            review_reasons=ruler.get('observation_review', {}).get('review_reasons', []))))
 
 
 def fit_directional_scale(lines, measured, constraints, *, pixel_corners, requested='auto',
@@ -2444,16 +2563,19 @@ def fit_directional_scale(lines, measured, constraints, *, pixel_corners, reques
         raise ValueError('Ruler-based Scale requires measured parallel rulers.')
     direction = line_direction(main) * (-1 if reverse else 1)
     ruler = ruler_line_calibration(main, positive_direction_px=direction, click_sigma_px=click_sigma_px)
+    ruler_reviews = [ruler['ruler_fit']['observation_review']]
     for check in measured:
         if check is not main:
-            fit_ruler_line(check, positive_direction_px=line_direction(check), click_sigma_px=click_sigma_px)
+            checked = fit_ruler_line(check, positive_direction_px=line_direction(check), click_sigma_px=click_sigma_px)
+            ruler_reviews.append(checked['observation_review'])
     mode = (single_ruler_auto_mode(ruler, equal_cross_scale=cross is None, reverse_direction=reverse)
             if requested == 'auto' else requested)
     a, b, c = ruler['ruler_fit']['coeff']
     if cross is None:
         axis = line_direction(main)
         transverse = dict(cross_direction_px=[float(axis[1]), float(-axis[0])],
-                          cross_scale_px_per_cm=float(a - b*c), cross_scale_reference_px=main['points'][0])
+                          cross_scale_px_per_cm=bar_local_scale_at_pixel(ruler['ruler_fit'], *main['points'][0], clamp=False),
+                          cross_scale_reference_px=main['points'][0])
         source = assumption_source
     else:
         transverse = cross
@@ -2472,15 +2594,42 @@ def fit_directional_scale(lines, measured, constraints, *, pixel_corners, reques
         if not _same_projection_branch(matrix, np.asarray(line['points']), main['points'][0]).all():
             raise ValueError(f"{line['id']}: the ruler crosses the projection horizon.")
     summary = _constraint_fit_summary(matrix, lengths, constraints, lines)
+    _observation_review_limits(summary, matrix, lengths, constraints, lines,
+                               click_sigma_px, length_rel_tol, angle_deg_tol)
+    # The fitted primary ruler's interval residual is the difference between two
+    # already reviewed tick residuals. It is not an independent third observation.
+    # Propagate those same per-tick budgets, rather than failing the whole ruler
+    # again under an unrelated per-interval 3-sigma cutoff. This exceptional path
+    # is a conditional warning, never an independent accuracy claim. Other rulers
+    # continue to test the reference plane with their ordinary observation limits.
+    main_review = ruler['ruler_fit']['observation_review']
     for observation, result in zip(lengths, summary['length_residuals']):
-        tolerance = max(length_rel_tol, 3 * math.sqrt(2) * click_sigma_px / observation['pixel_length'])
-        if result['predicted_cm'] is None or abs(result['relative_error']) > tolerance:
+        if result['line'] == main['id'] and result['severity'] == 'error' and result['predicted_cm'] is not None:
+            index = result['segment']
+            ends = np.asarray([observation['p0'], observation['p1']])
+            mapped = _apply_matrix(matrix, ends)
+            delta = mapped[1] - mapped[0]
+            direction_cm = delta / np.linalg.norm(delta)
+            jacobians = [_matrix_jacobian_px_to_cm(matrix, *point) for point in ends]
+            if all(j is not None for j in jacobians):
+                budget = sum(main_review['points'][index + offset]['limit_px'] *
+                             np.linalg.norm(direction_cm @ jacobian)
+                             for offset, jacobian in enumerate(jacobians))
+                if math.isfinite(budget) and abs(result['error_cm']) <= budget:
+                    result.update(base_limit_cm=result['limit_cm'], limit_cm=float(budget),
+                                  normalized_error=float(abs(result['error_cm']) / budget),
+                                  severity='warning', review_basis='shared_primary_tick_budget')
+                    summary['review_reasons'].append('shared_ruler_interval_tolerance')
+        if result['predicted_cm'] is None or result['severity'] == 'error':
             raise RulerLengthConflict(result['line'], result['segment'], result['expected_cm'],
                                       result['predicted_cm'] if result['predicted_cm'] is not None else math.nan)
     for result in summary['angle_residuals']:
-        if result['predicted_deg'] is None or abs(result['error_deg']) > angle_deg_tol:
-            raise ValueError(f"{result['line_a']} / {result['line_b']}: the ruler plane conflicts with the recorded angle.")
+        if result['predicted_deg'] is None or result['severity'] == 'error':
+            raise RulerAngleConflict(result['line_a'], result['line_b'], result['expected_deg'],
+                                     result['predicted_deg'] if result['predicted_deg'] is not None else math.nan,
+                                     result['limit_deg'])
     cal.update(transverse, lines=lines, constraints=constraints, primary_ruler_id=main['id'],
+               fit_engine_version=ruler['ruler_fit']['fit_engine_version'],
                cross_scale_assumption='equal_at_first_tick' if cross is None else 'measured',
                cross_scale_assumption_version='first-tick-v1' if cross is None else 'measured-v1',
                cross_scale_source=source, fit_tolerances=dict(click_sigma_px=click_sigma_px,
@@ -2488,7 +2637,15 @@ def fit_directional_scale(lines, measured, constraints, *, pixel_corners, reques
     cal.setdefault('diagnostics', {}).update(
         absolute_scale=True, line_count=len(lines), length_count=len(lengths), angle_count=len(constraints),
         fit_status='confirmed_isotropic' if mode == 'uniform' else 'assumed_cross_axis',
-        length_residuals=summary['length_residuals'], angle_residuals=summary['angle_residuals'])
+        length_residuals=summary['length_residuals'], angle_residuals=summary['angle_residuals'],
+        residual_policy=summary['residual_policy'],
+        max_normalized_error=max([row['normalized_error'] for row in
+            summary['length_residuals'] + summary['angle_residuals']] or [0.]),
+        validation_level='conditional_ruler_observations' if 'shared_ruler_interval_tolerance' in
+            summary['review_reasons'] else 'declared_ruler_assumption',
+        ruler_observation_reviews=ruler_reviews,
+        review_reasons=sorted(set(summary['review_reasons'] + [reason for review in ruler_reviews
+                                                             for reason in review['review_reasons']])))
     return cal, mode
 
 
@@ -2595,6 +2752,11 @@ def resolve_effective_scale_calibration(value, fallback=math.nan, *, image_size=
         return None, dict(status='incomplete_ruler_intervals', ruler_id=exc.ruler_id, intervals=list(exc.missing_segments))
     except RulerPointError as exc:
         return None, dict(status='missing_ruler_points', ruler_id=exc.ruler_id, points=list(exc.missing_points))
+    except RulerAngleConflict as exc:
+        return None, dict(status='ruler_review_required', reason='angle_constraint_conflict', detail=str(exc),
+                          line_a=exc.line_a, line_b=exc.line_b, expected_deg=exc.expected_deg,
+                          predicted_deg=exc.predicted_deg if math.isfinite(exc.predicted_deg) else None,
+                          limit_deg=exc.limit_deg if math.isfinite(exc.limit_deg) else None)
     except (ValueError, KeyError, TypeError, ArithmeticError, np.linalg.LinAlgError) as exc:
         return None, dict(status='ruler_review_required', detail=str(exc))
     cal['original_scale_sha256'] = scale_definition_fingerprint(value)
@@ -2602,7 +2764,8 @@ def resolve_effective_scale_calibration(value, fallback=math.nan, *, image_size=
     for key in ('camera_geometry_fingerprint', 'excluded_lines', 'original_constraints', 'cross_scale_basis'):
         if key in original:
             cal[key] = copy.deepcopy(original[key])
-    return cal, dict(status='derived_directional_scale')
+    return cal, dict(status='derived_directional_scale',
+                     review_reasons=cal.get('diagnostics', {}).get('review_reasons', []))
 
 
 def calibration_lines(value: Any) -> list[dict[str, Any]]:
