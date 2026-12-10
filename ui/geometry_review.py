@@ -646,14 +646,15 @@ class GeometryReviewDialog(QDialog):
                 if len(i):
                     dist = [np.linalg.norm(xy[block[i]] - xy[block[j]], axis=1) for xy in (before, after)]
                     distances.extend(np.abs(dist[1] - dist[0]))
-            identities = ['class', 'track_id'] if 'class' in subset else ['track_id']
-            for positions in subset.groupby(identities, sort=False).indices.values():
-                block = positions[valid[positions]]
-                block = block[np.argsort(frame_ids[block], kind='stable')]
-                t0, t1 = (np.diff(value['geometry_time_us'][block]) / 1e6 for value in (old, updated))
-                steps = (np.diff(frame_ids[block]) == 1) & (t0 > 0) & (t1 > 0)
-                speeds.extend(np.abs(np.linalg.norm(np.diff(after[block], axis=0)[steps], axis=1) / t1[steps]
-                                     - np.linalg.norm(np.diff(before[block], axis=0)[steps], axis=1) / t0[steps]))
+            if all(value['timeline']['rate_verified'] for value in (old_contract, contract)):
+                identities = ['class', 'track_id'] if 'class' in subset else ['track_id']
+                for positions in subset.groupby(identities, sort=False).indices.values():
+                    block = positions[valid[positions]]
+                    block = block[np.argsort(frame_ids[block], kind='stable')]
+                    t0, t1 = (np.diff(value['geometry_time_us'][block]) / 1e6 for value in (old, updated))
+                    steps = (np.diff(frame_ids[block]) == 1) & (t0 > 0) & (t1 > 0)
+                    speeds.extend(np.abs(np.linalg.norm(np.diff(after[block], axis=0)[steps], axis=1) / t1[steps]
+                                         - np.linalg.norm(np.diff(before[block], axis=0)[steps], axis=1) / t0[steps]))
 
             def maximum(values):
                 return f'{max(values):.4g}' if len(values) else '—'

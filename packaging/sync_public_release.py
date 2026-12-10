@@ -8,6 +8,8 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import tempfile
+import tomllib
+import venv
 from urllib.parse import quote
 
 
@@ -24,12 +26,14 @@ PUBLIC_EXAMPLE_FILES = frozenset('examples/analysis_example/' + name for name in
     'boutlist.csv',
     'analysis_config.json',
     'generate_demo.py',
+    'demo_geometry.py',
     'analyze_samples.py',
     'aggregate_statistics.py',
     'run_all.bat',
     'run_analysis.bat',
     'run_statistics.bat',
     'utils/__init__.py',
+    'utils/backend.py',
     'utils/readers.py',
     'utils/preprocessing.py',
     'utils/movement.py',
@@ -38,6 +42,22 @@ PUBLIC_EXAMPLE_FILES = frozenset('examples/analysis_example/' + name for name in
     'utils/qc.py',
     'utils/runtime.py',
     'tests/test_core.py',
+    'tests/test_release_demo.py',
+))
+BACKEND_CONFIG = 'packaging/analysis_backend/pyproject.toml'
+BACKEND_PROJECT = 'examples/analysis_example/backend'
+BACKEND_PACKAGE = f'{BACKEND_PROJECT}/src/ar_analysis_geometry'
+BACKEND_MODULES = frozenset((
+    'core/__init__.py', 'core/annotation_geometry.py', 'core/camera_geometry.py',
+    'core/camera_solution.py', 'core/markers.py', 'core/metric_footprint.py',
+    'core/migration_rows.py', 'core/scale_binding.py', 'core/scale_calibration.py',
+    'media/__init__.py', 'media/analysis_clock.py',
+))
+PUBLIC_BACKEND_FILES = frozenset((
+    f'{BACKEND_PROJECT}/pyproject.toml',
+    f'{BACKEND_PACKAGE}/__init__.py',
+    f'{BACKEND_PACKAGE}/_release.json',
+    *(f'{BACKEND_PACKAGE}/{name}' for name in BACKEND_MODULES),
 ))
 MANUAL_ZH = 'docs/zh/00_操作手册.md'
 MANUAL_EN = 'docs/en/00_Annotation_Reviewer_User_Manual.md'
@@ -151,7 +171,7 @@ def tracked_files(folder, ref, *paths):
 
 def public_path(name):
     # Accept previously published files here so write_documents can remove them.
-    return (name in PUBLIC_FILES or name in PUBLIC_EXAMPLE_FILES or name in ('ARCHITECTURE.md','translations/ui_text.csv','translations/zh_CN.json') or name.startswith('docs/') or
+    return (name in PUBLIC_FILES or name in PUBLIC_EXAMPLE_FILES or name in PUBLIC_BACKEND_FILES or name in ('ARCHITECTURE.md','translations/ui_text.csv','translations/zh_CN.json') or name.startswith('docs/') or
             (name.startswith('packaging/') and PurePosixPath(name).suffix.lower() in ('.ico', '.png')))
 
 
@@ -166,8 +186,39 @@ def description(source_description):
     return DESCRIPTION_PREFIX + ('。' + suffix if suffix else '')
 
 
+def analysis_backend_files(source, commit):
+    """Build the wheel source tree from an exact whitelist of tracked geometry modules."""
+    templates = dict(tracked_files(source, commit, BACKEND_CONFIG))
+    if not templates:
+        return {}
+    project = git(source, 'cat-file', 'blob', templates[BACKEND_CONFIG]).stdout
+    spec = tomllib.loads(project.decode('utf-8'))
+    modules = spec['tool']['ar-analysis-geometry']['modules']
+    if len(modules) != len(BACKEND_MODULES) or set(modules) != BACKEND_MODULES:
+        raise ValueError('Review the public geometry allowlist before changing the backend modules.')
+    sources = dict(tracked_files(source, commit, *modules))
+    if sources.keys() != BACKEND_MODULES:
+        raise ValueError(f'Missing allowlisted geometry modules: {sorted(BACKEND_MODULES - sources.keys())}')
+    files = {f'{BACKEND_PROJECT}/pyproject.toml': project,
+             f'{BACKEND_PACKAGE}/__init__.py': b'"""Annotation Reviewer saved analysis geometry."""\n'}
+    original, packaged = {}, {}
+    for name, blob in sources.items():
+        raw = git(source, 'cat-file', 'blob', blob).stdout
+        # Only the package name changes. Source and wheel retain identical numerical code.
+        content = re.sub(rb'^([ \t]*from )(core|media)(?=[. ])',
+                         rb'\1ar_analysis_geometry.\2', raw, flags=re.MULTILINE)
+        files[f'{BACKEND_PACKAGE}/{name}'] = content
+        original[name] = hashlib.sha256(raw).hexdigest()
+        packaged[name] = hashlib.sha256(content).hexdigest()
+    release = dict(version=spec['project']['version'], api_version=1, layout='installed_package',
+                   source_commit=commit, source_files=original, files=packaged,
+                   sha256=hashlib.sha256(json.dumps(packaged, sort_keys=True).encode()).hexdigest())
+    files[f'{BACKEND_PACKAGE}/_release.json'] = (json.dumps(release, indent=2, sort_keys=True) + '\n').encode()
+    return files
+
+
 def documents(source, commit, ref, tag, source_description):
-    files = {}
+    files = analysis_backend_files(source, commit)
     for name, blob in tracked_files(source, commit, 'docs', 'README.md', 'README_zh.md', 'packaging', 'translations/zh_CN.json', 'examples/analysis_example'):
         if not public_path(name) or PurePosixPath(name).name.casefold() == 'architecture.md':
             continue
@@ -192,7 +243,7 @@ def documents(source, commit, ref, tag, source_description):
 
 Choose a release and platform in Releases. Offline manual PDFs are attached to releases when available.
 Verify platform archives with SHA256SUMS.txt from the same release. Download every part of a split archive and follow its reassembly instructions.
-Version tags retain the matching documentation. GitHub's automatically generated Source code archives contain only this repository's documentation.
+Version tags retain the matching documentation. GitHub's automatically generated source archives contain the manuals and public analysis example. For the saved-geometry backend and synthetic samples, see the [analysis example](examples/analysis_example/README.md).
 
 This repository distributes trial builds and documentation; the application source repository is not yet public.
 '''
@@ -204,7 +255,7 @@ This repository distributes trial builds and documentation; the application sour
 
 请在 Releases 中选择版本和平台下载。离线用户文档 PDF 也在 Release 的附件中。
 使用同一版本的 `SHA256SUMS.txt` 校验平台压缩包；分卷包请同时下载该版本的重组说明。
-各版本标签保留对应版本的文档；仓库自动生成的 Source code 压缩包只包含本仓库的文档。
+各版本标签保留对应版本的文档。仓库自动生成的源码压缩包包含手册与[公开分析示例](examples/analysis_example/README.md)，其中提供独立的保存几何后端和合成样本。
 
 此仓库用于提供试用程序和文档，源代码仓库尚未开放。
 '''
@@ -214,6 +265,28 @@ This repository distributes trial builds and documentation; the application sour
         'source_commit': commit, 'source_ref': ref, 'release_tag': tag or None,
     }, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     return files
+
+
+def verify_analysis_example(files):
+    """Require the public source package and example to pass in isolation before syncing."""
+    if f'{BACKEND_PROJECT}/pyproject.toml' not in files:
+        return  # releases before the analysis backend was introduced
+    prefix = 'examples/analysis_example/'
+    with tempfile.TemporaryDirectory(prefix='ar-public-analysis-') as tmp:
+        root = Path(tmp)
+        example = root / 'analysis_example'
+        for name, content in files.items():
+            if name.startswith(prefix):
+                path = example / name.removeprefix(prefix)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+        environment = root / 'venv'
+        venv.EnvBuilder(with_pip=True).create(environment)
+        python = environment / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+        env = {key: value for key, value in os.environ.items() if key != 'PYTHONPATH'}
+        subprocess.run([str(python), '-m', 'pip', 'install', '--disable-pip-version-check',
+                        './backend', '-r', 'requirements.txt'], cwd=example, env=env, check=True)
+        subprocess.run([str(python), '-m', 'pytest', '-q'], cwd=example, env=env, check=True)
 
 
 def write_documents(public, files):
@@ -352,6 +425,7 @@ def sync(source, public, tag='', docs_ref='main'):
         ref = docs_ref
     commit = git(source, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}').stdout.decode().strip()
     files = documents(source, commit, ref, tag, source_info.get('description'))
+    verify_analysis_example(files)
     public_release = api(True, f'repos/{PUBLIC_REPOSITORY}/releases/tags/{quote(tag, safe="")}',
                          allow_missing=True) if tag else None
     if tag and public_release is None:

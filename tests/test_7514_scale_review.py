@@ -80,3 +80,22 @@ def test_saved_highlights_ignore_other_model_and_keep_pair_status():
     assert ruler_color('L3','error',excluded=True)=='#9ca3af'
     assert ruler_color('L3',direction_only=True)=='#c084fc'
     assert len({ruler_color(f'L{i}') for i in range(1,9)}) > 2
+
+def test_review_does_not_report_speed_differences_from_nominal_fps():
+    from types import SimpleNamespace
+
+    import pandas as pd
+    from ui.geometry_review import GeometryReviewDialog
+
+    session = SimpleNamespace(working_df=pd.DataFrame(dict(frame=[1, 2], track_id=[1, 1],
+                              x=[10., 20.], y=[10., 10.])), max_frame=2,
+                              metadata={"info_video": {"fps": 50}})
+    reviewer = SimpleNamespace(compact_camera_state=lambda: {}, compact_session_metadata=lambda: {},
+                               compact_scale_calibration=lambda: 10.)
+    review = SimpleNamespace(session=session, reviewer=reviewer, preview={"calibration": 20., "camera": None})
+    nominal = GeometryReviewDialog.preview_summary(review, True)
+    assert "Position 1.118 cm (2)" in nominal
+    assert "speed — cm/s (0)" in nominal
+    session.metadata["geometry_timeline"] = {"pts_us": [0, 40000], "end_us": 80000}
+    verified = GeometryReviewDialog.preview_summary(review, True)
+    assert "speed 12.5 cm/s (1)" in verified

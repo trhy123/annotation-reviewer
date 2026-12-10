@@ -229,12 +229,10 @@ Check `coordinate_dimension`, `coordinate_unit`, `metric_status` and `metric_qua
 
 #### 16.2.4.4 Compare strict and extrapolated analysis
 
-The default includes valid in-domain points. Historical projects without an ROI default to the reference-image rectangle; Camera coverage can extend beyond it. Check the physical measurement area rather than automatically enlarging it to improve admission rates. Mathematically valid extrapolation can be used in a separate sensitivity analysis; retain its status and count. Run this example at the repository root using a working copy:
+The default includes valid in-domain points. Historical projects without an ROI default to the reference-image rectangle; Camera coverage can extend beyond it. Check the physical measurement area rather than automatically enlarging it to improve admission rates. Mathematically valid extrapolation can be used in a separate sensitivity analysis; retain its status and count. Run this example from the installed example directory with a working copy.
 
 ~~~python
-import sys
 from pathlib import Path
-sys.path.insert(0, str(Path("examples/analysis_example").resolve()))
 from utils.readers import read_sqlite, read_csv
 
 path = Path("reviewed.sqlite")
@@ -243,7 +241,7 @@ expanded = read_sqlite(path, include_extrapolated=True)
 legacy = read_sqlite(path, scale_mode="saved")
 for result in (strict, expanded, legacy):
     print(result.attrs.get("analysis_geometry_qc"))
-    print(result.attrs.get("time_basis"))
+    print(result.attrs.get("time_basis"), result.attrs.get("time_verified"))
     if "ruler_s_cm" in result:
         print(result[["frame", "ruler_s_cm", "ruler_distance_cm", "ruler_velocity_cm_s"]].head())
     else:
@@ -365,88 +363,68 @@ A latency to first entry or first action requires a defined start condition and 
 
 ## 16.5 Start an analysis project from the example
 
-### 16.5.1 Example analysis and statistics project
+### 16.5.1 Install the public example and shared backend
 
-[analysis_example](https://github.com/trhy123/annotation-reviewer-release/tree/main/examples/analysis_example) runs as a standalone project. It includes scripts, a sample manifest, configuration, and utilities. The generator creates `inputs/` and each analysis run writes to `output/`.
-
-```text
-analysis_example/
-├─ README.md                        # Quick start and commands
-├─ ANALYSIS_GUIDE.md                # Input formats, methods, and examples
-├─ IMPLEMENTATION_STATUS.md         # Implemented features and limits
-├─ requirements.txt                 # Python dependencies
-├─ boutlist.csv                     # Samples and input paths
-├─ analysis_config.json             # Parameters, thresholds, and worker settings
-├─ generate_demo.py                 # Generate synthetic annotations
-├─ analyze_samples.py               # Compute per-sample metrics
-├─ aggregate_statistics.py          # Summarize sample results
-├─ run_all.bat                      # Generate, analyze, and summarize
-├─ run_analysis.bat                 # Run analysis only
-├─ run_statistics.bat               # Run statistics only
-├─ utils/                           # Reusable utility modules
-│  ├─ __init__.py                   # Public utility imports
-│  ├─ readers.py                    # Read annotations and metadata
-│  ├─ preprocessing.py              # Gaps, jitter, and continuous segments
-│  ├─ movement.py                   # Displacement, speed, and states
-│  ├─ spatial.py                    # Region dwell and coverage
-│  ├─ direction.py                  # Directional persistence and turning
-│  ├─ qc.py                         # Quality summaries
-│  └─ runtime.py                    # Worker limits and run records
-├─ tests/                           # Automated checks
-│  └─ test_core.py                  # Core regression tests
-├─ inputs/                          # Inputs created by the generator
-└─ output/                          # Analysis and statistics results by run
-```
-
-### 16.5.2 Run, adapt, and reuse
-
-Install the dependencies and run these commands in the example directory. On Windows, `run_all.bat` can run the last three steps.
+Download or clone the public trial channel at a single revision. Open `examples/analysis_example` from that checkout or copy the complete example folder, including `backend/`, into a new directory. Use Python 3.11 or newer and run these commands in the example directory with your project's Python interpreter. The backend source builds an installable wheel and exposes the geometry modules under `ar_analysis_geometry`. It needs no Reviewer application, GUI, video decoder or private source checkout. [Public analysis example](https://github.com/trhy123/annotation-reviewer-release/tree/main/examples/analysis_example)
 
 ```bash
-python -m pip install -r requirements.txt
+python -m pip install ./backend -r requirements.txt
 python generate_demo.py
-python analyze_samples.py
+python demo_geometry.py
+python analyze_samples.py --workers 1
 python aggregate_statistics.py
+python analyze_samples.py --workers 2
+python aggregate_statistics.py
+python -m pytest -q
 ```
 
-The generator writes two synthetic inputs, a CSV with embedded metadata and an SQLite file with gaps. Analysis writes per-sample outputs under `output/run_*/`. The statistics script reads those results from one run and summarizes them by coordinate unit. The defaults suit the synthetic data. For measured samples, copy the project, update `boutlist.csv` and `analysis_config.json`, and adapt the analysis and statistics scripts. Keep a versioned copy of the project for reproducibility.
+Each analysis prints a new `output/run_*/` directory. Statistics uses the latest run under the default output directory. Pass the printed path with `--run-dir` to select a specific run. The Windows shortcuts `run_all.bat`, `run_analysis.bat` and `run_statistics.bat` use the same scripts after installation.
 
-Each line in `boutlist.csv` identifies one sample and includes at least `sample_id` and `annotation_file`. Use `metadata_file` to specify a companion file and `first_frame` and `last_frame` to define an inclusive window. Relative paths are resolved from the manifest directory. Add fields such as animal ID, treatment, trial ID, and observation conditions for use by the statistics script. Use `--manifest` and `--config` to select other inputs and settings, and `--run-dir` to choose the run to summarize.
+| Synthetic input | What to check |
+| --- | --- |
+| `demo_pause.csv` and its sidecar | A stop followed by movement. The source time column has explicit synthetic timing evidence. |
+| `demo_gap.sqlite` | Frame 5 is repaired and labelled. The gap at frames 9–11 remains separate. |
+| `demo_geometry.sqlite` | Saved affine Scale, translating/rotating/rescaling Camera, Origin, Hive alias and an independent beacon. Variable picture PTS take precedence over the nominal 50 FPS. Six of eight positions are admitted and contribute three steps, 11 cm in 0.20 s at 55 cm/s. |
+| `demo_geometry.csv` and its sidecar | A registered export of the same geometry case. Check it with `python demo_geometry.py --input inputs/demo_geometry.csv`. Include only one representation of this case in a statistical run. |
+| `demo_ruler.sqlite` | Explicit ruler-only coordinates give 3 cm travelled and one reversal. The nominal clock supplies no duration or speed. |
 
-For a different workflow, copy `utils/` and `requirements.txt` and call the functions you need. This example uses the synthetic SQLite file with a verified frame rate to compute displacement and speed for each point. Verify the time basis of real footage as described in 16.2 and set appropriate gap thresholds.
+The geometry verifier also checks the independently specified beacon distances, full reference-frame image footprint (384 cm²) and its intersection with the measurement domain (168 cm²). The tests disable Scale and Camera fit entry points during readback and compare both file formats with the independent truth file. The generator builds synthetic annotations and a synthetic picture clock, so the exercise does not require a source video.
+
+### 16.5.2 Reuse the reader and choose eligible metrics
+
+Copy `utils/` into a project, install the shared backend from the same release, and install the dependencies from `requirements.txt`. Use the saved Camera and Scale result for registration. Define your study's regions, behavioural metrics and statistical units on that coordinate contract.
 
 ```python
-from utils import (
-    load_trajectory, flag_outliers, interpolate_short_gaps,
-    assign_segments, calculate_kinematics,
-)
+from utils import assign_segments, calculate_kinematics, load_trajectory
 
-points = load_trajectory("inputs/demo_gap.sqlite", assume_cfr=True)
-points = flag_outliers(points)
-points = interpolate_short_gaps(points, max_gap_s=0.30, max_gap_frames=2)
-points = assign_segments(points, max_gap_s=0.15)
-points = calculate_kinematics(points)
-points.to_csv("output/processed_trajectory.csv", index=False)
+points = load_trajectory("inputs/demo_geometry.sqlite")
+contract = points.attrs["metadata"]["metric_coordinate_contract"]
+print(contract["coordinate_dimension"], contract["coordinate_unit"])
+print(points.attrs["time_basis"], points.attrs["time_verified"])
+print(points["analysis_admission"].value_counts())
+
+# This is a 2-D example. Segmentation retains all source rows and their boundaries.
+steps = calculate_kinematics(assign_segments(points, max_gap_s=0.15))
+print(steps[["frame", "step_distance", "step_dt_s", "speed"]])
 ```
 
-The example implements basic motion, spatial, and path geometry metrics. Implement and validate camera compensation, nonuniform calibration, arbitrary regions, pairwise behavior, and statistical models for the needs of your project.
+For an explicit ruler, use `ruler_s_cm` and the along-ruler step columns. For uncalibrated data use the declared pixel coordinates. Read `analysis_time_s` for verified positions on the source clock. A nominal `time_s` can remain available for inspection. Use `time_evidence` in the metadata sidecar or reader call to document a separately verified external seconds column. Use `assume_cfr=True, fps=<verified picture rate>` only for known decoded-picture cadence. The example leaves second-based metrics blank without verified time.
 
-### 16.5.3 Batch processing and traceability
+Review `point_valid` and the admission counts before computing metrics. Explicit exclusions, unregistered or unsupported geometry and duplicate identities split links. The pixel gap repair uses verified time, a frame bound and a duration bound. Registered rows need individually verified geometry and the example retains their gaps. Set thresholds for each coordinate unit in `analysis_config.json` under `by_unit`.
 
-Assign one independent sample to each task, use a separate read-only SQLite connection, and write to a separate output directory. Measure the peak memory of a representative task and limit concurrency to the lower of the memory and CPU budgets. Keep resources available for the system and other programs and limit computation threads per worker. Compare single-process and parallel results on the same small batch before scaling up.
+### 16.5.3 Run batches and trace results
 
-Review `run_manifest.json` and each `sample_manifest.json`. They record input hashes, settings, utility versions, and run status. The sample manifest also records the timing basis, units, and analysis window used. Each sample directory contains processed positions, quality reports, state bouts, and individual summaries. If one sample fails, review the log and input and rerun that sample after correcting the issue. Keep counts of available results for each metric and specify the observation unit used for summaries.
+Copy the example to a fresh directory for your data and keep the original inputs. In `boutlist.csv`, give each sample a unique `sample_id` and its `annotation_file` relative to the manifest, or use an absolute path. Optional `metadata_file` names its matching sidecar. `first_frame` and `last_frame` are inclusive source-picture numbers. Choose a different manifest, configuration or destination with `--manifest`, `--config` and `--output`. For a failed batch, correct the issue and rerun the intended manifest into a new run; the statistics command requires a complete run.
 
-Use the file that matches the level of analysis. Each CSV has a header, and missing numeric values are written as empty cells. Project and run settings are stored in the corresponding JSON files.
+Choose workers from measured peak memory and available cores. The example uses separate SQLite readers and output directories with one computation thread per worker. Compare one and two workers on a representative set before scaling up.
 
-| Output | What one row represents |
+| Output | What to audit |
 | --- | --- |
-| `processed_trajectory.csv` | One trajectory point, with sample, ID, frame, coordinates, and preprocessing information |
-| `quality_control.csv` | Quality summary for one processing stage |
-| `movement_bouts.csv` | One continuous moving or stationary bout within a trajectory |
-| `individual_summary.csv` | Summary of one track ID within a sample |
-| `zone_occupancy.csv` | Valid observation and dwell durations for one trajectory in a defined region. Generated when regions are configured. |
-| CSV files in `statistics/` | Trajectories, sample means, or metric summaries across samples. The filename indicates the aggregation level. |
+| `run_manifest.json` and `sample_manifest.json` | Input hashes, backend version and fingerprint, configuration, input and valid row counts, spatial/timed interval counts, and the saved geometry and timing evidence. |
+| `processed_trajectory.csv` | Raw and used positions, exclusion/repair status, segment, verified time and available steps. |
+| `individual_summary.csv` | Metrics and denominators per track within each sample. |
+| `quality_control.csv`, `movement_bouts.csv`, `zone_occupancy.csv` | Quality and movement reports for 2-D or pixel inputs. Zone durations require configured zones and verified time. |
+| `statistics/` | Track summaries, equal-weight sample means and descriptive metrics by dimension and unit. Check `__n_tracks`, `count`, `samples_total` and `samples_missing`. Blank numeric cells indicate missing values. |
 
 ## 16.6 Validate and document the method
 

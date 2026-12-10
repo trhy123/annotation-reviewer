@@ -9,6 +9,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .backend import backend_module
+from .preprocessing import hard_break_mask, link_breaks
+
 AR_APPLICATION_ID = 0x41524755
 AR_SCHEMA_VERSION = 1
 INTERNAL_COLUMNS = {"_review_uid", "_row_hash", "_row_order"}
@@ -61,14 +64,6 @@ def _metadata_sqlite(path: Path, *, metadata_only=False):
     return df, meta
 
 
-def _geometry_import_path():
-    # The example can also be launched from its own folder.
-    import sys
-    root = str(Path(__file__).resolve().parents[3])
-    if root not in sys.path:
-        sys.path.insert(0, root)
-
-
 def _validate_scale_mode(mode):
     # Fitting belongs to an explicit Reviewer/upgrade action, never a Reader.
     if mode not in ('analysis_compatibility', 'saved'):
@@ -76,11 +71,10 @@ def _validate_scale_mode(mode):
 
 
 def _scale_read_resolution(metadata, scale_mode):
-    _geometry_import_path()
-    from core.scale_calibration import resolve_effective_scale_calibration
+    scale = backend_module('core.scale_calibration')
     video = metadata.get('info_video') or {}
     camera = metadata.get('camera_anchor_keyframes') or {}
-    _, resolution = resolve_effective_scale_calibration(metadata.get('scale_calibration'),
+    _, resolution = scale.resolve_effective_scale_calibration(metadata.get('scale_calibration'),
         metadata.get('scale_px_per_cm'), mode=scale_mode,
         image_size=video.get('size') or (video.get('width'), video.get('height')),
         camera_active=bool(camera.get('enabled', bool(camera.get('keyframes'))) and camera.get('keyframes')))
@@ -88,15 +82,14 @@ def _scale_read_resolution(metadata, scale_mode):
 
 
 def _register(df, metadata, scale_mode, *, confirmed_cfr_fps=None):
-    _geometry_import_path()
-    from core.annotation_geometry import registered_annotation_rows
+    geometry = backend_module('core.annotation_geometry')
     metadata.pop('analysis_scale_resolution', None)
-    columns, metadata['metric_coordinate_contract'] = registered_annotation_rows(df, metadata, scale_mode=scale_mode,
+    columns, metadata['metric_coordinate_contract'] = geometry.registered_annotation_rows(df, metadata, scale_mode=scale_mode,
         confirmed_cfr_fps=confirmed_cfr_fps)
     return df.assign(**columns)
 
 
-def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None, registered=True,
+def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None, time_evidence=None, registered=True,
                 include_extrapolated=False, scale_mode='analysis_compatibility'):
     """Read saved model parameters using a read-only connection; never fit Scale."""
     _validate_scale_mode(scale_mode)
@@ -107,11 +100,11 @@ def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None, register
                        or (meta.get('info_video') or {}).get('geometry_timeline')):
         df = _register(df, meta, scale_mode, confirmed_cfr_fps=fps if assume_cfr else None)
     return normalize_rows(df, meta, source_format="annotation_reviewer_sqlite", source_path=path,
-                          assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin,
+                          assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin, time_evidence=time_evidence,
                           include_extrapolated=include_extrapolated)
 
 
-def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_origin=None,
+def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_origin=None, time_evidence=None,
              include_extrapolated=False, scale_mode='analysis_compatibility'):
     """Read Reviewer CSV and optional sidecar without fitting Scale evidence."""
     _validate_scale_mode(scale_mode)
@@ -150,15 +143,15 @@ def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_orig
     basis = meta.get('metric_coordinate_contract') or (video.get('metric_coordinate_contract') if isinstance(video, dict) else None)
     bound = 'metric_contract_id' in df or isinstance(basis, dict) and basis.get('version') in (2, 3)
     saved = meta.get('scale_calibration')
-    _geometry_import_path()
     if bound:
         _registered_coordinates(df, basis, meta)
-        from core.annotation_geometry import resolve_analysis_timeline
+        media_clock = backend_module('media.analysis_clock')
         saved_clock = basis.get('timeline') or {}
-        timeline = resolve_analysis_timeline(
+        timeline = media_clock.resolve_analysis_timeline(
             meta, (meta.get('camera_anchor_keyframes') or {}).get('review'),
             confirmed_cfr_fps=fps if assume_cfr else None, registered_timeline=saved_clock,
         )
+        meta['analysis_timeline'] = timeline
         clock_change = (timeline['timestamp_source'] in ('pts', 'user_confirmed_cfr')
                         and timeline != saved_clock)
         # A historical runtime-derived CSV does not contain a committed Scale
@@ -188,7 +181,7 @@ def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_orig
           or meta.get('geometry_timeline') or (video or {}).get('geometry_timeline')):
         df = _register(df, meta, scale_mode, confirmed_cfr_fps=fps if assume_cfr else None)
     return normalize_rows(df, meta, source_format="annotation_reviewer_csv", source_path=path,
-                          assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin,
+                          assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin, time_evidence=time_evidence,
                           include_extrapolated=include_extrapolated)
 
 
@@ -214,9 +207,9 @@ def _registered_coordinates(rows, basis, metadata):
     camera_evidence = {key: camera[key] for key in ('enabled', 'keyframes', 'model', 'threshold', 'anchor_count',
                        'geometry_engine_version', 'review') if key in camera}
     # Old contracts and the v1/v2 review policies used the earlier fingerprint.
-    _geometry_import_path()
-    from core.camera_geometry import KEYFRAME_REVIEW_POLICIES
-    if 'extrapolation_policy' in basis and (camera.get('review') or {}).get('policy') in KEYFRAME_REVIEW_POLICIES:
+    camera_geometry = backend_module('core.camera_geometry')
+    if ('extrapolation_policy' in basis
+            and (camera.get('review') or {}).get('policy') in camera_geometry.KEYFRAME_REVIEW_POLICIES):
         camera_evidence['geometry_reference_frame'] = camera.get('geometry_reference_frame') or min(
             (int(k) for k, points in camera.get('keyframes', {}).items() if any(p is not None for p in points)),
             default=1)
@@ -226,9 +219,7 @@ def _registered_coordinates(rows, basis, metadata):
                 camera_evidence if enabled and camera_evidence.get('keyframes') else {})):
         raise ValueError('The Camera or Scale evidence has changed since registration.')
     if basis.get('camera_solution_sha256') is not None:
-        _geometry_import_path()
-        from core.camera_solution import analysis_camera_motion
-        motion = analysis_camera_motion(camera)
+        motion = backend_module('core.camera_solution').analysis_camera_motion(camera)
         if motion.solution_sha256 != basis['camera_solution_sha256']:
             raise ValueError('The saved Camera solution has changed since registration.')
     if basis['version'] == 3:
@@ -242,6 +233,7 @@ def _registered_coordinates(rows, basis, metadata):
 
 
 def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False, fps=None, frame_origin=None,
+                   time_evidence=None,
                    include_extrapolated=False):
     """Return a canonical point table; retain original columns and metadata."""
     out = df.copy()
@@ -291,21 +283,35 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
         frame_origin = 1
     rate = pd.to_numeric(fps, errors="coerce") if fps is not None else np.nan
     origin = pd.to_numeric(frame_origin, errors="coerce") if frame_origin is not None else np.nan
+    declared_evidence = time_evidence or metadata.get("time_evidence")
+    evidence = declared_evidence.strip() if isinstance(declared_evidence, str) else ""
+    time_verified = False
     if registered and 'geometry_time_us' in out and out.geometry_time_us.notna().any():
         out['time_s'] = out.geometry_time_us / 1e6
-        time_basis = basis['timeline']['timestamp_source']
+        timeline = metadata.get('analysis_timeline', basis['timeline'])
+        time_basis = timeline['timestamp_source']
+        time_verified = (timeline.get('rate_verified') is True
+                         and time_basis in ('pts', 'user_confirmed_cfr'))
+        evidence = (timeline.get('cfr_confirmation') or {}).get('evidence') or (
+            'Saved decoded-picture PTS' if time_basis == 'pts' else
+            'Caller-confirmed decoded-picture cadence' if time_verified else '')
     elif "time_s" in out:
         out["time_s"] = pd.to_numeric(out["time_s"], errors="coerce")
         time_basis = "time_s_column"
+        time_verified = bool(evidence)
     elif "timestamp_s" in out:
         out["time_s"] = pd.to_numeric(out["timestamp_s"], errors="coerce")
         time_basis = "timestamp_s_column"
+        time_verified = bool(evidence)
     elif (assume_cfr or metadata.get("constant_frame_rate") is True) and math.isfinite(rate) and rate > 0 and math.isfinite(origin):
         out["time_s"] = (out["frame"] - origin) / rate
         time_basis = f"frame/fps ({rate} fps; frame_origin={origin})"
+        time_verified = bool(assume_cfr)
+        evidence = (evidence or 'Caller-confirmed decoded-picture cadence') if time_verified else ''
     else:
         out["time_s"] = np.nan
         time_basis = "unconfirmed_frame_rate_or_origin"
+    out['analysis_time_s'] = out['time_s'] if time_verified else np.nan
     out["sample_id"] = str(metadata.get("sample_id", source_path.stem))
     out["source_format"] = source_format
     out["source_file"] = str(source_path)
@@ -313,31 +319,27 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
     xy = out[["x", "y"]].to_numpy(float, na_value=np.nan)
     out["point_valid"] = (np.isfinite(frame) & (frame >= 1) & (frame == np.floor(frame))
                           & np.isfinite(xy).all(axis=1) & out["track_id"].notna())
-    out['coordinate_unit'] = basis['unit'] if registered else 'pixel'
+    out['coordinate_unit'] = ('pixel' if basis['unit'] in ('px', 'pixel_only') else basis['unit']) if registered else 'pixel'
+    out['coordinate_dimension'] = (basis.get('coordinate_dimension', '1d' if along else '2d')
+                                   if registered else 'pixel')
     if registered:
         out['metric_quality'] = basis['scale']['quality']
-    from core.annotation_geometry import analysis_keep_mask
-    keep = analysis_keep_mask(out)
-    out['point_valid'] &= keep
+    keep = backend_module('core.annotation_geometry').analysis_keep_mask(out)
+    hard = hard_break_mask(out)
+    out['point_valid'] &= ~hard
     if along:
         group = [name for name in ('class', 'track_id') if name in out]
         out = out.sort_values([*group, 'frame'], kind='stable')
         valid = np.isfinite(out.ruler_s_cm) & out.track_id.notna() & ~out.duplicated([*group, 'frame'], keep=False)
         if needs_scale_upgrade:
             valid &= False
-        valid &= keep.reindex(out.index)
+        valid &= ~hard.reindex(out.index)
         out['point_valid'] = valid
         tracks = out.groupby(group, dropna=False)
         link = tracks.frame.diff().eq(1) & valid & tracks.point_valid.shift(fill_value=False)
-        for col in ('repair_no_link_before', 'repair_no_link_after'):
-            if col in out:
-                flag = out[col].astype(str).str.lower().isin(('true', '1', '1.0', 'yes'))
-                link &= ~(flag.shift(fill_value=False) if col.endswith('after') else flag)
-        if 'repair_segment_id' in out:
-            segment = out.repair_segment_id.fillna('').astype(str)
-            link &= segment.eq(segment.shift())
+        link &= ~link_breaks(out)
         step = tracks.ruler_s_cm.diff().where(link)
-        dt = tracks.time_s.diff()
+        dt = tracks.analysis_time_s.diff()
         out['ruler_displacement_cm'] = step
         out['ruler_distance_cm'] = step.abs()
         out['ruler_velocity_cm_s'] = step / dt.where(dt > 0)
@@ -352,6 +354,8 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
         out.attrs['scale_upgrade_required'] = True
     out.attrs["metadata"] = metadata
     out.attrs["time_basis"] = time_basis
+    out.attrs['time_verified'] = time_verified
+    out.attrs['time_evidence'] = evidence if time_verified else None
     out.attrs["calibration"] = metadata.get("scale_calibration", video.get("scale_calibration") if isinstance(video, dict) else None)
     out.attrs["camera_motion_applied"] = bool(metadata.get("camera_motion_applied") is True or registered)
     if registered:
@@ -372,14 +376,15 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
     return out.sort_values(["track_id", "frame"], kind="stable").reset_index(drop=True)
 
 
-def load_trajectory(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_origin=None,
+def load_trajectory(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_origin=None, time_evidence=None,
                     include_extrapolated=False, scale_mode='analysis_compatibility'):
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix in {".sqlite", ".sqlite3", ".db"}:
-        return read_sqlite(path, assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin,
+        return read_sqlite(path, assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin, time_evidence=time_evidence,
                            include_extrapolated=include_extrapolated, scale_mode=scale_mode)
     if suffix == ".csv":
         return read_csv(path, metadata_path, assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin,
+                        time_evidence=time_evidence,
                         include_extrapolated=include_extrapolated, scale_mode=scale_mode)
     raise ValueError(f"Unsupported trajectory format: {suffix}")

@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import json
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -217,6 +218,28 @@ class PublicReleaseSyncTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unexpected file'):
             self.sync()
         self.assertEqual(self.writes, [])
+
+    def test_analysis_backend_contains_only_reviewed_modules(self):
+        for name in (*syncer.BACKEND_MODULES, syncer.BACKEND_CONFIG):
+            target = self.source / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, target)
+        (self.source / 'core/private_workflow.py').write_text('PRIVATE_ALGORITHM', encoding='utf-8')
+        syncer.git(self.source, 'add', '.')
+        syncer.git(self.source, 'commit', '-m', 'Prepare the public analysis backend')
+        revision = self.head(self.source)
+        files = syncer.documents(self.source, revision, 'main', '', None)
+        backend = {name: payload for name, payload in files.items() if name.startswith(syncer.BACKEND_PROJECT + '/')}
+        self.assertEqual(set(backend), syncer.PUBLIC_BACKEND_FILES)
+        self.assertNotIn('core/annotation_geometry.py', files)
+        self.assertFalse(any(b'PRIVATE_ALGORITHM' in payload for payload in backend.values()))
+        release = json.loads(backend[f'{syncer.BACKEND_PACKAGE}/_release.json'])
+        self.assertEqual(release['source_commit'], revision)
+        for name, digest in release['files'].items():
+            content = backend[f'{syncer.BACKEND_PACKAGE}/{name}']
+            self.assertEqual(hashlib.sha256(content).hexdigest(), digest)
+            self.assertNotRegex(content, rb'(?m)^[ \t]*from (core|media)([. ])')
+        self.assertEqual(set(release['files']), syncer.BACKEND_MODULES)
 
     def test_readme_tracks_selected_revision_and_refreshes_on_document_sync(self):
         original_readme = syncer.git(self.source, 'show', 'refs/tags/0.58:README.md').stdout

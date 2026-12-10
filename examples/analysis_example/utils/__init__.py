@@ -4,4 +4,4 @@ from .preprocessing import flag_outliers, interpolate_short_gaps, assign_segment
 from .movement import calculate_kinematics, classify_stationary, summarize_bouts
 from .direction import direction_persistence, path_curvature
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

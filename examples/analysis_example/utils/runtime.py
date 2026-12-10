@@ -14,7 +14,7 @@ def write_manifest(path, *, inputs, config, package_version, extra=None):
                 h.update(chunk)
         return h.hexdigest()
     dependencies = {}
-    for name in ("numpy", "pandas", "scipy", "threadpoolctl"):
+    for name in ("numpy", "pandas", "scipy", "threadpoolctl", "opencv-python-headless", "shapely"):
         try:
             dependencies[name] = version(name)
         except PackageNotFoundError:
