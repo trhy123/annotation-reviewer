@@ -317,7 +317,13 @@ jobs:
 
   publish-release:
     name: Publish GitHub release
-    if: ${{ always() && inputs.publish_mode != 'none' && contains(needs.*.result, 'success') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    if: >-
+      ${{ !cancelled() && inputs.publish_mode != 'none' && needs.manual-pdfs.result == 'success' &&
+          (!inputs.build_windows_cuda || needs.windows-amd64-cuda.result == 'success') &&
+          (!inputs.build_windows_cpu || needs.windows-amd64-cpu.result == 'success') &&
+          (!inputs.build_macos_arm64 || needs.macos-arm64.result == 'success') &&
+          (!inputs.build_macos_intel || needs.macos-intel.result == 'success') &&
+          (!inputs.build_linux_x64 || needs.linux-amd64.result == 'success') }}
     needs:
       - windows-amd64-cuda
       - windows-amd64-cpu
@@ -346,8 +352,23 @@ jobs:
 
       - name: Prepare release assets
         shell: bash
+        env:
+          EXPECTED_PLATFORM_ARCHIVES: >-
+            ${{ inputs.build_windows_cuda && format('AnnotationReviewer-windows-amd64-cuda-{0}.7z', env.AR_RELEASE_TAG) || '' }}
+            ${{ inputs.build_windows_cpu && format('AnnotationReviewer-windows-amd64-cpu-{0}.zip', env.AR_RELEASE_TAG) || '' }}
+            ${{ inputs.build_macos_arm64 && format('AnnotationReviewer-macos-arm64-native-{0}.zip', env.AR_RELEASE_TAG) || '' }}
+            ${{ inputs.build_macos_intel && format('AnnotationReviewer-macos-amd64-native-{0}.zip', env.AR_RELEASE_TAG) || '' }}
+            ${{ inputs.build_linux_x64 && format('AnnotationReviewer-linux-amd64-cpu-{0}.zip', env.AR_RELEASE_TAG) || '' }}
         run: |
           set -euo pipefail
+
+          read -r -a expected_archives <<< "$EXPECTED_PLATFORM_ARCHIVES"
+          for name in "${expected_archives[@]}"; do
+            if [[ ! -s "release-assets/${name}" ]]; then
+              echo "Missing selected platform bundle: ${name}" >&2
+              exit 1
+            fi
+          done
 
           mapfile -t release_archives < <(
             find release-assets -type f \
