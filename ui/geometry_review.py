@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QFormLayout, QHBoxLayout, QRubberBand, QVBoxLayout
 
 from app.i18n import join_text, tr
 from ui.geometry_diagnostics import diagnostic_html, geometry_issue_text
+from ui.scale_review_state import SCALE_MODE_KEYS, saved_scale_mode, saved_ruler_highlights
 from core.annotation_geometry import registered_annotation_rows
 from core.camera_geometry import camera_geometry_fingerprint, saved_camera_motion
 from core.camera_solution import freeze_camera_solution
@@ -44,6 +45,9 @@ class GeometryReviewDialog(QDialog):
         self.preview_hint = QLabel(tr('A valid candidate is previewed on the main canvas. This window is for choosing a model and reviewing diagnostics; previewing does not change the saved calibration.'))
         self.preview_hint.setWordWrap(True)
         body.addWidget(self.preview_hint)
+        legend = QLabel(tr('Ruler IDs: normal colours identify bars; yellow = review; red = conflict or missing evidence; grey × = excluded.'))
+        legend.setWordWrap(True)
+        body.addWidget(legend)
         modes = QHBoxLayout()
         body.addLayout(modes)
         self.model = QComboBox(self)
@@ -145,10 +149,23 @@ class GeometryReviewDialog(QDialog):
                 and not w._closing and getattr(w, '_geometry_review_dialog', None) is self)
 
     def select_model(self, key):
-        self.model.setCurrentIndex(max(0, self.model.findData(key)))
-        self.mode_changed()
+        index = self.model.findData(key)
+        if index < 0:
+            return
+        if index == self.model.currentIndex():
+            self.mode_changed()
+        else:
+            self.model.setCurrentIndex(index)
 
     def mode_changed(self):
+        mode = self.model.currentData()
+        if mode in SCALE_MODE_KEYS:
+            self.last_candidate_mode = mode
+            w = self.reviewer
+            if w.scale_edit_active and self.owns_project():
+                with QSignalBlocker(w.scale_model_combo):
+                    w.scale_model_combo.setCurrentIndex(w.scale_model_combo.findData(mode))
+                w._scale_reviewed_calibration = None
         self.set_field_visibility(self.solve_mode())
         self.schedule()
 
@@ -178,7 +195,7 @@ class GeometryReviewDialog(QDialog):
     def advanced_changed(self, *_):
         self.set_field_visibility(self.solve_mode())
         self.diagnostics.setVisible(self.advanced.isChecked() or self.preview is None or not self.preview.get('ready')
-                                    or bool(self.review_highlights))
+                                    or bool(self.review_highlights) or getattr(self, '_global_review_warning', False))
         self.fit_controls()
 
     def settings(self):
@@ -192,8 +209,13 @@ class GeometryReviewDialog(QDialog):
 
     def schedule(self, *_):
         if hasattr(self, 'pending'):
+            key = self.evidence_key()
+            if self.pending.isActive() and getattr(self, '_scheduled_key', None) == key:
+                return  # video repaint must not postpone a pending review forever
+            self._scheduled_key = key
             self.confirm_button.setEnabled(False)
-            self.pending.start(180)
+            self.status.setText(tr('Updating review; the active geometry remains in use until a new candidate is ready.'))
+            self.pending.start(180)  # debounce typing, dragging and evidence edits
 
     def watch_evidence(self):
         if not self.owns_project():
@@ -205,14 +227,14 @@ class GeometryReviewDialog(QDialog):
         if not self.owns_project():
             return
         w = self.reviewer
-        if self.model.currentData() in ('previous', 'camera'):
-            self.select_model('saved')
-            self.recalculate()
+        if self.model.currentData() not in SCALE_MODE_KEYS:
+            self.select_model(getattr(self, 'last_candidate_mode', saved_scale_mode(w.current_committed_scale_calibration())))
         w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
         w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
         if not w.scale_edit_active:
             w.begin_scale_edit()
             self.owns_scale_edit = True
+        self.schedule()
 
     def locate_ruler(self, index):
         if index <= 0:
@@ -301,6 +323,9 @@ class GeometryReviewDialog(QDialog):
         if not self.owns_project():
             return
         w = self.reviewer
+        if getattr(w, '_scale_drag_active', False):
+            self.schedule()
+            return
         self.signature = self.evidence_key()
         self.preview = None
         mode = self.model.currentData()
@@ -313,6 +338,7 @@ class GeometryReviewDialog(QDialog):
         missing_intervals = []
         ready = False
         if mode == 'saved':
+            self.review_highlights = saved_ruler_highlights(active)
             if self.report:
                 issues = self.report.get('issues', [])
                 camera_issues = self.report.get('camera_review_issues', [])
@@ -452,7 +478,8 @@ class GeometryReviewDialog(QDialog):
             with QSignalBlocker(self.advanced):
                 self.advanced.setChecked(True)
             self.set_field_visibility(solve_mode)
-        self.diagnostics.setVisible(self.advanced.isChecked() or not ready or bool(self.review_highlights))
+        self._global_review_warning = any(isinstance(entry, dict) and entry.get('severity') in ('warning', 'error') for entry in details)
+        self.diagnostics.setVisible(self.advanced.isChecked() or not ready or bool(self.review_highlights) or self._global_review_warning)
         saved = w.scale_model_name(active)
         candidate = w.scale_model_name(proposed) if self.preview else tr('Active geometry shown')
         self.status.setText(tr('Active: {active} · Main canvas preview: {candidate}', active=saved, candidate=candidate))
@@ -499,6 +526,24 @@ class GeometryReviewDialog(QDialog):
                     details.append(dict(text=tr('Holding out {ruler} exceeded tolerance by a factor of {ratio}.',
                                       ruler=row['held_out_ruler'], ratio=f"{row['normalized_error']:.3g}"), severity='warning'))
             details.extend(self.constraint_details(item))
+            if name in ('affine', 'homography') and not item['rejection_reasons']:
+                if item.get('residual_redundancy') == 0 or item.get('validation_status') == 'insufficient_validation':
+                    if item.get('constraint_count') is not None:
+                        details.append(dict(text=tr('{count} scalar constraints for {parameters} metric parameters. Constraint count is not an independent sample count.',
+                            count=item['constraint_count'], parameters=item['required_rank']), severity='warning'))
+                    details.append(dict(text=tr('The model is solvable but not independently validated. Near-zero residuals do not establish accuracy. Keep measured lengths, especially at different depths, or add independent evidence.'), severity='warning'))
+                if item.get('condition', 0.) > 50:
+                    details.append(dict(text=tr('Weak conditioning: small click changes can substantially change the mapping in the measurement area.'), severity='warning'))
+        for comparison in result.get('roi_model_comparisons', []):
+            if focus not in (comparison['first'], comparison['second']):
+                continue
+            other = comparison['second'] if focus == comparison['first'] else comparison['first']
+            distance, local = comparison.get('distance_rel'), comparison.get('local_scale_rel')
+            tolerance = (result.get('assumptions') or {}).get('model_disagreement_rel', .01)
+            if distance is not None and local is not None:
+                details.append(dict(text=tr('Compared with {model}: maximum sampled ROI distance difference {distance:.2f}%; local scale difference {local:.2f}%. This is model sensitivity, not physical error.',
+                    model=tr(other.capitalize()), distance=100*distance, local=100*local),
+                    severity='warning' if max(distance, local) > tolerance else ''))
         details.extend(self.observation_details(result))
         if not candidates:
             details.extend(self.constraint_details(result))

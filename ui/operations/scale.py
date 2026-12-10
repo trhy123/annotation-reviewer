@@ -1,6 +1,6 @@
 from __future__ import annotations
 from app.i18n import join_text, tr
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QSignalBlocker, QTimer, Qt
 from ui.help_text import help_message, set_help
 from PySide6.QtGui import QColor
 from PySide6.QtGui import QDoubleValidator
@@ -44,6 +44,7 @@ import copy
 import math
 import numpy as np
 from ui.widgets import QLineEdit
+from ui.scale_review_state import SCALE_MODE_KEYS, saved_scale_mode, saved_ruler_highlights, ruler_color
 
 
 class OperationsScaleMixin:
@@ -260,6 +261,8 @@ class OperationsScaleMixin:
             value = safe_float(self.point_scale_edit.text(), math.nan)
             if math.isfinite(value) and value > 0:
                 return float(value)
+        if calibration_lines(self.scale_edit_baseline):
+            return None  # all original rulers were removed in the draft
         return normalize_calibration(self.scale_edit_baseline, fallback)
 
     def scale_evidence_signature(self):
@@ -635,19 +638,25 @@ class OperationsScaleMixin:
                 fitted[name] = copy.deepcopy(cal[name])
         return fitted, True
 
-    def open_geometry_review(self, mode, report=None):
+    def open_geometry_review(self, mode=None, report=None):
         from ui.geometry_review import GeometryReviewDialog
         existing = getattr(self, '_geometry_review_dialog', None)
         if existing is not None:
             if existing.owns_project():
-                existing.select_model(mode)
+                if mode is not None:
+                    existing.select_model(mode)
                 existing.show()
                 existing.raise_()
-                existing.recalculate()
+                if existing.signature != existing.evidence_key():
+                    existing.recalculate()
                 return existing
             existing.reject()
+        if mode is None:
+            mode = (self.scale_model_combo.currentData() if self.scale_edit_active
+                    else saved_scale_mode(self.current_committed_scale_calibration()))
         dialog = GeometryReviewDialog(self, mode, report)
         self._geometry_review_dialog = dialog
+        dialog.mode_changed()
         dialog.show()
         dialog.recalculate()
         return dialog
@@ -671,14 +680,7 @@ class OperationsScaleMixin:
     def review_ruler_scale(self, options=None, *, suggested=None):
         mode = self.scale_model_combo.currentData()
         if options is None:
-            lines, _ = self.scale_review_observations()
-            if mode == 'ruler_1d':
-                target = 'ruler_1d'
-            elif mode in ('restricted', 'uniform') and len(lines) == 1:
-                target = mode
-            else:
-                target = 'auto'
-            return self.open_geometry_review(target)
+            return self.open_geometry_review()
         cal, _ = self.solve_scale_review('restricted' if options['mode'] else 'ruler_1d', options)
         if cal is not None:
             self.preview_reviewed_scale(cal)
@@ -751,7 +753,15 @@ class OperationsScaleMixin:
     def update_scale_status_labels(self) -> None:
         if not hasattr(self, "scale_metric_status_label"):
             return
-        calibration = self.scale_pending_calibration() if self.scale_edit_active else self.current_committed_scale_calibration()
+        active = self.current_committed_scale_calibration()
+        review = self.preview_geometry()
+        calibration = (review['calibration'] if review is not None else
+                       self.scale_pending_calibration() if self.scale_edit_active else active)
+        if not self.scale_edit_active:
+            with QSignalBlocker(self.scale_model_combo):
+                self.scale_model_combo.setCurrentIndex(self.scale_model_combo.findData(saved_scale_mode(active)))
+            self.review_scale_btn.setEnabled(bool(calibration_lines(active)) and
+                (not isinstance(active, dict) or active.get('space', 'source') == 'source'))
         diag = calibration_diagnostics(calibration)
         typ = calibration_type(calibration)
         engine = calibration.get('geometry_engine_version') if isinstance(calibration, dict) else None
@@ -774,6 +784,9 @@ class OperationsScaleMixin:
             obs = self.geometry_observation((0, 0))
             summary = tr('{v0} · F{v1} · {v2} µs · Ref {v3}', v0=summary, v1=obs['frame'],
                          v2=obs['source_observation_pts'], v3=self.scale_reference_frame())
+        if review is not None:
+            summary = tr('Preview: {model} · Active: {active}', model=self.scale_model_name(calibration),
+                         active=self.scale_model_name(active))
         self.scale_metric_status_label.setText(summary)
         n_lines = safe_int(diag.get("line_count"), 0) or 0
         n_lengths = safe_int(diag.get("length_count"), 0) or 0
@@ -803,6 +816,8 @@ class OperationsScaleMixin:
             need = tr('Current model is complete; optional upgrade: {detail}', detail=extra)
         elif typ == "affine" and hr < 5:
             need = tr('Current affine model is complete; Homography needs {count} more independent projective constraints (optional)', count=5-hr)
+        elif condition == "Weak" or diag.get("validation_level") in ("conditional_minimum_constraints", "conditional_uncertain_validation"):
+            need = "fit available, but independent validation is limited; keep valid constraints and check the ROI"
         elif condition in {"Poor", "Degenerate"}:
             need = "none required; adding another direction/position would improve numerical conditioning"
         else:
@@ -883,12 +898,14 @@ class OperationsScaleMixin:
         )
         self.scale_edit_baseline = copy.deepcopy(baseline)
         self.scale_pending_bars = calibration_lines(baseline)
+        self._scale_used_line_ids = {str(bar['id']) for bar in self.scale_pending_bars}
         for line in self.scale_pending_bars:
             if line.pop('legacy_total_length_only_cm', None) is not None:
                 line.pop('lengths_cm', None)
         self.scale_pending_constraints = calibration_constraints(baseline)
         if isinstance(baseline, dict) and baseline.get('excluded_lines'):
             self.scale_pending_bars.extend(copy.deepcopy(baseline['excluded_lines']))
+            self._scale_used_line_ids.update(str(bar['id']) for bar in baseline['excluded_lines'])
             self.scale_pending_constraints = copy.deepcopy(baseline.get('original_constraints', self.scale_pending_constraints))
         if isinstance(baseline, dict):
             self.scale_pending_space = str(baseline.get("space", "source") or "source")
@@ -898,16 +915,18 @@ class OperationsScaleMixin:
             self.scale_pending_bars = self.scale_lines_at_reference(self.scale_pending_bars)
         self._excluded_scale_ids = {bar['id'] for bar in baseline.get('excluded_lines', [])} if isinstance(baseline, dict) else set()
         self.update_scale_exclusion_tip()
-        self.scale_model_combo.setCurrentIndex(0)
+        dialog = getattr(self, '_geometry_review_dialog', None)
+        chosen = (dialog.model.currentData() if dialog is not None and dialog.owns_project() else None)
+        if chosen not in SCALE_MODE_KEYS:
+            chosen = saved_scale_mode(baseline)
+        with QSignalBlocker(self.scale_model_combo):
+            self.scale_model_combo.setCurrentIndex(self.scale_model_combo.findData(chosen))
         self.scale_model_combo.setEnabled(self.scale_pending_space == 'source')
         self.scale_exclude_btn.setEnabled(self.scale_pending_space == 'source')
         self._scale_edit_start_evidence = self.scale_evidence_signature()
         self._scale_edit_camera_fingerprint = self.scale_camera_fingerprint()
         self._scale_reviewed_calibration = None
-        if hasattr(self, 'review_planar_scale_btn'):
-            self.review_planar_scale_btn.setEnabled(self.scale_pending_space == 'source')
-            self.review_fixed_field_btn.setEnabled(self.scale_pending_space == 'source')
-            self.review_ruler_btn.setEnabled(self.scale_pending_space == 'source')
+        self.review_scale_btn.setEnabled(self.scale_pending_space == 'source')
         self.scale_selected_point = None
         self.scale_selected_lines = []
         self.scale_text_user_dirty = False
@@ -937,10 +956,7 @@ class OperationsScaleMixin:
         self.scale_exclude_btn.setEnabled(False)
         self.close_scale_segment_editor()
         self._scale_reviewed_calibration = None
-        if hasattr(self, 'review_planar_scale_btn'):
-            self.review_planar_scale_btn.setEnabled(False)
-            self.review_fixed_field_btn.setEnabled(False)
-            self.review_ruler_btn.setEnabled(False)
+        self.delete_scale_bar_btn.setEnabled(False)
         self.scale_edit_active = False
         self.scale_edit_baseline = None
         self.scale_pending_bars = []
@@ -966,10 +982,27 @@ class OperationsScaleMixin:
         if not self.scale_edit_active:
             return
         self.finish_scale_edit_ui()
+        dialog = getattr(self, '_geometry_review_dialog', None)
+        if dialog is not None and dialog.owns_project():
+            dialog.select_model('saved')
         self.statusBar().showMessage(tr("Scale calibration changes cancelled."), 4000)
 
     def scale_model_changed(self):
         self._scale_reviewed_calibration = None
+        dialog = getattr(self, '_geometry_review_dialog', None)
+        if self.scale_edit_active and dialog is not None and dialog.owns_project():
+            chosen = self.scale_model_combo.currentData()
+            if chosen in SCALE_MODE_KEYS and chosen != dialog.model.currentData():
+                dialog.select_model(chosen)
+            else:
+                dialog.schedule()
+
+    def scale_evidence_changed(self):
+        """Invalidate the reviewed draft and debounce the open review, without changing model."""
+        self._scale_reviewed_calibration = None
+        dialog = getattr(self, '_geometry_review_dialog', None)
+        if dialog is not None and dialog.owns_project():
+            dialog.schedule()
 
     def update_scale_exclusion_tip(self):
         tip = tr('Exclude or restore selected ruler')
@@ -983,14 +1016,31 @@ class OperationsScaleMixin:
             selected.add(self.scale_selected_point[0])
         for index in selected:
             self._excluded_scale_ids.symmetric_difference_update({self.scale_pending_bars[index]['id']})
-        self.scale_model_changed()
+        self.scale_evidence_changed()
         self.update_scale_exclusion_tip()
+        self.refresh_scale_bar_overlay()
 
     def apply_scale_edit(self) -> bool:
         if not self.scale_edit_active:
             return False
         dialog = getattr(self, '_geometry_review_dialog', None)
-        if dialog is not None and dialog.owns_project() and dialog.model.currentData() != 'saved':
+        # Deleting the last ruler is explicit: either enter a new numeric
+        # ratio, or confirm removing the metric model. Never resurrect it.
+        if (not self.scale_pending_bars and calibration_lines(self.scale_edit_baseline)
+                and not self.scale_text_user_dirty):
+            answer = QMessageBox.question(self, tr('Remove Scale?'),
+                tr('All rulers were deleted. Remove the metric calibration and keep pixel coordinates?'),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+            if self.commit_geometry_selection(dict(calibration=None), getattr(self.session, 'geometry_revision', None)):
+                if dialog is not None and dialog.owns_project():
+                    dialog.accept()
+                return True
+            return False
+        if (dialog is not None and dialog.owns_project() and dialog.model.currentData() != 'saved'
+                and not self.scale_text_user_dirty):
             return dialog.apply_choice()
         if self.scale_text_user_dirty:
             value = safe_float(self.point_scale_edit.text(), math.nan)
@@ -1029,8 +1079,7 @@ class OperationsScaleMixin:
                 return False
             calibration = self.scale_pending_calibration()
             if (not current_review and self.scale_pending_space == 'source' and self.scale_pending_bars
-                    and (self.scale_evidence_signature() != self._scale_edit_start_evidence
-                         or self.scale_model_combo.currentData() != 'auto' or self._excluded_scale_ids)):
+                    and self.scale_evidence_signature() != self._scale_edit_start_evidence):
                 mode = self.scale_model_combo.currentData()
                 self.open_geometry_review(mode)
                 return False
@@ -1056,14 +1105,17 @@ class OperationsScaleMixin:
         report = getattr(self.session, 'geometry_revision', None)
         revision = report if (report and report.get('status') != 'current' and self.session.annotation_path
                               and isinstance(new_payload, dict) and new_payload.get('geometry_engine_version')) else None
-        return self.commit_geometry_selection(dict(calibration=new_payload), revision)
+        applied = self.commit_geometry_selection(dict(calibration=new_payload), revision)
+        if applied and dialog is not None and dialog.owns_project():
+            dialog.accept()
+        return applied
 
     def next_scale_line_id(self) -> str:
-        used = {str(line.get("id", "")) for line in self.scale_pending_bars}
-        index = 1
-        while f"L{index}" in used:
-            index += 1
-        return f"L{index}"
+        used = set(getattr(self, '_scale_used_line_ids', ())) | {str(line.get("id", "")) for line in self.scale_pending_bars}
+        index = max((int(name[1:]) for name in used if name.startswith('L') and name[1:].isdigit()), default=0) + 1
+        identity = f'L{index}'
+        self._scale_used_line_ids = used | {identity}
+        return identity
 
     @staticmethod
     def scale_length_map(line: dict[str, Any]) -> dict[int, float]:
@@ -1439,6 +1491,33 @@ class OperationsScaleMixin:
         _dist, bi, si, t, proj = best_segment
         return "segment", bi, si, t, proj
 
+    def scale_delete_selected_lines(self, indices=None) -> bool:
+        """Remove whole rulers and dependent angles from the draft, not the saved model."""
+        if not self.scale_edit_active:
+            return False
+        if indices is None:
+            indices = set(self.scale_selected_lines)
+            if self.scale_selected_point is not None:
+                indices.add(self.scale_selected_point[0])
+        indices = {i for i in indices if 0 <= i < len(self.scale_pending_bars)}
+        if not indices:
+            return False
+        ids = {str(self.scale_pending_bars[i]['id']) for i in indices}
+        self.close_scale_segment_editor()
+        self.close_scale_angle_editor()
+        self.scale_pending_bars = [bar for i, bar in enumerate(self.scale_pending_bars) if i not in indices]
+        self.scale_pending_constraints = [c for c in self.scale_pending_constraints
+                                          if not ({str(c.get('line_a')), str(c.get('line_b'))} & ids)]
+        self._excluded_scale_ids.difference_update(ids)
+        self.scale_selected_lines = []
+        self.scale_selected_point = None
+        self.scale_text_user_dirty = False
+        self.scale_evidence_changed()
+        self.update_scale_exclusion_tip()
+        self.set_scale_field_text(self.scale_pending_calibration())
+        self.refresh_scale_bar_overlay()
+        return True
+
     def scale_delete_selected_point(self) -> bool:
         if not self.scale_edit_active or self.scale_selected_point is None:
             return False
@@ -1453,14 +1532,7 @@ class OperationsScaleMixin:
             self.scale_selected_point = None
             return False
         if len(points) <= 2:
-            line_id = str(line.get("id", ""))
-            del self.scale_pending_bars[bar_index]
-            self.scale_pending_constraints = [
-                c for c in self.scale_pending_constraints
-                if str(c.get("line_a", "")) != line_id and str(c.get("line_b", "")) != line_id
-            ]
-            self.scale_selected_lines = [i for i in self.scale_selected_lines if i != bar_index]
-            self.scale_selected_lines = [i - 1 if i > bar_index else i for i in self.scale_selected_lines]
+            return self.scale_delete_selected_lines({bar_index})
         else:
             new_lengths: dict[int, float] = {}
             if point_index == 0:
@@ -2058,7 +2130,15 @@ class OperationsScaleMixin:
         review_dialog = getattr(self, '_geometry_review_dialog', None)
         reviewing = review_dialog is not None and review_dialog.owns_project()
         visible = self.scale_calibration_page_visible() or self.preview_geometry() is not None or reviewing
-        highlights = review_dialog.review_highlights if reviewing else {}
+        review_current = reviewing and review_dialog.signature == review_dialog.evidence_key()
+        highlights = (review_dialog.review_highlights if review_current else
+                      saved_ruler_highlights(self.current_committed_scale_calibration()) if not self.scale_edit_active else {})
+        highlights = dict(highlights)
+        if hasattr(self, 'delete_scale_bar_btn'):
+            self.delete_scale_bar_btn.setEnabled(bool(self.scale_edit_active and
+                (self.scale_selected_lines or self.scale_selected_point is not None)))
+        if reviewing and not interactive and review_dialog.signature != review_dialog.evidence_key():
+            review_dialog.schedule()
         if hasattr(self, "pin_scale_bar_btn"):
             self.pin_scale_bar_btn.setEnabled(visible and self.can_pin_scale_bar())
         if not visible:
@@ -2076,10 +2156,14 @@ class OperationsScaleMixin:
             space = str(self.scale_pending_space or "source")
             selected_point = self.scale_selected_point
             selected_lines = set(int(i) for i in self.scale_selected_lines)
+            excluded = set(self._excluded_scale_ids)
         else:
             calibration = self.current_display_scale_calibration()
             lines = calibration_lines(calibration)
             constraints = calibration_constraints(calibration)
+            extra = calibration.get('excluded_lines', []) if isinstance(calibration, dict) else []
+            lines.extend(copy.deepcopy(extra))
+            excluded = {str(line['id']) for line in extra}
             space = str(calibration.get("space", "source") if isinstance(calibration, dict) else "source")
             if space == "source":
                 lines = self.scale_lines_at_reference(lines)
@@ -2097,7 +2181,8 @@ class OperationsScaleMixin:
                     display_points.append([float(mapped[0]), float(mapped[1])])
             if len(display_points) != len(raw_points) or len(display_points) < 2:
                 continue
-            fitted = None if interactive else fit_bar(line)
+            direction_only = line.get('role') == 'direction_only'
+            fitted = None if interactive or direction_only else fit_bar(line)
             ticks: list[dict[str, Any]] = []
             if fitted is not None:
                 local_mean = safe_float(fitted.get("mean_px_per_cm"), math.nan)
@@ -2129,7 +2214,7 @@ class OperationsScaleMixin:
                                 if mapped is not None:
                                     ticks.append({"point":[float(mapped[0]),float(mapped[1])],"major":True,"label":f"{length_cm:g}"})
             dimensions: list[dict[str, Any]] = []
-            if not interactive:
+            if not interactive and not direction_only:
                 length_map = self.scale_length_map(line)
                 for seg_index, cm in sorted(length_map.items()):
                     if not (0 <= int(seg_index) < len(display_points)-1):
@@ -2139,6 +2224,9 @@ class OperationsScaleMixin:
                         "p1": [float(display_points[int(seg_index)+1][0]), float(display_points[int(seg_index)+1][1])],
                         "label": f"{float(cm):g} cm",
                     })
+            identity = str(line.get('id', f'L{line_index+1}'))
+            if self.scale_edit_active and line.get('role') == 'metric_ruler' and len(self.scale_length_map(line)) < len(raw_points) - 1:
+                highlights[identity] = 'error'
             overlays.append({
                 "points": display_points,
                 "ticks": ticks,
@@ -2147,7 +2235,11 @@ class OperationsScaleMixin:
                 "selected_line": bool(line_index in selected_lines),
                 "line_id": str(line.get("id", f"L{line_index+1}")),
                 "review_severity": highlights.get(str(line.get('id', '')), ''),
-                "review_label": str(line.get('id', '')) if reviewing else '',
+                "review_label": str(line.get('id', f'L{line_index+1}')),
+                "excluded": str(line.get('id', '')) in excluded,
+                "color": ruler_color(line.get('id', f'L{line_index+1}'),
+                    highlights.get(str(line.get('id', '')), ''), str(line.get('id', '')) in excluded,
+                    direction_only or not self.scale_length_map(line)),
             })
 
         # Build angle overlays from committed/pending constraints.  The helper
@@ -2162,7 +2254,7 @@ class OperationsScaleMixin:
         for con in constraints:
             a = id_to_index.get(str(con.get("line_a", "")))
             b = id_to_index.get(str(con.get("line_b", "")))
-            if a is None or b is None:
+            if a is None or b is None or {str(con.get('line_a')), str(con.get('line_b'))} & excluded:
                 continue
             item = self.build_scale_angle_overlay(a, b, con, editing=False)
             if item is not None:

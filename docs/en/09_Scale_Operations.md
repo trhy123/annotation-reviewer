@@ -14,7 +14,7 @@ Confirm the video/annotation pairing, visible tick centres, known physical lengt
 | One known interval | Two-point ruler, Auto | Default Uniform 2-D cm |
 | Multi-tick ruler with changing along-ruler scale | Enter every adjacent length, Auto | Ruler-based 2D with a first-tick cross-axis assumption |
 | Parallel rulers | Auto, reference ruler plus checks | Uniform or Ruler-based 2D |
-| Independent lengths and physical angles | 2D fit, Auto | Compare Uniform, Affine and Homography |
+| Independent lengths and physical angles | Review, Auto | Compare Uniform, Affine and Homography |
 | Only along-ruler measurements | Explicit Ruler 1D | One-dimensional cm |
 | Explicitly desired local scale field | Local field | Exploratory 2-D cm within its valid domain |
 
@@ -34,9 +34,8 @@ Open **Edit → Scale** on the command tab bar.
 | Pin bar | In Fixed canvas, rebind an eligible single ruler to the Camera reference frame; does not supply length |
 | Exclude/restore | Toggle selected rulers in the fit; preserve observations and omit affected angle constraints |
 | Model list | Auto or a specific model; selection is not commitment |
-| Ruler | Review a ruler or ruler-based plane |
-| 2D fit | Compare general plane models |
-| Local field | Explicit local field review, not an automatic fallback |
+| Review | One nonmodal review for all seven choices; no separate Ruler, 2D fit or Local field button |
+| Delete bar | Remove selected whole bars and their dependent angles from the draft; undo by cancelling the draft or undoing the committed change |
 | Update (Geometry revision) | Review historical geometry and revisions, not ordinary ruler editing |
 | Scale metric / Condition / Next / Details | Current model, conditioning, evidence suggestions and diagnostics; optional evidence for a more complex model does not mean the current model is invalid |
 
@@ -51,8 +50,10 @@ Open **Edit → Scale** on the command tab bar.
 1. Seek to a clear frame with a fixed reference. Choose Edit → Scale → Edit, then Add bar.
 2. Drag both endpoints to the physical ticks. Clicking a point selects it; clicking another position can move the selected point. Click the selected point again to deselect it.
 3. Left-click the segment to open its floating editor. Enter its actual length in cm, e.g. 10; press Enter or the confirm button.
-4. Leave Auto selected and click Apply to open review. A valid candidate appears on the main canvas.
+4. For a new calibration select Auto, then click Review or Apply to open review. A valid candidate appears on the main canvas.
 5. Keep the default isotropic assumption, inspect the preview, click Apply selection, and Save/Save as.
+
+To remove a whole bar, select it with Ctrl+click (or Locate ruler/point in Review) and click Delete bar. Delete removes a selected point, or the selected whole bar(s) when only bars are selected. Removing a bar also removes its angle constraints; remaining IDs are not renumbered. Delete is different from Exclude/restore and from clearing a length. If the last measured bar is removed, explicitly provide a new metric model or confirm removal of Scale; the old metric scale must not silently return.
 
 A complete two-point ruler with one length is not a three-point ruler with missing evidence. Do not add unnecessary ticks just to obtain a more complex model. New intervals start blank; values inferred from an existing grid are not independent measurements. Confirming a blank removes that interval constraint; supply it again or explicitly mark the entire bar Direction only.
 
@@ -87,7 +88,7 @@ Enter physical angles strictly between 0 and 180 degrees; confirming a blank rem
 
 ### 9.3.3 Independent plane constraints
 
-Distribute differently oriented measured rulers across the research area and add known angles. Do not cluster evidence in one corner or assume an image right angle is a physical right angle. Open 2D fit → Auto. The application compares identifiable models. If the experiment calls for Homography, select it explicitly and jointly fit all valid evidence in that mode. Small observation differences are allowed within a justified noise budget. Weak leave-one-ruler predictions require review; missing inputs, degeneracy or a substantial inconsistency still need correction.
+Distribute differently oriented measured rulers across the research area and add known angles. Do not cluster evidence in one corner or assume an image right angle is a physical right angle. Choose Auto in the model list and click Review. The application compares identifiable models. If the experiment calls for Homography, select it explicitly and jointly fit all valid evidence in that mode. Small observation differences are allowed within a justified noise budget. Weak leave-one-ruler predictions require review; missing inputs, degeneracy or a substantial inconsistency still need correction.
 
 ## 9.4 All seven choices: scope, evidence and equations
 
@@ -194,12 +195,12 @@ Changing Origin subtracts a constant and does not move the integration reference
 
 ## 9.5 Review, preview, diagnose and commit
 
-1. Click Apply, Ruler or 2D fit to open nonmodal review. It shows the active and previewed models. Choose Auto or a specific candidate.
+1. Click Review (or Apply when changed evidence needs review) to open nonmodal review. It shows the active and previewed models. Choose Auto or a specific candidate.
 2. Valid candidates preview on the **main canvas**, not inside the review window. Inspect Grid, Axis and ruler; seek, zoom and pan freely.
 3. Ordinary use needs only the model and transverse assumption. Expand Show advanced settings and diagnostics for the measurement region, direction, click uncertainty, relative length error, angle error, ROI disagreement and fit diagnostics. General plane and directional review expose different relevant tolerances.
 4. If no candidate is available, the active model remains visible and Apply selection is disabled. Read the ruler/interval/point ID, along/off-line residual, the applicable click-error limit, length/angle residuals, rank and validation. Locate ruler/point seeks to the observation and selects the relevant evidence. Use Edit rulers to modify it.
 5. Supply a missing real interval, correct an off-line tick, or verify conflicting lengths/angles against the experiment. Exclude/restore permits excluding a demonstrably unreliable selected ruler without deleting it. Set click uncertainty to reflect actual placement precision. The fit can accommodate small measurement differences; substantial conflicts still need investigation rather than a larger uncertainty chosen merely to pass.
-6. Changes recalculate; Recalculate also runs the review. Revert preview restores the active display. Apply selection commits as one History operation. Cancel/Keep original retains the active model and discards the candidate.
+6. Keep this window open while editing. Model selection, length/angle edits, point moves, exclusions and settings automatically refresh the preview after a short debounce; Recalculate is optional. During a pending calculation the active geometry is shown, and Apply selection is disabled. The main model list and review list share the selected draft model while editing. A saved model is preselected on entering Edit; Auto is a deliberate choice, not a reset on reopening the window. Revert preview restores the active display. Apply selection commits as one History operation. Cancel/Keep original retains the active model and discards the candidate.
 7. Save writes the current file; for substantial geometry changes use Save as to keep the previous file. Undo/Redo applies to committed changes and is not a substitute for preserving historical files.
 
 ### 9.5.1 Residuals, colours and validation
@@ -207,13 +208,17 @@ Changing Origin subtracts a constant and does not move the integration reference
 | Diagnostic | Interpretation and next action |
 |---|---|
 | Red error | Missing/degenerate evidence or a residual above its review limit; locate the observation and check it |
-| Orange warning | A small difference explained by click noise, or a weak independent prediction; review a conditional model, without declaring one ruler wrong |
+| Yellow warning | A small difference explained by click noise, or a weak independent prediction; review a conditional model, without declaring one ruler wrong |
 | Insufficient rank | The parameters are not identified; add independent directions/locations |
 | Large Condition | Small input changes can greatly affect predictions; inspect distribution and ROI |
 | Weak/unavailable leave-one-ruler prediction | The remaining controls do not predict the removed ruler reliably; that ruler may be essential rather than wrong |
 | Auto ambiguity | Several models fit but disagree across the ROI; choose from experimental knowledge or add independent evidence |
 
+In the Scale overlay, each visible ruler always has its ID. Normal measured bars use stable identity hues; direction-only bars use violet; yellow means review and red means conflict or missing declared evidence. Excluded bars are grey and marked ×. A global model warning does not accuse any particular bar of an incorrect measurement.
+
 Read the selected model's diagnostics first. An angle belongs to a pair of bars: highlight both, with text explaining that a residual cannot identify a unique culprit. Colour is accompanied by a severity label.
+
+A Homography may have rank 5/5 but only five scalar constraints (e.g. two lengths and three angles). It can then fit these constraints almost exactly, yet extrapolate poorly between and beyond them. Do not clear an otherwise valid length to force zero residual. Keep independent measured lengths distributed over depth. Compare accepted candidate predictions in the ROI, including for an explicitly chosen Homography; a large discrepancy is model sensitivity, not a measured accuracy error. A weak or minimally constrained model may still be previewed and explicitly accepted, but should not be automatically treated as independently verified.
 
 General plane and directional-ruler length/angle review default to a 1% length tolerance floor, 0.5-degree angle floor and 1-pixel click standard deviation. The pixel unit is a **pixel in the Scale reference-image coordinate system**, not an enlarged on-screen pixel; preview zoom does not change this unit. For each observation, use the larger of its stated tolerance floor and three propagated click standard deviations through the fitted map. A short direction bar legitimately has a larger angular noise budget than a long one; this is not a blanket increase in angle tolerance. Leave-one review separates observation noise from training-parameter sensitivity. Broad prediction uncertainty is not automatic validation or a calibrated global confidence interval.
 
@@ -224,7 +229,7 @@ $$
 L(t)=\sigma_{\rm eff}(t)\sqrt{2\ln(n/\alpha)}.
 $$
 
-A combined along/off-line residual below its applicable $L(t)$ can produce a candidate; a residual exceeding the old three-click-sigma level remains an orange warning. This 99% family-wise engineering budget assumes independent isotropic Gaussian click errors and local propagation. **It is not a 99% accuracy guarantee for centimetre coordinates.** The software does not infer a larger click sigma from the same residuals to make a fit pass. Declare 2 px or 4 px only when justified by real image/mark localisation uncertainty; that value is retained.
+A combined along/off-line residual below its applicable $L(t)$ can produce a candidate; a residual exceeding the old three-click-sigma level remains a yellow warning. This 99% family-wise engineering budget assumes independent isotropic Gaussian click errors and local propagation. **It is not a 99% accuracy guarantee for centimetre coordinates.** The software does not infer a larger click sigma from the same residuals to make a fit pass. Declare 2 px or 4 px only when justified by real image/mark localisation uncertainty; that value is retained.
 
 An interval residual on the fitted primary ruler is the difference of two reviewed tick residuals, not independent evidence against those same ticks. If its ordinary length limit is exceeded but the two propagated tick budgets still explain it, the candidate retains **conditional review** with the ordinary limit, applicable shared budget and actual difference. Conflicting independent rulers still require correction. Missing ticks/interval lengths, reversed tick order, gross outliers and invalid projection domains cannot be repaired or approved by increasing this budget.
 

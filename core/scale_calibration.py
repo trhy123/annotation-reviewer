@@ -1904,6 +1904,20 @@ def calibration_metric_evidence(value):
                     'camera_geometry_fingerprint') if key in data})
 
 
+def saved_scale_review_reasons(calibration):
+    """Return saved uncertainties that merit review for any Scale model."""
+    if not isinstance(calibration, dict):
+        return []
+    diagnostics = calibration.get('diagnostics') or {}
+    reasons = diagnostics.get('review_reasons') or calibration.get('review_reasons') or ()
+    informational = {'noise_tolerated_ruler_observation', 'noise_tolerated_residual'}
+    review = set(reasons) - informational
+    level = diagnostics.get('validation_level')
+    if isinstance(level, str) and level.startswith('conditional_'):
+        review.add(level)
+    return sorted(review)
+
+
 def _uniform_matrix(lengths, weights):
     ratios = np.asarray([obs['px_per_cm'] for obs in lengths])
     squared = np.square(weights[:len(lengths)])
@@ -2172,6 +2186,10 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
         fits[model] = fitted
         candidates[model] = dict(report, tried_objectives=[trial_report for _, trial_report, _ in trials])
     for name, report in candidates.items():
+        # Scalar constraint count is not an independent sample count. Equal
+        # count and parameter rank means no residual redundancy.
+        report['constraint_count'] = len(lengths_native) + len(cons)
+        report['residual_redundancy'] = max(0, report['constraint_count'] - report['required_rank'])
         report['validation_status'] = 'insufficient_validation'
         if report['rejection_reasons']:
             continue
@@ -2196,6 +2214,18 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
                   assumptions=dict(click_sigma_px=click_sigma_px, length_rel_tol=length_rel_tol,
                                    angle_deg_tol=angle_deg_tol, model_disagreement_rel=model_disagreement_rel),
                   measurement_roi_px=roi.tolist())
+    # Compare compatible candidates even when the user explicitly chooses one.
+    # This is a sensitivity diagnostic, not a new rejection rule.
+    comparisons = []
+    for i, a in enumerate(accepted):
+        for b in accepted[i + 1:]:
+            distance, local = _plane_roi_disagreement(
+                np.asarray(candidates[a]['matrix_px_to_cm']),
+                np.asarray(candidates[b]['matrix_px_to_cm']), roi)
+            comparisons.append(dict(first=a, second=b,
+                distance_rel=float(distance) if math.isfinite(distance) else None,
+                local_scale_rel=float(local) if math.isfinite(local) else None))
+    result['roi_model_comparisons'] = comparisons
     if requested != 'auto':
         accepted = [name for name in accepted if name == requested]
     if not accepted:

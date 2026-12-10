@@ -491,8 +491,13 @@ class InputMixin:
             if key == Qt.Key.Key_Delete:
                 ctrl.delete_point()
                 return
-        if key == Qt.Key.Key_Delete and self.scale_edit_active and self.scale_selected_point is not None:
+        if (key == Qt.Key.Key_Delete and self.scale_edit_active and self.scale_calibration_page_visible()
+                and self.scale_selected_point is not None):
             if self.scale_delete_selected_point():
+                return
+        if (key == Qt.Key.Key_Delete and self.scale_edit_active and self.scale_calibration_page_visible()
+                and self.scale_selected_lines and self.scale_selected_point is None):
+            if self.scale_delete_selected_lines():
                 return
         if key == Qt.Key.Key_Escape and self.scale_edit_active:
             if self.scale_angle_editor is not None:

@@ -529,8 +529,8 @@ class GeometryGuiTests(unittest.TestCase):
                         if isinstance(layout, QGridLayout):
                             self.assertLessEqual(layout.rowCount(), 4, w.edit_tabs.tabText(index))
                     controls = (w.point_scale_edit, w.add_scale_bar_btn, w.pin_scale_bar_btn,
-                                w.apply_point_scale_btn, w.scale_model_combo, w.review_planar_scale_btn,
-                                w.review_fixed_field_btn, w.review_ruler_btn, w.geometry_revision_button,
+                                w.apply_point_scale_btn, w.scale_model_combo, w.review_scale_btn,
+                                w.delete_scale_bar_btn, w.geometry_revision_button,
                                 w.scale_exclude_btn)
                     bounds = []
                     for control in controls:
@@ -828,7 +828,7 @@ class GeometryGuiTests(unittest.TestCase):
         settings = dict(mode=1, direction=0, sigma='1', angle='0', scale='10', reference='20,30',
                         basis='Synthetic assumption', roi='0,0,200,300')
         window.scale_model_combo.setCurrentIndex(window.scale_model_combo.findData('restricted'))
-        window.review_ruler_btn.click()
+        window.review_scale_btn.click()
         dialog = window._geometry_review_dialog
         dialog.select_model('restricted')
         dialog.cross_axis_assumption.setChecked(False)

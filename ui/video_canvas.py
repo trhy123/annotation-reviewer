@@ -2042,7 +2042,7 @@ class _VideoCanvasMixin:
             return
         for bar in self.scale_bar_overlay:
             severity = bar.get('review_severity')
-            blue = QColor(239, 83, 80) if severity == 'error' else QColor(255, 167, 38) if severity == 'warning' else QColor(0, 0, 255)
+            blue = QColor(bar.get('color') or ('#ef5350' if severity == 'error' else '#facc15' if severity == 'warning' else '#38bdf8'))
             points = [
                 (safe_float(point[0], math.nan), safe_float(point[1], math.nan))
                 for point in list(bar.get("points", []) or [])
@@ -2080,7 +2080,7 @@ class _VideoCanvasMixin:
                     painter.drawLine(a,b)
 
             if bar.get('review_label'):
-                label = bar['review_label'] + (' !' if severity in ('error', 'warning') else '')
+                label = bar['review_label'] + (' ×' if bar.get('excluded') else ' !' if severity in ('error', 'warning') else '')
                 at = QPoint(int((first.x() + last.x()) / 2 + nx * 22), int((first.y() + last.y()) / 2 + ny * 22))
                 self.draw_outlined_text(painter, at, label, blue, size=12, weight=700,
                                         outline=QColor(0, 0, 0, 220), outline_width=2)
@@ -2163,7 +2163,7 @@ class _VideoCanvasMixin:
                 painter.drawEllipse(QRectF(point.x() - 6, point.y() - 6, 12, 12))
         for angle in self.scale_angle_overlay:
             severity = angle.get('review_severity')
-            angle_color = QColor(239, 83, 80) if severity == 'error' else QColor(255, 167, 38) if severity == 'warning' else QColor(255, 255, 255, 220)
+            angle_color = QColor(239, 83, 80) if severity == 'error' else QColor(250, 204, 21) if severity == 'warning' else QColor(255, 255, 255, 220)
             raw_curve = list(angle.get("curve", []) or [])
             curve = [
                 self.video_to_widget_float(float(p[0]), float(p[1]))

@@ -807,8 +807,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
  'operations.scale.diagnostic_7': 'Condition: {v0}',
  'operations.scale.diagnostic_8': 'CV length error: {v0:.3g}%',
  'operations.scale.diagnostic_9': 'CV length error: N/A',
- 'operations.scale.diagnostic_10': 'Fit/CV diagnostics are review aids only; analysis treats entered '
-                                   'calibration data as authoritative.',
+ 'operations.scale.diagnostic_10': 'Fit/CV diagnostics aid review. Analysis evaluates the accepted numerical model saved in SQLite; it does not refit the original observations.',
  'operations.scale.diagnostic_11': 'Condition number: {v0:.4g}',
  'operations.scale.diagnostic_12': 'Fit RMS: {v0:.4g} cm',
  'operations.scale.diagnostic_13': 'Max length residual: {v0:.4g} cm',

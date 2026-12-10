@@ -431,17 +431,14 @@ class OperationsEditMixin:
         self.scale_metric_status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.scale_need_label = QLabel(tr("Inputs: 0 lines · 0 lengths · 0 angles | Need: add an absolute length"))
         self.scale_need_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.review_planar_scale_btn = CompactTextButton(tr('2D fit'))
-        set_help(self.review_planar_scale_btn, tr('Compare Uniform, Affine and Homography candidates. For a single ruler, Auto opens the Ruler-based 2D workflow.'))
-        self.review_planar_scale_btn.setEnabled(False)
-        self.review_planar_scale_btn.clicked.connect(lambda: self.review_planar_scale(interactive=True))
-        self.review_fixed_field_btn = CompactTextButton(tr('Local field'))
-        self.review_fixed_field_btn.setEnabled(False)
-        self.review_fixed_field_btn.clicked.connect(lambda: self.review_fixed_scale_field(interactive=True))
-        self.review_ruler_btn = CompactTextButton(tr('Ruler'))
-        set_help(self.review_ruler_btn, tr('Review the ruler as 1-D or as a 2-D ruler-based calibration. The perpendicular equal-scale assumption is prefilled by default.'))
-        self.review_ruler_btn.setEnabled(False)
-        self.review_ruler_btn.clicked.connect(lambda: self.review_ruler_scale())
+        self.review_scale_btn = CompactTextButton(tr('Review'))
+        set_help(self.review_scale_btn, tr('Review the selected Scale model; edits update the preview automatically.'))
+        self.review_scale_btn.setEnabled(False)
+        self.review_scale_btn.clicked.connect(lambda: self.open_geometry_review())
+        self.delete_scale_bar_btn = CompactTextButton(tr('Delete bar'))
+        set_help(self.delete_scale_bar_btn, tr('Delete selected rulers and their angle constraints from the draft.'))
+        self.delete_scale_bar_btn.setEnabled(False)
+        self.delete_scale_bar_btn.clicked.connect(lambda: self.scale_delete_selected_lines())
         self.scale_model_combo = QComboBox()
         for key, label in [('auto', 'Auto'), ('uniform', 'Uniform'), ('ruler_1d', 'Ruler 1D'),
                            ('restricted', 'Ruler-based 2D'), ('affine', 'Affine'),
@@ -454,7 +451,6 @@ class OperationsEditMixin:
         self.scale_exclude_btn.clicked.connect(self.toggle_scale_exclusion)
         self.scale_exclude_btn.setEnabled(False)
         self.scale_model_combo.setToolTip(tr('Auto checks measured intervals. Compatible one-direction rulers use equal cross scale at the first tick. Choose Ruler 1D for along-ruler coordinates or select Local field explicitly.'))
-        self.review_fixed_field_btn.setToolTip(self.scale_model_combo.toolTip())
         self.geometry_revision_button = CompactTextButton(tr('Update'))
         set_help(self.geometry_revision_button, tr('Review and preview a newer geometry revision for this historical project. This is separate from ordinary ruler editing.'))
         self.geometry_revision_button.setEnabled(False)
@@ -464,7 +460,7 @@ class OperationsEditMixin:
         details.clicked.connect(lambda: QMessageBox.information(self, tr('Scale diagnostics'), self.scale_need_label.toolTip()))
         for row, controls in enumerate((
             (QLabel('px/cm'), self.point_scale_edit, self.apply_point_scale_btn, self.add_scale_bar_btn),
-            (self.scale_model_combo, self.review_ruler_btn, self.review_planar_scale_btn, self.review_fixed_field_btn),
+            (self.scale_model_combo, self.review_scale_btn, self.delete_scale_bar_btn),
             (self.pin_scale_bar_btn, self.scale_exclude_btn, self.geometry_revision_button, details),
         )):
             actions = QHBoxLayout()
