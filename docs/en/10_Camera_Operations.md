@@ -154,7 +154,7 @@ Both use the same source coordinates and registration. View zoom/panning changes
 
 Grid requires a valid Scale and a valid mapping from the current picture to its defining plane. Merely changing a Camera model label should not erase a completed physical mapping defined wholly in one source picture: that pixel-to-cm mapping still belongs to the same immutable picture; Camera changes how to reach it. Rulers assembled from several source pictures, or with uncertain binding, must be re-registered from originals.
 
-The ruler in “00080【06】…向熟练的胡蜂学习” is defined in source picture 1717. This kind of verified same-picture binding can retain its mapping; clearing it solely because the Camera fingerprint changed was a defect. Keeping the Scale does not validate every Camera choice. If current/reference registration actually fails, keep source imagery and diagnosis, not a fabricated identity or centimetre grid. Grid coverage, measurement region, clipping and HUD sampling remain Scale settings; see Chapter 9.
+A ruler defined entirely in one verified source picture can retain its mapping when the Camera fingerprint changes. Keeping the Scale does not validate every Camera choice. If current/reference registration actually fails, keep source imagery and diagnosis, not a fabricated identity or centimetre grid. Grid coverage, measurement region, clipping and HUD sampling remain Scale settings; see Chapter 9.
 
 ## 10.6 Time, registration failure and recovery
 
@@ -184,7 +184,7 @@ Preserving historical data means retaining original observations/results and the
 
 Historical V1 integer behaviour and review v1/v2/v3 numerical paths remain reproducible. New v4 consensus refitting does not automatically rewrite those policies. To adopt the reviewed Camera, explicitly preview its validity domain, reference and effects on Scale/Origin before saving a revision.
 
-In “20230831_142502_407-4”, the first old Camera Anchor is at picture 11 while Scale is defined in picture 1. A Scale-only update should first retain the saved Camera. Selecting a new reviewed Camera may leave pictures 1–10 without registration support. Inspect the source video and add genuine boundary observations, or explicitly mark those pictures unusable; do not copy picture-11 coordinates as picture-1 clicks. This registration issue does not prove that the Homography length/angle constraints cannot fit.
+For example, a project can have its first Camera Anchor at picture 11 while Scale is defined in picture 1. A Scale-only update should first retain the saved Camera. Selecting a new reviewed Camera may leave pictures 1–10 without registration support. Inspect the source video and add genuine boundary observations, or explicitly mark those pictures unusable; do not copy picture-11 coordinates as picture-1 clicks. This registration issue does not prove that the Homography length/angle constraints cannot fit.
 
 ### 10.7.3 Before saving and exporting
 
