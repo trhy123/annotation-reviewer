@@ -1,4 +1,4 @@
-"""Regression tests for historical evidence and the 0.75.10 closing changes."""
+"""Regression checks for legacy ruler evidence and verified source timing."""
 import copy
 import numpy as np
 import pytest

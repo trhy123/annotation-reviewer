@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import patch
 
-import test_7511_review_and_binding as fixtures
+import test_scale_source_binding_and_review_gui as fixtures
 
 
 class ImperfectRulerReviewTests(unittest.TestCase):

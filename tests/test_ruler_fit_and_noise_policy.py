@@ -1,4 +1,4 @@
-"""Independent 75.12 click-noise, saved-result and safety boundary regressions."""
+"""Ruler fitting, click-noise tolerance, and saved-result regression tests."""
 import copy
 import json
 from unittest.mock import patch

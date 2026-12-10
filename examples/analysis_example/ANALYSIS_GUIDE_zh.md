@@ -1,5 +1,7 @@
 # 输出数据分析指南
 
+[English analysis guide](ANALYSIS_GUIDE.md)
+
 本章说明如何把保存后的标注转成可核验、可比较的分析结果。先确定问题和观察单位，再核对时基与坐标，处理身份、缺口和定位误差，最后选择能回答问题的指标。随章示例以合成轨迹演示这条流程，可作为分析项目的起点。
 
 ## 16.1 先确定问题和比较单位
@@ -276,7 +278,7 @@ for result in summarize_motion(rows, confirmed_fps=10, first_frame=1, last_frame
 
 | 文件或目录 | 用途 |
 | --- | --- |
-| `README.md`、`README_zh.md`、`ANALYSIS_GUIDE_zh.md` | 英文和中文快速入门，以及读取、指标和统计的中文详解。 |
+| `README.md`、`README_zh.md`、`ANALYSIS_GUIDE.md`、`ANALYSIS_GUIDE_zh.md` | 双语快速入门以及读取、指标和统计指南。 |
 | `requirements.txt` | 示例脚本和回归测试的 Python 依赖。 |
 | `backend/pyproject.toml`、`backend/src/` | 共享后端的构建与依赖设置、可安装模块源码及其发布清单。 |
 | `boutlist.csv`、`analysis_config.json` | 样本路径与帧窗，以及按单位配置的阈值和运行资源限制。 |
@@ -355,33 +357,31 @@ print(steps[["frame", "step_distance", "step_dt_s", "speed"]])
 2. **用真实片段验证。** 比较同一份标注的 SQLite 和 CSV 是否读出一致的帧、ID 及坐标。抽查人工追踪、缺少元数据、相机移动和频繁遮挡等样本。把阈值附近的片段回放，与分析判定逐一对照。
 3. **复现结果。** 记录输入版本和排除理由、实际时基和坐标空间、有效观测、修复和平滑规则、指标分母、统计单位及代码版本。用清单和配置重跑一份代表性样本，核对主要结果。
 
-## 16.7 使用注册坐标：二维厘米与一维标尺
+## 16.7 使用注册坐标并选择二维或沿尺指标
 
-分析程序应优先使用 Annotation Reviewer 的共享注册几何接口，不要在 `analysis_example` 中复制 Camera 或 Scale 公式。读取 SQLite 时，`read_sqlite(..., registered=True)` 会按项目合同生成注册坐标；读取 Registered CSV 时，`read_csv` 会核验 CSV 与 `.metadata.json` 的合同和哈希。
+读取 SQLite 时，共享几何读取器按项目坐标合同应用已保存的 Camera 和 Scale。读取注册 CSV 时，`read_csv` 对照配套的 `.metadata.json` 校验坐标合同与文件哈希。在示例目录运行 `python generate_demo.py` 后可执行以下代码。
 
 ```python
-from utils.readers import read_sqlite, read_csv
+from utils.readers import read_csv, read_sqlite
 
-# 默认读取已保存标注，并按几何合同生成注册坐标。
-df = read_sqlite("inputs/sample.sqlite", registered=True, include_extrapolated=False)
+strict = read_sqlite("inputs/demo_geometry.sqlite")
+expanded = read_sqlite("inputs/demo_geometry.sqlite", include_extrapolated=True)
+registered_csv = read_csv("inputs/demo_geometry.csv")
+ruler = read_sqlite("inputs/demo_ruler.sqlite")
 
-# 如果要做外推敏感性分析，显式纳入外推记录，并在报告中统计其数量。
-df_with_extrapolation = read_sqlite(
-    "inputs/sample.sqlite", registered=True, include_extrapolated=True
-)
-
-# Registered CSV 必须与同名 .metadata.json 配套；Reader 会校验其合同。
-registered_csv = read_csv("inputs/sample_registered.csv", include_extrapolated=False)
+for points in (strict, expanded, registered_csv):
+    print(points.attrs["analysis_geometry_qc"])
+print(ruler.loc[ruler.point_valid, ["frame", "ruler_s_cm"]])
 ```
 
-先检查 `coordinate_dimension`、`coordinate_unit`、`metric_status` 和 `metric_quality`：
+选择指标前先检查 `coordinate_dimension`、`coordinate_unit`、`metric_status` 和 `metric_quality`。
 
-- `coordinate_dimension=2`、`coordinate_unit=cm`：使用 `registered_x_cm`、`registered_y_cm` 进行二维分析。
-- `coordinate_dimension=1`、`coordinate_unit=cm_along_ruler`：使用 `ruler_s_cm` 进行沿标尺的一维分析。可计算有符号位移、沿尺速度、路程、方向反转和一维区间；不要伪造 `x_cm/y_cm`，也不要计算二维面积或 Voronoi。
-- `coordinate_unit=px` 或 `pixel_only`：只做像素空间分析，并明确记录单位。
-- `metric_status=extrapolated`：坐标可以计算，但超出声明的证据支持范围。是否纳入由研究方案决定，必须报告外推比例。
-- `camera_unregistered`、`scale_invalid`、非有限值或数学无效坐标不得作为有效厘米坐标。未注册帧处要切分连续轨迹，不跨缺口直接计算速度。
+- `coordinate_dimension=2d` 且 `coordinate_unit=cm` 支持二维分析。查看 `registered_x_cm` 和 `registered_y_cm`，计算时使用纳入的行（`point_valid`）。
+- `coordinate_dimension=1d` 且 `coordinate_unit=cm_along_ruler` 时，使用 `ruler_s_cm` 计算沿尺的有符号位移、路程、有可信时基的速度、反向次数和区间停留。面积和 Voronoi 计算需要有效的二维坐标合同。
+- `coordinate_dimension=pixel` 使用像素坐标。记录实际坐标空间及 `pixel` 单位。
+- `metric_status=extrapolated` 表示模型能计算域外坐标。默认排除这些行。按研究计划进行敏感性分析时，可显式启用 `include_extrapolated` 并报告纳入分母。
+- `camera_unregistered`、`invalid_scale_projection` 等状态表示相应测量不可用。在这些观测处断开轨迹，计算速度时保留缺口。
 
-`metric_quality` 描述模型假设，例如 `conditional_plane`、`exploratory_local_field` 或 `legacy_local_field`。它不是一刀切的禁用状态。用户明确选择或历史项目采用的模型，只要当前点的映射数值有效且指标维度适用，就可以分析；在结果中保留质量标签和假设说明。
+`metric_quality` 描述模型的证据和假设，例如 `conditional_plane`、`exploratory_local_field` 或 `legacy_local_field`。当保存模型的映射有效且指标维度适用时可继续分析，并在报告中保留质量标签和假设说明。
 
-所有二维全局坐标均以唯一 Origin 为原点。Hive 和其他固定参考点只用于相对距离与方位：先在 Origin 坐标系中得到目标和参考点坐标，再计算二者差值。不要为 Hive 或其他参考点创建新的坐标系。
+所有二维全局坐标共用一个 Origin。计算相对距离与方位时，在同一坐标系中用目标坐标减去 Hive 或其他参考点的坐标。

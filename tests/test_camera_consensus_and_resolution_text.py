@@ -1,4 +1,4 @@
-"""Numerical and display regression checks for the 75.11 Camera follow-up."""
+"""Numerical and display checks for Camera consensus and resolution messages."""
 import hashlib
 import json
 import unittest

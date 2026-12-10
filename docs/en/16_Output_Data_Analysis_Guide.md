@@ -384,7 +384,7 @@ Download `AnnotationReviewer-analysis-example.zip` from the matching Reviewer re
 
 | Path | Purpose |
 | --- | --- |
-| `README.md`, `README_zh.md`, `ANALYSIS_GUIDE_zh.md` | English and Chinese quick starts and the full Chinese guide to readers, metrics, and statistics. |
+| `README.md`, `README_zh.md`, `ANALYSIS_GUIDE.md`, `ANALYSIS_GUIDE_zh.md` | English and Chinese quick starts and full guides to readers, metrics, and statistics. |
 | `requirements.txt` | Dependencies of the example scripts and regression tests. |
 | `backend/pyproject.toml`, `backend/src/` | Shared backend build and dependency settings, installable module sources, and their release manifest. |
 | `boutlist.csv`, `analysis_config.json` | Input paths and frame windows, and unit-specific thresholds and resource limits. |

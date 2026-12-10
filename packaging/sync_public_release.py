@@ -24,6 +24,7 @@ PUBLIC_EXAMPLE_FILES = frozenset(f'{EXAMPLE_PROJECT}/{name}' for name in (
     '.gitignore',
     'README.md',
     'README_zh.md',
+    'ANALYSIS_GUIDE.md',
     'ANALYSIS_GUIDE_zh.md',
     'requirements.txt',
     'boutlist.csv',
@@ -49,7 +50,6 @@ PUBLIC_EXAMPLE_FILES = frozenset(f'{EXAMPLE_PROJECT}/{name}' for name in (
 ))
 BACKEND_CONFIG = 'packaging/analysis_backend/pyproject.toml'
 LEGACY_EXAMPLE_FILES = {
-    f'{EXAMPLE_PROJECT}/ANALYSIS_GUIDE.md',
     f'{EXAMPLE_PROJECT}/IMPLEMENTATION_STATUS.md',
 }
 BACKEND_PROJECT = f'{EXAMPLE_PROJECT}/backend'

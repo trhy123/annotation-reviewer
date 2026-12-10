@@ -1,7 +1,4 @@
-"""Run from current AR repository: python -m pytest -q PATH/test_0758_remaining_geometry.py
-Two regression requirements which fail on the supplied 0.75.8; one aligned control.
-No GUI, no private inputs, and no file mutations.
-"""
+"""Regression checks for ruler tick validation and binding Origin to a registered picture."""
 import numpy as np
 import pandas as pd
 from core.scale_calibration import fit_planar_calibration, RulerObservationError

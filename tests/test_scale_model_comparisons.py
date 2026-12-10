@@ -4,7 +4,7 @@ import json
 import numpy as np
 from core import scale_calibration as scale
 from ui.scale_review_state import saved_scale_mode, saved_ruler_highlights, ruler_color
-from test_7511_scale import synthetic_plane, ROI
+from test_scale_click_noise_review import synthetic_plane, ROI
 
 
 def test_manual_homography_exposes_minimal_constraints_and_comparisons():

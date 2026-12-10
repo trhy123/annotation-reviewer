@@ -154,7 +154,7 @@ class ReviewGuiTests(unittest.TestCase):
         dialog.reject()
 
     def test_selected_model_residuals_have_angle_actions_without_wrong_blame(self):
-        from test_7511_scale import synthetic_plane
+        from test_scale_click_noise_review import synthetic_plane
         w = self.window
         w.session.width, w.session.height = 2000, 1200
         w.begin_scale_edit()
@@ -179,7 +179,7 @@ class ReviewGuiTests(unittest.TestCase):
         from core.annotation_store import ResultStore
         from core.reviewer_core import V5AnnotationSession
         from core.annotation_geometry import registered_annotation_rows
-        from test_7511_scale import synthetic_plane
+        from test_scale_click_noise_review import synthetic_plane
         w = self.window
         path = self.project_folder / 'input.sqlite'
         rows = pd.DataFrame(dict(frame=[1], track_id=[1], x=[1100.], y=[650.], w=[5.], h=[5.],
