@@ -108,7 +108,9 @@ def trails(window, lab, frame, identity=None):
             if len(group) < 2:
                 continue
             track = int(rows.iloc[0]['track_id'])
-            result.append(dict(track_id=track, points=[(x, y) for _, x, y in group],
+            result.append(dict(track_id=("preview", identity), trail_mode=mode,
+                point_frames=[f for f, _, _ in group], current_frame=frame,
+                points=[(x, y) for _, x, y in group],
                 color=window.trail_endpoint_rgbs(window.id_rgb(track), mode)[0],
                 alpha=getattr(window, mode+'_start_alpha_spin').value(),
                 thickness=getattr(window, mode+'_start_width_spin').value(),

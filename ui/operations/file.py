@@ -2017,7 +2017,7 @@ class OperationsFileMixin:
                 dialog.hide()
         self.finish_scale_edit_ui()
 
-        self.canvas.clear_gl_overlay()
+        self.canvas.reset_overlay_presentation()
         self.canvas.set_overlay([])
         self.canvas.set_coordinate_transform(None)
         self.canvas.set_image(QImage())
@@ -2189,7 +2189,7 @@ class OperationsFileMixin:
         self.overlay_scheduler.clear_prefetch()
         self.overlay_data_store.clear()
         self.trail_overlay_store.clear()
-        self.canvas.clear_gl_overlay()
+        self.canvas.reset_overlay_presentation()
         self.session = V5AnnotationSession()
         self.session.default_marker_types = self.marker_types
         self.session.boutlist_path = Path(boutlist_path)

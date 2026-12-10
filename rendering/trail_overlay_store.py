@@ -4,7 +4,7 @@ import colorsys
 import math
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass, field, replace, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Hashable, Iterable, Mapping, Sequence
 
 import numpy as np
@@ -337,10 +337,11 @@ class TrailGeometry:
     cache_bytes: int = 0
     shader_batches: tuple = ()
     shader_to_source: np.ndarray | None = None
+    ribbon_batches: tuple = ()
 
     @property
     def empty(self) -> bool:
-        return self.segments.size == 0 and not self.shader_batches
+        return self.segments.size == 0 and not self.shader_batches and not self.ribbon_batches
 
 
 class TrailGeometryCache:
@@ -618,9 +619,22 @@ class TrailOverlayStore:
 
         segments = transform_points_homography(geometry.segments.reshape(-1, 2), matrix).reshape(-1, 4)
         valid = np.isfinite(segments).all(axis=1)
+        from rendering.trail_ribbon import transform_ribbons
         return replace(geometry, segments=np.ascontiguousarray(segments[valid], dtype=np.float32),
                        colors=geometry.colors[valid], widths=geometry.widths[valid],
-                       styles=geometry.styles[valid], offsets=geometry.offsets[valid])
+                       styles=geometry.styles[valid], offsets=geometry.offsets[valid],
+                       ribbon_batches=transform_ribbons(geometry.ribbon_batches, matrix))
+
+    def preview_ribbons(self, frame_id: int, config: TrailRenderConfig, camera_motion=None):
+        """Evaluate retained trail arrays in reference coordinates for Qt preview."""
+        from rendering.trail_ribbon import ribbons_from_shader_batches
+
+        with self._lock:
+            snapshot = self._snapshot
+        key = camera_motion.key if camera_motion is not None else None
+        if snapshot is None or snapshot.camera_key != key or not config.enabled:
+            return ()
+        return ribbons_from_shader_batches(self._shader_geometry(snapshot, config).shader_batches, frame_id)
 
     def _reference_geometry(self, snapshot, frame_id, config):
         if config.shader:
@@ -674,13 +688,18 @@ class TrailOverlayStore:
             styles = _empty_u8()
             offsets = _empty_f32()
         cache_bytes = int(segments.nbytes + colors.nbytes + widths.nbytes + styles.nbytes + offsets.nbytes)
+        from rendering.trail_ribbon import ribbons_from_shader_batches
+        # Keep legacy arrays available to non-rendering callers. The packet
+        # compositor draws only these continuous endpoint-attribute batches.
+        ribbons = ribbons_from_shader_batches(self._shader_geometry(snapshot, config).shader_batches, frame_id)
         geometry = TrailGeometry(
             segments=segments,
             colors=colors,
             widths=widths,
             styles=styles,
             offsets=offsets,
-            cache_bytes=cache_bytes,
+            cache_bytes=cache_bytes + sum(batch.cache_bytes for batch in ribbons),
+            ribbon_batches=ribbons,
         )
         self.geometry_cache.put(cache_key, geometry)
         return geometry
@@ -715,8 +734,9 @@ class TrailOverlayStore:
                     segments,frames = segments[mask],frames[mask]
                     offsets = offsets[mask]
                 if len(segments):
-                    vertices = np.ascontiguousarray(np.column_stack((segments,frames,offsets)),np.float32)
-                    batches.append(TrailShaderBatch((key,entity.key,entity.geometry_token,mode),vertices,spec,color,*bounds,mode))
+                    vertices = np.ascontiguousarray(np.column_stack((segments,frames,offsets)),np.float64)
+                    batches.append(TrailShaderBatch((key,entity.key,entity.geometry_token,mode),vertices,spec,color,*bounds,mode,
+                                                   group_key=(entity.key, mode)))
         geometry = TrailGeometry(shader_batches=tuple(batches),cache_bytes=sum(b.vertices.nbytes for b in batches))
         self.geometry_cache.put(key,geometry)
         return geometry

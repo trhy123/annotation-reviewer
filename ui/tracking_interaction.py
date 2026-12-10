@@ -430,119 +430,64 @@ class TrackingCanvasInteraction(QObject):
         history.selections.record(before, history.capture(selection=True))
         return True
 
-    def paint_trail(self, painter):
-        window, canvas = self.window, self.window.canvas
-        if not window.trail_before_check.isChecked() or not window.tracking_controller.panel.show_trail.isChecked():
-            return
-        style = window.display_control_text(window.before_style_edit).lower()
-        if 'wav' in style:
-            if painter is None:
-                return
-            for segment in window.tracking_trails():
-                color = canvas.tuple_qcolor(segment['color'], segment['alpha'])
-                for first, second in zip(segment['points'], segment['points'][1:]):
-                    canvas.draw_styled_line(painter, self.point(*first), self.point(*second), color, segment['thickness'], style)
-            return
-        self.trail_points()
-        alpha_step, color_step = window.trail_alpha_bucket_spin.value(), window.trail_color_bucket_spin.value()
-        key = (self.geometry_key, window.current_frame, window.vector_trail_style_signature(), alpha_step, color_step)
-        if key != self.paths_key:
-            self.paths = []
-            self.gl_trail_parts = []
-            segments = self.segments
-            ranges = window.trail_allowed_frame_ranges('before')
-            if ranges:
-                visible = np.zeros(len(segments), dtype=bool)
-                for first, last in ranges:
-                    visible |= (segments[:,0] >= first) & (segments[:,3] <= last)
-                segments = segments[visible]
-            simple = window.before_trail_simple_check.isChecked()
-            track_id = window.tracking_controller.buffer.track_id
-            if simple:
-                ratio = np.zeros(len(segments))
-            else:
-                current, limit = window.current_frame, window.trail_frame_limit('before')
-                near = segments[:, 3]
-                segments = segments[(near <= current) & (near >= (current-limit if limit else -np.inf))]
-                distance = window.trail_shared_fade_distance('before', current)
-                ratio = np.clip((current-segments[:, 3])/distance, 0., 1.) if len(segments) else np.array([])
-            if len(segments):
-                motion = window.trail_camera_motion()
-                if motion is not None:
-                    from core.camera_geometry import transform_points_homography
+    def _pending_ribbon_batches(self):
+        """One geometry source for Qt, GL and tracking shader fallback."""
+        window, ctrl = self.window, self.window.tracking_controller
+        if ctrl.buffer is None or not window.trail_before_check.isChecked() or not ctrl.panel.show_trail.isChecked():
+            return (), None
+        from rendering.trail_shader import PendingTrailGeometry
+        if not hasattr(self, 'pending_trail_geometry'):
+            self.pending_trail_geometry = PendingTrailGeometry()
+        config = window.current_trail_render_config()
+        spec = config.before
+        color = spec.automatic_styles.get(ctrl.buffer.track_id) or make_entity_style(
+            window.id_rgb(ctrl.buffer.track_id), uniform=window.before_apply_color_all_check.isChecked(),
+            near_rgb=window.color_tuple(window.before_start_color),
+            far_rgb=window.color_tuple(window.before_end_color), far_hsv=window.trail_far_hsv_delta('before'))
+        snapshot = window.trail_overlay_store.snapshot
+        bounds = window.trail_overlay_store.mode_frame_bounds(snapshot, spec) if snapshot is not None else spec.extra_frame_bounds
+        motion = window.trail_camera_motion()
+        batches = self.pending_trail_geometry.batches(ctrl.buffer, spec, color, bounds, camera_motion=motion)
+        return batches, motion
 
-                    segments = segments.copy()
-                    xy = transform_points_homography(segments[:, [1, 2, 4, 5]].reshape(-1, 2),
-                                                      motion.matrix(window.current_frame)).reshape(-1, 4)
-                    segments[:, [1, 2, 4, 5]] = xy
-                    valid = np.isfinite(xy).all(axis=1)
-                    segments, ratio = segments[valid], ratio[valid]
-            if len(segments):
-                alpha = window.before_start_alpha_spin.value() + ratio*(window.before_end_alpha_spin.value()-window.before_start_alpha_spin.value())
-                width = window.before_start_width_spin.value() + ratio*(window.before_end_width_spin.value()-window.before_start_width_spin.value())
-                if simple:
-                    rgb = window.color_tuple(window.before_start_color) if window.before_apply_color_all_check.isChecked() else window.id_rgb(track_id)
-                    start = end = np.array(rgb)
-                else:
-                    start, end = map(np.array, window.trail_endpoint_rgbs(window.id_rgb(track_id), 'before'))
-                colors = np.clip(np.rint((start + ratio[:, None]*(end-start))/color_step)*color_step, 0, 255).astype(int)
-                styles = np.column_stack([np.clip(np.rint(alpha/alpha_step)*alpha_step, 1, 255), np.maximum(1, np.rint(width*4)), colors]).astype(int)
-                unique, inverse = np.unique(styles, axis=0, return_inverse=True)
-                for index, (a, thickness, r, g, b) in enumerate(unique):
-                    chosen = segments[(inverse == index) & (width > 0)]
-                    style_code = 3 if 'dashdot' in style or 'dash-dot' in style else 1 if 'dash' in style else 2 if 'dot' in style else 0
-                    self.gl_trail_parts.append((chosen[:, [1, 2, 4, 5]], (r, g, b, a), float(thickness)/4, style_code))
-            self.paths_key = key
+    def paint_trail(self, painter):
         if painter is None:
             return
-        if getattr(self, '_qt_paths_key', None) != key:
-            self.paths = []
-            for segments, rgba, thickness, style_code in self.gl_trail_parts:
-                path = QPainterPath()
-                previous = None
-                for x1, y1, x2, y2 in segments:
-                    if previous != (x1, y1):
-                        path.moveTo(float(x1), float(y1))
-                    path.lineTo(float(x2), float(y2))
-                    previous = (x2, y2)
-                pen_style = (Qt.PenStyle.SolidLine, Qt.PenStyle.DashLine, Qt.PenStyle.DotLine, Qt.PenStyle.DashDotLine)[style_code]
-                pen = QPen(QColor(*(int(v) for v in rgba)), thickness, pen_style)
-                pen.setCosmetic(True)
-                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                self.paths.append((path, pen))
-            self._qt_paths_key = key
-        matrix = self.source_transform()
-        transform = QTransform(*matrix.T.ravel())
-        painter.save()
-        painter.setTransform(transform, True)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        for path, pen in self.paths:
-            painter.setPen(pen)
-            painter.drawPath(path)
-        painter.restore()
+        from rendering.trail_ribbon import ribbons_from_shader_batches, transform_ribbons, ribbon_signature
+        from rendering.qt_trail_raster import rasterize_ribbons_roi, qimage_for_ribbon_layer
+        window, canvas = self.window, self.window.canvas
+        batches, motion = self._pending_ribbon_batches()
+        ribbons = ribbons_from_shader_batches(batches, window.current_frame)
+        if motion is not None:
+            ribbons = transform_ribbons(ribbons, motion.matrix(window.current_frame))
+        if not ribbons:
+            return
+        ratio = max(1., float(canvas.devicePixelRatioF()))
+        matrix = np.diag([ratio, ratio, 1.]) @ self.source_transform()
+        size = canvas.physical_viewport(ratio)
+        key = (ribbon_signature(ribbons), tuple(matrix.ravel()), size, ratio)
+        if key != getattr(self, '_ribbon_image_key', None):
+            layer = rasterize_ribbons_roi(ribbons, size, transform=matrix, width_scale=ratio)
+            self._ribbon_image = qimage_for_ribbon_layer(layer, ratio)
+            self._ribbon_origin = QPointF(layer.bounds[0]/ratio, layer.bounds[1]/ratio)
+            self._ribbon_image_key = key
+        painter.drawImage(self._ribbon_origin, self._ribbon_image)
 
     def track_packet(self):
         ctrl, window = self.window.tracking_controller, self.window
         if ctrl.camera_anchor is not None:
             return None
-        shader = window.trail_shader_check.isChecked() and 'wav' not in window.display_control_text(window.before_style_edit).lower()
-        batches = ()
+        shader = window.trail_shader_check.isChecked()
+        batches, motion = self._pending_ribbon_batches()
         trails = window.trail_before_check.isChecked() and ctrl.panel.show_trail.isChecked()
         config = window.current_trail_render_config() if trails else None
-        motion = window.trail_camera_motion()
-        if shader and trails:
-            from rendering.trail_shader import PendingTrailGeometry
-            if not hasattr(self,'pending_trail_geometry'):
-                self.pending_trail_geometry=PendingTrailGeometry()
-            spec=config.before
-            color=spec.automatic_styles.get(ctrl.buffer.track_id) or make_entity_style(window.id_rgb(ctrl.buffer.track_id),
-                uniform=window.before_apply_color_all_check.isChecked(),near_rgb=window.color_tuple(window.before_start_color),
-                far_rgb=window.color_tuple(window.before_end_color),far_hsv=window.trail_far_hsv_delta('before'))
-            snapshot=window.trail_overlay_store.snapshot
-            bounds=window.trail_overlay_store.mode_frame_bounds(snapshot,spec) if snapshot is not None else spec.extra_frame_bounds
-            batches=self.pending_trail_geometry.batches(ctrl.buffer,spec,color,bounds,camera_motion=motion)
-        elif not shader:
-            self.paint_trail(None)
+        ribbons = ()
+        if not shader:
+            from rendering.trail_ribbon import ribbons_from_shader_batches, transform_ribbons
+            ribbons = ribbons_from_shader_batches(batches, window.current_frame)
+            if motion is not None:
+                ribbons = transform_ribbons(ribbons, motion.matrix(window.current_frame))
+            batches = ()
         editing = ctrl.armed or ctrl.panel.edit_template.isChecked() or (ctrl.busy and not ctrl.template_ready)
         row = None if editing else ctrl.buffer.rows.get(window.current_frame)
         trails = (window.trail_before_check.isChecked() and ctrl.panel.show_trail.isChecked())
@@ -550,7 +495,7 @@ class TrackingCanvasInteraction(QObject):
                config.cache_key() if config else None, motion.key if motion is not None else None)
         if key == getattr(self, 'gl_packet_key', None):
             return self.gl_packet
-        parts = list(getattr(self, 'gl_trail_parts', [])) if trails and not shader else []
+        parts = []  # Independent edit-box strokes; trajectories have their own coverage channel.
         rects = np.empty((0, 4), np.float32)
         if row:
             x, y, w, h = (row[k] for k in ('x', 'y', 'w', 'h'))
@@ -572,7 +517,7 @@ class TrackingCanvasInteraction(QObject):
             trail_segments=np.asarray(xy,np.float32), trail_colors=np.asarray(colors,np.uint8),
             trail_widths=np.concatenate([np.full(len(p[0]),p[2],np.float32) for p in parts]) if parts else np.empty(0,np.float32),
             trail_styles=np.concatenate([np.full(len(p[0]),p[3],np.uint8) for p in parts]) if parts else np.empty(0,np.uint8),
-            trail_screen_space=np.zeros(len(xy),np.uint8), shader_trails=batches,
+            trail_screen_space=np.zeros(len(xy),np.uint8), shader_trails=batches, ribbon_batches=ribbons,
             shader_trail_to_source=motion.matrix(window.current_frame) if batches and motion is not None else None)
         self.gl_packet_key = key
         return self.gl_packet
@@ -1138,7 +1083,7 @@ class TrackingCanvasInteraction(QObject):
                 return
             canvas = self.window.canvas
             gl_drawn = False
-            if ctrl.camera_anchor is None and canvas.gl_overlay_enabled and 'wav' not in self.window.display_control_text(self.window.before_style_edit).lower():
+            if ctrl.camera_anchor is None and canvas.gl_overlay_enabled:
                 gl_drawn = canvas.render_gl_overlay(painter, tracking_packet=self.track_packet())
             if not gl_drawn and ctrl.camera_anchor is None:
                 self.paint_trail(painter)

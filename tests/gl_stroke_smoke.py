@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import numpy as np
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QOpenGLContext, QOffscreenSurface
 from PySide6.QtOpenGL import QOpenGLFramebufferObject
@@ -54,3 +55,21 @@ fbo.release()
 del fbo
 context.doneCurrent()
 print(f'PASS: {checks} edge samples across 12 fractional zoom/pan combinations, width=1.')
+
+from rendering.gl_export_renderer import OffscreenFrameRequest, OffscreenGlCompositor
+
+size = (96, 64)
+backgrounds = []
+requests = []
+for frame_id in range(1, 5):
+    frame = np.full((size[1], size[0], 3), (20 * frame_id, 80, 180), dtype=np.uint8)
+    frame[:20, :35] = (170, 34, 90 + frame_id)
+    packet = store.build_packet(frame_id, generation=2, image_size=size, style=OverlayStyle(), use_snapshot=False)
+    backgrounds.append(frame)
+    requests.append(OffscreenFrameRequest(frame_id, frame, packet))
+with OffscreenGlCompositor(size) as compositor:
+    frames = compositor.render_batch(requests)
+    assert [frame_id for frame_id, _frame in frames] == [1, 2, 3, 4]
+    for expected, (_, actual) in zip(backgrounds, frames):
+        np.testing.assert_allclose(actual.astype(int), expected.astype(int), atol=1)
+print("PASS: offscreen OpenGL export retained the full video background and orientation for four frames.")

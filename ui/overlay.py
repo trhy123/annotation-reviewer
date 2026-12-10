@@ -57,54 +57,108 @@ class OverlayMixin:
         return "cpu" if value == "cpu" else "opengl"
 
     def opengl_overlay_requested(self) -> bool:
-        if self.overlay_gl_disabled_for_session:
+        transitioning = (
+            getattr(self, "_overlay_backend_transition_active", False)
+            and getattr(self, "_overlay_backend_transition_epoch", None)
+            == getattr(getattr(self, "canvas", None), "presentation_epoch", 0)
+        )
+        if self.overlay_gl_disabled_for_session or transitioning:
             return False
         backend = self.preview_overlay_backend()
         return backend in {"auto", "opengl", "gl"}
 
     def opengl_video_requested(self) -> bool:
-        if self.overlay_gl_disabled_for_session:
+        transitioning = (
+            getattr(self, "_overlay_backend_transition_active", False)
+            and getattr(self, "_overlay_backend_transition_epoch", None)
+            == getattr(getattr(self, "canvas", None), "presentation_epoch", 0)
+        )
+        if self.overlay_gl_disabled_for_session or transitioning:
             return False
         backend = self.preview_overlay_backend()
         return backend in {"auto", "opengl", "gl"}
+
+    def _reset_overlay_backend_state(self) -> tuple[int, int | None, Any]:
+        """Invalidate old work before processEvents or a renderer probe can reenter."""
+        target = getattr(self, "exact_paused_pending_frame", None)
+        return_state = getattr(self, "exact_paused_return_state", None)
+        if target is None:
+            target = getattr(self, "mpv_gl_pending_frame", None)
+            return_state = getattr(self, "mpv_gl_pending_return_state", None)
+        self._overlay_backend_transition_active = True
+        epoch = self.canvas.reset_overlay_presentation(
+            discard_baked_video=bool(self.canvas.overlay_geometry_rasterized),
+        )
+        self._overlay_backend_transition_epoch = epoch
+        self.overlay_packet_generation = self.overlay_scheduler.next_generation(discard_pending=True)
+        self.overlay_packet_context_signature = None
+        self.overlay_packet_last_frame = None
+        self.overlay_packet_requested_frame = 0
+        if hasattr(self, "cancel_vector_trail_prefetch"):
+            self.cancel_vector_trail_prefetch()
+        if hasattr(self, "cancel_idle_layer_cache"):
+            self.cancel_idle_layer_cache(clear_memory=False)
+        self._preview_trail_layer_cache_key = None
+        self._preview_trail_layer_cache = []
+        if hasattr(self, "cancel_exact_paused_request"):
+            self.cancel_exact_paused_request(clear_visible=False)
+        if hasattr(self, "clear_mpv_gl_pending_seek"):
+            self.clear_mpv_gl_pending_seek(release_repaint=False)
+        self.mpv_gl_live_stage_token = 0
+        self.mpv_gl_live_stage_frame = None
+        tracking = getattr(self, "tracking_input", None)
+        if tracking is not None:
+            tracking.gl_packet_key = None
+            tracking.gl_packet = None
+            tracking.paths_key = None
+            tracking._qt_paths_key = None
+        return epoch, target, return_state
 
     def overlay_preview_backend_changed(self, value: str) -> None:
         if getattr(self, "_loading_display_settings", False):
             return
         backend = self.preview_overlay_backend()
-        if backend == "cpu":
-            self.canvas.clear_gl_overlay()
-            self.canvas.clear_gl_video()
-            self.sync_display_control_states()
-            self.refresh_display()
+        epoch, pending_frame, return_state = self._reset_overlay_backend_state()
+        if backend != "cpu":
+            self.overlay_gl_disabled_for_session = False
+            self.begin_loading("Checking OpenGL overlay...")
+            try:
+                QApplication.processEvents()
+                if epoch != self.canvas.presentation_epoch:
+                    return
+                self.canvas.probe_gl_overlay()
+            except Exception as exc:
+                if epoch != self.canvas.presentation_epoch:
+                    return
+                answer = QMessageBox.question(
+                    self, tr("OpenGL overlay unavailable"),
+                    tr('OpenGL overlay initialization failed:\n\n{v0}\n\nUse the Qt raster overlay instead?', v0=(exc)),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes,
+                )
+                if epoch != self.canvas.presentation_epoch:
+                    return
+                self.overlay_gl_disabled_for_session = answer == QMessageBox.StandardButton.Yes
+                self.set_widget_value_quietly(self.overlay_preview_backend_combo, "Qt raster")
+                self.canvas.clear_gl_video()
+            finally:
+                self.end_loading()
+        if epoch != self.canvas.presentation_epoch:
             return
-        self.overlay_gl_disabled_for_session = False
-        self.begin_loading("Checking OpenGL overlay...")
-        QApplication.processEvents()
-        try:
-            self.canvas.probe_gl_overlay()
-        except Exception as exc:
-            answer = QMessageBox.question(
-                self,
-                tr("OpenGL overlay unavailable"),
-                tr('OpenGL overlay initialization failed:\n\n{v0}\n\nUse the Qt raster overlay instead?', v0=(exc)),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            )
-            if answer == QMessageBox.StandardButton.Yes:
-                self.overlay_gl_disabled_for_session = True
-                self.set_widget_value_quietly(self.overlay_preview_backend_combo, "Qt raster")
-                self.canvas.clear_gl_overlay()
-                self.canvas.clear_gl_video()
-            else:
-                self.set_widget_value_quietly(self.overlay_preview_backend_combo, "Qt raster")
-                self.canvas.clear_gl_overlay()
-                self.canvas.clear_gl_video()
-        finally:
-            self.end_loading()
+        self._overlay_backend_transition_active = False
+        if self.preview_overlay_backend() == "cpu":
+            self.canvas.clear_gl_video()
         self.schedule_overlay_snapshot_rebuild("preview backend changed")
         self.sync_display_control_states()
-        self.refresh_display()
+        if pending_frame is not None and self.session.video_path is not None:
+            # Do not relabel the old native pixels with the interrupted seek's
+            # target. Ask for that clean target again under the new epoch.
+            self.request_exact_paused_frame(
+                int(pending_frame), update_panels=False, step_seek=False,
+                source="overlay-backend-change", return_state=return_state,
+            )
+        else:
+            self.refresh_display()
 
     def reconfigure_overlay_packet_runtime(self) -> None:
         if not hasattr(self, "overlay_packet_workers_spin"):
@@ -159,10 +213,11 @@ class OverlayMixin:
         layers: Iterable[str] | None = None,
     ) -> None:
         """Compile independent retained layers without blocking current-frame display."""
-        if not self.opengl_overlay_requested():
+        use_gl = self.opengl_overlay_requested()
+        if not use_gl and not self.trail_overlay_requested():
             return
         revision = int(self._annotation_revision)
-        required_layers = ["auto", "manual"]
+        required_layers = ["auto", "manual"] if use_gl else []
         if self.trail_overlay_requested():
             required_layers.append("trail")
         selected_layers = (
@@ -275,6 +330,9 @@ class OverlayMixin:
                     revision=revision,
                 )
             else:
+                if not use_gl:
+                    from rendering.qt_trail_raster import warm_trail_raster
+                    warm_trail_raster()
                 camera_motion = self.trail_camera_motion()
                 compile_layer = lambda frame_source=source, points_source=manual_source, motion=camera_motion: TrailOverlayStore.compile_sources(
                     frame_source if frame_source is not None else pd.DataFrame(),
@@ -365,16 +423,17 @@ class OverlayMixin:
         # JIT packets already keep the UI usable. Replace them with retained
         # packets only while paused and never interfere with an in-flight seek.
         if (
-            self.opengl_overlay_requested()
+            (self.opengl_overlay_requested() or layer == "trail")
             and self.session.video_path is not None
             and not self.timer.isActive()
             and self.mpv_gl_pending_frame is None
         ):
             QTimer.singleShot(
                 0,
-                lambda expected_revision=int(self._annotation_revision): (
+                lambda expected_revision=int(self._annotation_revision), expected_epoch=int(self.canvas.presentation_epoch): (
                     self.show_frame(self.current_frame, update_panels=False)
-                    if int(self._annotation_revision) == expected_revision
+                    if (int(self._annotation_revision) == expected_revision
+                        and int(self.canvas.presentation_epoch) == expected_epoch)
                     else None
                 ),
             )
@@ -788,7 +847,7 @@ class OverlayMixin:
         motion = self.trail_camera_motion()
         motion_key = motion.key if motion is not None else None
         if lab is not None and lab.active():
-            return ('preview', lab.source.signature(), frozenset(lab.selected_keys), lab.isolate_focus,
+            return ('preview', int(self.canvas.presentation_epoch), lab.source.signature(), frozenset(lab.selected_keys), lab.isolate_focus,
                     style.cache_key(), self.vector_trail_style_signature(), motion_key)
         manual_keys = tuple(
             sorted(
@@ -801,6 +860,7 @@ class OverlayMixin:
             )
         )
         return (
+            int(self.canvas.presentation_epoch),
             int(self._annotation_revision),
             (self.tracking_controller.buffer.token, self.tracking_controller.buffer.version) if getattr(self, "tracking_controller", None) and self.tracking_controller.buffer else None,
             style.cache_key(),
@@ -961,6 +1021,10 @@ class OverlayMixin:
 
     @Slot(object)
     def accept_overlay_packet(self, packet: FrameOverlayPacket) -> None:
+        sender = self.sender()
+        if isinstance(sender, OverlayScheduler) and sender is not self.overlay_scheduler:
+            # A replaced scheduler can emit a numerically identical generation.
+            return
         if int(packet.generation) != int(self.overlay_packet_generation):
             return
         if int(packet.frame_id) != int(self.current_frame):
@@ -1002,6 +1066,7 @@ class OverlayMixin:
                 not hasattr(self, "overlay_gpu_text_check")
                 or self.overlay_gpu_text_check.isChecked()
             ),
+            presentation_epoch=int(self.canvas.presentation_epoch),
         )
 
     @Slot(int, int, str)
@@ -1048,9 +1113,12 @@ class OverlayMixin:
         if self.video_gl_error_dialog_active or self.overlay_gl_disabled_for_session:
             return
         self.video_gl_error_dialog_active = True
+        failure_epoch = int(self.canvas.presentation_epoch)
 
         def ask() -> None:
             try:
+                if failure_epoch != int(self.canvas.presentation_epoch):
+                    return
                 answer = QMessageBox.question(
                     self,
                     tr("OpenGL video upload unavailable"),
@@ -1058,14 +1126,12 @@ class OverlayMixin:
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes,
                 )
-                if answer == QMessageBox.StandardButton.Yes:
+                if answer == QMessageBox.StandardButton.Yes and failure_epoch == int(self.canvas.presentation_epoch):
                     self.overlay_gl_disabled_for_session = True
                     combo = getattr(self, "overlay_preview_backend_combo", None)
                     if combo is not None:
-                        combo.setCurrentText("Qt raster")
-                    self.canvas.clear_gl_video()
-                    self.canvas.clear_gl_overlay()
-                    self.show_frame(self.current_frame, update_panels=False)
+                        self.set_widget_value_quietly(combo, "Qt raster")
+                    self.overlay_preview_backend_changed("Qt raster")
             finally:
                 self.video_gl_error_dialog_active = False
 
@@ -1076,9 +1142,12 @@ class OverlayMixin:
         if self.overlay_gl_error_dialog_active or self.overlay_gl_disabled_for_session:
             return
         self.overlay_gl_error_dialog_active = True
+        failure_epoch = int(self.canvas.presentation_epoch)
 
         def ask() -> None:
             try:
+                if failure_epoch != int(self.canvas.presentation_epoch):
+                    return
                 answer = QMessageBox.question(
                     self,
                     tr("OpenGL overlay unavailable"),
@@ -1086,14 +1155,12 @@ class OverlayMixin:
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes,
                 )
-                if answer == QMessageBox.StandardButton.Yes:
+                if answer == QMessageBox.StandardButton.Yes and failure_epoch == int(self.canvas.presentation_epoch):
                     self.overlay_gl_disabled_for_session = True
                     combo = getattr(self, "overlay_preview_backend_combo", None)
                     if combo is not None:
-                        combo.setCurrentText("Qt raster")
-                    self.canvas.clear_gl_overlay()
-                    self.canvas.clear_gl_video()
-                    self.show_frame(self.current_frame, update_panels=False)
+                        self.set_widget_value_quietly(combo, "Qt raster")
+                    self.overlay_preview_backend_changed("Qt raster")
             finally:
                 self.overlay_gl_error_dialog_active = False
 

@@ -187,6 +187,7 @@ class FrameOverlayPacket:
     trail_screen_space: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.uint8))
     shader_trails: tuple = ()
     shader_trail_to_source: np.ndarray | None = None
+    ribbon_batches: tuple = ()
     cache_bytes: int = 0
 
     @property
@@ -196,6 +197,7 @@ class FrameOverlayPacket:
             and self.manual_points.size == 0
             and self.trail_segments.size == 0
             and not self.shader_trails
+            and not self.ribbon_batches
             and not self.text
         )
 
@@ -754,7 +756,8 @@ class OverlayDataStore:
         has_precompiled_trails = bool(
             trail_geometry is not None
             and (int(len(getattr(trail_geometry, "segments", ()))) > 0
-                 or bool(getattr(trail_geometry, 'shader_batches', ())))
+                 or bool(getattr(trail_geometry, 'shader_batches', ()))
+                 or bool(getattr(trail_geometry, 'ribbon_batches', ())))
         )
         cache_key = (
             "packet",
@@ -773,6 +776,7 @@ class OverlayDataStore:
             len(trails),
             int(len(getattr(trail_geometry, "segments", ()))) if trail_geometry is not None else 0,
             tuple(batch.key for batch in getattr(trail_geometry, 'shader_batches', ())),
+            tuple(batch.geometry_key for batch in getattr(trail_geometry, 'ribbon_batches', ())),
             tuple(int(value) for value in image_size),
             bool(use_snapshot),
             tuple(sorted(match_colors.items())),
@@ -978,8 +982,14 @@ class OverlayDataStore:
                 style=style,
             )
         text.extend(manual_text)
+        from rendering.trail_ribbon import ribbons_from_trails
+        ribbon_batches = tuple(getattr(trail_geometry, 'ribbon_batches', ()))
         if trail_geometry is None:
-            trail_xy, trail_rgba, trail_widths, trail_styles, trail_offsets = pack_trails(trails)
+            ribbon_batches = ribbons_from_trails(trails)
+        if ribbon_batches or trail_geometry is None:
+            # Trajectories use a separate coverage channel. Legacy stroke arrays
+            # remain available for axes, tracking boxes and other independent lines.
+            trail_xy, trail_rgba, trail_widths, trail_styles, trail_offsets = pack_trails(())
         else:
             trail_xy = np.ascontiguousarray(
                 getattr(trail_geometry, "segments", np.empty((0, 4))),
@@ -1032,6 +1042,7 @@ class OverlayDataStore:
                 trail_offsets,
             )
         ) + sum(len(item.text.encode("utf-8")) + 64 for item in text)
+        cache_bytes += sum(batch.cache_bytes for batch in ribbon_batches)
         packet = FrameOverlayPacket(
             frame_id=int(frame_id),
             generation=int(generation),
@@ -1064,6 +1075,7 @@ class OverlayDataStore:
             trail_offsets=trail_offsets,
             shader_trails=tuple(getattr(trail_geometry, 'shader_batches', ())),
             shader_trail_to_source=getattr(trail_geometry, 'shader_to_source', None),
+            ribbon_batches=ribbon_batches,
             cache_bytes=int(cache_bytes),
         )
         if packet_cacheable:

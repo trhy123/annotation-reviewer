@@ -37,6 +37,7 @@ from rendering.overlay_data_store import (
     FrameOverlayPacket,
     TextInstance,
 )
+from rendering.gl_trail_ribbon import GlTrailRibbonRenderer
 
 
 GL_ACTIVE_TEXTURE = 0x84E0
@@ -816,6 +817,7 @@ class GlOverlayRenderer:
         self.temporal_program = None
         self.temporal_error = ''
         self.temporal_buffers = OrderedDict()
+        self.ribbon_renderer = GlTrailRibbonRenderer()
         self.text_program: QOpenGLShaderProgram | None = None
         self.vao = QOpenGLVertexArrayObject()
         self.quad_vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
@@ -866,6 +868,7 @@ class GlOverlayRenderer:
 
     def destroy(self) -> None:
         try:
+            self.ribbon_renderer.destroy()
             for buffer in (self.quad_vbo, self.geometry_vbo, self.trail_vbo, self.text_vbo):
                 buffer.destroy()
             for buffer,_capacity,_count in self.temporal_buffers.values():
@@ -922,15 +925,9 @@ class GlOverlayRenderer:
             return RenderMetrics() if collect_metrics else None
         self.initialize()
         temporal = self.packet.shader_trails
-        if temporal and self.temporal_program is None and not self.temporal_error:
-            try:
-                self.temporal_program = self._program(TEMPORAL_TRAIL_VERTEX, TRAIL_FRAGMENT)
-            except Exception as exc:
-                self.temporal_error = str(exc)
-        if temporal and self.temporal_error:
-            parts = [build_trail_instances(self.packet)] + [batch.cpu_instances(self.packet.frame_id) for batch in temporal]
-            self._trail_instances = np.concatenate(parts)
-            self._trail_dirty = True
+        # Trajectories have their own coverage/age pass. The ordinary stroke
+        # program below remains for axes/boxes; a shader failure must not turn
+        # trajectories back into independently alpha-blended rectangles.
         context = QOpenGLContext.currentContext()
         if context is None:
             raise RuntimeError("OpenGL overlay render called without a current context.")
@@ -1045,36 +1042,14 @@ class GlOverlayRenderer:
                     pixel_ratio=pixel_ratio,
                 )
                 draw_calls += 1
-            if draw_trails and temporal and self.temporal_program is not None:
-                trail_matrix = self.packet.shader_trail_to_source
-                if trail_matrix is None:
-                    trail_matrix = source_to_output
-                elif source_to_output is not None:
-                    trail_matrix = source_to_output @ trail_matrix
-                for batch in temporal:
-                    if not batch.visible(self.packet.frame_id):
-                        continue
-                    entry = self.temporal_buffers.pop(batch.key, None)
-                    if entry is None:
-                        buffer = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
-                        if not buffer.create():
-                            raise RuntimeError('Could not allocate temporal trail buffer')
-                        buffer.setUsagePattern(QOpenGLBuffer.UsagePattern.StaticDraw)
-                        capacity, count = _upload_buffer(buffer, batch.vertices, 0)
-                        entry = (buffer, capacity, len(batch.vertices))
-                        upload_bytes += count
-                    self.temporal_buffers[batch.key] = entry
-                    self._draw_instances(gl, self.temporal_program, entry[0],
-                        (('i_segment',0,4),('i_frames',4,2),('i_offset',6,1)),stride_floats=7,instance_count=entry[2],
-                        draw_rect=draw_rect,viewport=viewport,source_to_output=trail_matrix,
-                        output_size=output_size,pixel_ratio=pixel_ratio,
-                        temporal_uniforms=batch.uniforms(self.packet.frame_id))
-                    draw_calls += 1
-            # Old dirty blocks must not accumulate during a long session.
-            active = {batch.key for batch in temporal}
-            for key in list(self.temporal_buffers):
-                if key not in active:
-                    self.temporal_buffers.pop(key)[0].destroy()
+            if draw_trails and (temporal or getattr(self.packet, "ribbon_batches", ())):
+                ribbon_metrics = self.ribbon_renderer.render(
+                    self.packet, draw_rect=draw_rect, viewport=viewport,
+                    framebuffer=framebuffer, source_to_output=source_to_output,
+                    output_size=output_size, pixel_ratio=pixel_ratio,
+                )
+                draw_calls += int(ribbon_metrics["draw_calls"])
+                upload_bytes += int(ribbon_metrics["upload_bytes"])
             if collect_metrics:
                 geometry_ms = (time.perf_counter() - started) * 1000.0
 
@@ -1129,7 +1104,8 @@ class GlOverlayRenderer:
             text_ms=max(0.0, float(text_ms)),
             draw_calls=int(draw_calls),
             geometry_instances=int(len(self._geometry_instances)),
-            trail_instances=int(len(self._trail_instances)+sum(len(batch.vertices) for batch in temporal)),
+            trail_instances=int(len(self._trail_instances)+sum(len(batch.vertices) for batch in temporal)
+                                +sum(len(batch.segments) for batch in getattr(self.packet, "ribbon_batches", ()))),
             text_glyphs=int(len(self._text_instances)),
         )
         return self.last_metrics

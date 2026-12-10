@@ -10,6 +10,8 @@ from rendering.gl_overlay_renderer import build_geometry_instances
 from rendering.overlay_data_store import FLAG_MATCHED, FLAG_MERGE_FINAL, FLAG_SELECTED
 from rendering.hud_renderer import draw_text_instance
 from rendering.trail_styles import segment_offsets, wave_points
+from rendering.trail_ribbon import ribbons_from_packet
+from rendering.qt_trail_raster import rasterize_ribbons_roi, composite_bgr_inplace
 
 
 def qt_transform(matrix):
@@ -36,15 +38,24 @@ class OffscreenQtCompositor:
             matrix = request.source_to_output
             frame = (cv2.warpPerspective(request.frame_bgr, matrix, self.output_size)
                      if matrix is not None else request.frame_bgr.copy())
+            packet = request.packet
+            ribbons = ribbons_from_packet(packet)
+            if ribbons:
+                layer = rasterize_ribbons_roi(ribbons, (frame.shape[1], frame.shape[0]),
+                                              transform=matrix, width_scale=1.)
+                composite_bgr_inplace(frame, layer)
             image = image_for_frame(frame)
             painter = QPainter(image)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             transform = qt_transform(matrix) if matrix is not None else QTransform()
-            packet = request.packet
             try:
                 styles = (Qt.PenStyle.SolidLine, Qt.PenStyle.DashLine, Qt.PenStyle.DotLine, Qt.PenStyle.DashDotLine)
                 offsets = packet.trail_offsets if len(packet.trail_offsets) == len(packet.trail_segments) else segment_offsets(packet.trail_segments)
                 for index, segment in enumerate(packet.trail_segments):
+                    # Trajectories live in ribbon_batches; these legacy strokes
+                    # are axes/boxes. Zero never means a one-pixel cosmetic pen.
+                    if float(packet.trail_widths[index]) <= 0:
+                        continue
                     screen = len(packet.trail_screen_space) and packet.trail_screen_space[index]
                     painter.setWorldTransform(QTransform() if screen else transform)
                     style = int(packet.trail_styles[index])

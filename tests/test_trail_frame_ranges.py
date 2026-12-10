@@ -7,6 +7,7 @@ import tempfile
 from unittest.mock import patch
 import numpy as np
 import pandas as pd
+from PySide6.QtGui import QImage, QPainter
 from rendering.trail_overlay_store import TrailModeSpec, TrailOverlayStore, TrailRenderConfig, make_entity_style
 from rendering import reviewer_render
 from tracking.tracking_models import TrackingBuffer
@@ -58,11 +59,11 @@ class TrailRangeGeometryTests(unittest.TestCase):
                 pd.DataFrame(rows),21,prepared,return_dynamic_trails=True)
             self.assertEqual({t['track_id'] for t in trails},{1,2,'manual'})
             for trail in trails:
-                near=max(p[0] for p in trail['points'])/10
-                if not np.isclose(near,round(near),atol=1e-6):
-                    continue
-                expected=10-8*min(1,(21-near)/(far_at or 20))
-                self.assertAlmostEqual(trail['thickness'],expected,places=5)
+                for (x, _), age, key in zip(trail['points'], trail['ages'], ('thickness', 'thickness_end')):
+                    if np.isclose(x / 10, round(x / 10), atol=1e-6):
+                        self.assertAlmostEqual(age, 21 - x / 10, places=5)
+                    expected = 10 - 8 * min(1, age / (far_at or 20))
+                    self.assertAlmostEqual(trail[key], expected, places=5)
 
     def test_after_honors_solid_dot_and_wave_in_both_retained_paths(self):
         self.assertEqual(TrailRenderConfig().after.line_style,'dot')
@@ -271,10 +272,11 @@ class TrailRangeUiTests(unittest.TestCase):
             self.assertEqual(w.trail_shared_fade_distance('before',21),int(far_at or 20))
             self.assertEqual({t['track_id'] for t in trails},{1,2})
             for trail in trails:
-                near=max(p[0] for p in trail['points'])/10
-                if not np.isclose(near,round(near),atol=1e-6):
-                    continue
-                self.assertAlmostEqual(trail['thickness'],10-8*min(1,(21-near)/int(far_at or 20)),places=5)
+                for (x, _), age, key in zip(trail['points'], trail['ages'], ('thickness', 'thickness_end')):
+                    if np.isclose(x / 10, round(x / 10), atol=1e-6):
+                        self.assertAlmostEqual(age, 21 - x / 10, places=5)
+                    expected = 10 - 8 * min(1, age / int(far_at or 20))
+                    self.assertAlmostEqual(trail[key], expected, places=5)
 
     def test_after_default_is_dot_and_an_explicit_solid_choice_is_honored(self):
         from PySide6.QtCore import QSettings
@@ -332,8 +334,18 @@ class TrailRangeUiTests(unittest.TestCase):
             trails = w.tracking_trails()
             self.assertEqual(len(trails), 2)
             self.assertEqual([[point[0]/10 for point in trail['points']] for trail in trails], [[2,3,4],[7,8,9]])
-            w.tracking_input.paint_trail(None)
-            self.assertTrue(w.tracking_input.gl_trail_parts)
+            batches, _ = w.tracking_input._pending_ribbon_batches()
+            frames = np.concatenate([batch.vertices[:, 4:6] for batch in batches])
+            np.testing.assert_array_equal(frames, [[2, 3], [3, 4], [7, 8], [8, 9]])
+            w.canvas.set_annotation_canvas((120, 120), None)
+            image = QImage(*w.canvas.size().toTuple(), QImage.Format.Format_RGBA8888_Premultiplied)
+            image.fill(0)
+            painter = QPainter(image)
+            try:
+                w.tracking_input.paint_trail(painter)
+            finally:
+                painter.end()
+            self.assertTrue(any(image.constBits()[3::4]))
         finally:
             w.tracking_controller.buffer = None
 

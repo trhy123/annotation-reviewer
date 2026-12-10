@@ -1,7 +1,9 @@
 from __future__ import annotations
+from dataclasses import replace
 from app.i18n import tr
 from rendering.overlay_data_store import FrameOverlayPacket
 from rendering.class_counts import count_classes
+from rendering.trail_ribbon import transform_ribbons
 from core.reviewer_core import safe_float, safe_int
 from typing import Any
 from media.video_frame_reader import OrdinalVideoCapture
@@ -37,6 +39,7 @@ class Frame_PresenterMixin:
             return
         preview = self._display_geometry_review
         camera_preview = preview is not None and preview.get('camera') is not None
+        presentation_epoch = getattr(self.canvas, "presentation_epoch", 0)
         preview_frame = getattr(self, '_linear_change_preview_frame', None)
         if preview_frame is not None and preview_frame != int(frame_id):self.clear_linear_change_preview()
         if hasattr(self, "tracking_controller") and int(frame_id) != int(self.current_frame):
@@ -158,6 +161,8 @@ class Frame_PresenterMixin:
                 and (trail_snapshot_ready or not self.trail_overlay_requested())
             ):
                 self.schedule_overlay_snapshot_rebuild("frame display")
+            elif not gl_path and not lab_active and not trail_snapshot_ready and self.trail_overlay_requested():
+                self.schedule_overlay_snapshot_rebuild("Qt trail", layers=("trail",))
             current_uids = set() if gl_path else self.selected_uids_for_frame(frame_id)
             if not gl_path:
                 self.canvas.set_gl_overlay_expected_frame(None)
@@ -223,9 +228,27 @@ class Frame_PresenterMixin:
                 if trail_config is not None and trail_snapshot_ready
                 else None
             )
+            trail_ribbons = ()
+            # The same retained tracks feed both backends. Evaluate the Qt
+            # endpoint attributes in arrays, without one dictionary per segment.
+            use_retained_qt_trails = (not gl_path and not lab_active and
+                                     trail_snapshot_ready and self.trail_overlay_requested())
             trails_in_reference = expanded_canvas and not (gl_path or lab_active)
             if gl_path or lab_active:
                 trails = []
+            elif use_retained_qt_trails:
+                trails = []
+                trail_motion = self.trail_camera_motion()
+                reference_to_canvas = trail_motion.matrix(frame_id) if trail_motion is not None else None
+                if trails_in_reference:
+                    expanded_info = self.camera_canvas_geometry(frame_id=frame_id)
+                    if expanded_info is not None:
+                        reference_to_canvas = np.eye(3)
+                        reference_to_canvas[:2, 2] = expanded_info["offset"]
+                trail_ribbons = self.trail_overlay_store.preview_ribbons(
+                    frame_id, replace(self.current_trail_render_config(), shader=True), trail_motion)
+                if reference_to_canvas is not None:
+                    trail_ribbons = transform_ribbons(trail_ribbons, reference_to_canvas)
             elif trails_in_reference:
                 trails = self.build_reference_vector_trails(frame_id)
             else:
@@ -313,13 +336,9 @@ class Frame_PresenterMixin:
                 self.canvas.set_annotation_canvas((video_info['width'], video_info['height']), source_size)
             self.update_marker_preview()
             profile_mark("camera_canvas")
-            rasterized_trails = False
-            if not gl_path and not expanded_gl_video and frame is not None and trails:
-                try:
-                    frame, rasterized_trails = self.preview_rasterize_trails(frame, trails)
-                except Exception as exc:
-                    rasterized_trails = False
-                    self.statusBar().showMessage(tr('Trail raster overlay failed; using vector overlay: {v0}', v0=(exc)), 6000)
+            # The Qt coverage layer is kept separate from decoded video. Baking
+            # it into frame pixels made width depend on video zoom and left old
+            # trails in the picture when switching to an OpenGL overlay.
             profile_mark("trail")
             geometry_rasterized = False
             if not gl_path and not expanded_gl_video and frame is not None:
@@ -336,7 +355,7 @@ class Frame_PresenterMixin:
                     geometry_rasterized = False
                     self.statusBar().showMessage(tr('Geometry GPU overlay failed; using vector overlay: {v0}', v0=(exc)), 6000)
             profile_mark("geometry")
-            overlay_trails = [] if gl_path or rasterized_trails else trails
+            overlay_trails = [] if gl_path else trails
             overlay_manual_points = [] if gl_path else manual_points
             class_counts = (
                 self.overlay_data_store.frame_class_counts(frame_id)
@@ -347,10 +366,13 @@ class Frame_PresenterMixin:
                 class_counts = count_classes(dynamic_items if lab_active else overlay_items)
             style = self.current_overlay_style(playing=playing)
             self.canvas.box_marker_styles = style.box_styles
+            if presentation_epoch != getattr(self.canvas, "presentation_epoch", 0):
+                return
             self.canvas.set_overlay(
                 [] if gl_path else overlay_items,
                 selected_uids=current_uids,
                 trails=overlay_trails,
+                trail_ribbons=trail_ribbons,
                 show_ids=self.ids_check.isChecked() and ((not playing) or self.ids_while_playing_check.isChecked()),
                 show_confidence=self.confidence_check.isChecked() and ((not playing) or self.confidence_while_playing_check.isChecked()),
                 box_thickness=self.box_thickness_spin.value(),
@@ -441,6 +463,9 @@ class Frame_PresenterMixin:
                     )
                     self.overlay_packet_requested_frame = int(frame_id)
                 except Exception as exc:
+                    if presentation_epoch != getattr(self.canvas, "presentation_epoch", 0):
+                        return
+                    self.canvas.clear_gl_overlay()
                     self.statusBar().showMessage(
                         tr('Overlay packet failed at frame {v0}: {v1}', v0=(frame_id), v1=(exc)),
                         8000,
@@ -494,6 +519,8 @@ class Frame_PresenterMixin:
                 self.canvas.selection_arrow_visible_since = None
                 self.canvas.selection_arrow_last_target = None
                 self.canvas.selection_arrow_always = False
+            if presentation_epoch != getattr(self.canvas, "presentation_epoch", 0):
+                return
             if gl_path and gl_packet is not None:
                 self.canvas.set_gl_overlay_frame(
                     gl_packet,
@@ -522,6 +549,7 @@ class Frame_PresenterMixin:
                         not hasattr(self, "overlay_gpu_text_check")
                         or self.overlay_gpu_text_check.isChecked()
                     ),
+                    presentation_epoch=presentation_epoch,
                 )
             elif frame is not None:
                 if gl_video or self.canvas.native_video_mode:

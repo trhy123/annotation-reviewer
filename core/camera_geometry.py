@@ -122,12 +122,16 @@ def transform_trail_polylines(trails, matrix):
         return trails
     ends = np.cumsum([len(trail['points']) for trail in trails])
     points = transform_points_homography([point for trail in trails for point in trail['points']], matrix)
-    if not np.isfinite(points).all():
-        return [dict(trail, points=part.tolist()) for trail, part in zip(trails, np.split(points, ends[:-1]))
-                if np.isfinite(part).all()]
-    coordinates = points.tolist()
-    return [dict(trail, points=coordinates[start:end])
-            for trail, start, end in zip(trails, [0, *ends[:-1]], ends)]
+    result = []
+    for trail, part in zip(trails, np.split(points, ends[:-1])):
+        if not np.isfinite(part).all():
+            continue
+        original = np.asarray(trail['points'], dtype=float)
+        phase_lengths = np.asarray(trail.get('phase_lengths',
+            np.linalg.norm(np.diff(original, axis=0), axis=1)), dtype=float)
+        result.append(dict(trail, points=part.tolist(),
+            offset=float(trail.get('offset', 0.)), phase_lengths=phase_lengths.tolist()))
+    return result
 
 
 def fit_camera_motion(ref, cur, mode, threshold, *, floating=False, review_fit=False):

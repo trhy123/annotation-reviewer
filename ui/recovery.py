@@ -198,7 +198,12 @@ class RecoveryMixin:
 
     def idle_layer_cache_key(self, vector_key: Any, frame_shape: tuple[int, ...], frame_id: int) -> tuple[Any, ...]:
         moved_static_trail = frame_id if vector_key and vector_key[0] == 'simple-static' and self.trail_camera_motion() else None
-        return ("v37-trail-layer", vector_key, moved_static_trail, tuple(int(value) for value in frame_shape[:2]))
+        return (
+            "v38-explicit-alpha-trail-layer", vector_key, moved_static_trail,
+            tuple(int(value) for value in frame_shape[:2]),
+            int(getattr(self.canvas, "presentation_epoch", 0)),
+            int(getattr(self, "_annotation_revision", 0)),
+        )
 
     def cancel_idle_layer_cache(self, *, clear_memory: bool = False) -> None:
         self._idle_layer_generation = int(getattr(self, "_idle_layer_generation", 0)) + 1
@@ -206,41 +211,41 @@ class RecoveryMixin:
             self._idle_layer_queue.clear()
         if hasattr(self, "idle_layer_timer"):
             self.idle_layer_timer.stop()
+        future = getattr(self, "_idle_layer_future", None)
+        if future is not None and (future.cancel() or future.done()):
+            self._idle_layer_future = None
+            self._idle_layer_future_context = None
         if clear_memory and hasattr(self, "idle_layer_cache"):
             self.idle_layer_cache.clear_memory()
 
     def schedule_idle_layer_cache(self, frame_id: int) -> None:
-        if not hasattr(self, "idle_layer_timer") or not self.idle_layer_cache_enabled() or self.playback_is_running():
-            return
-        if not (self.trail_before_check.isChecked() or self.trail_after_check.isChecked()):
-            return
-        count = max(0, int(self.idle_layer_cache_frames_spin.value()))
-        if count <= 0:
-            return
-        candidates: list[int] = []
-        for offset in range(0, count):
-            for candidate in (int(frame_id) + offset, int(frame_id) - offset):
-                if 1 <= candidate <= int(self.session.max_frame) and candidate not in candidates:
-                    candidates.append(candidate)
-                if len(candidates) >= count:
-                    break
-            if len(candidates) >= count:
-                break
-        self._idle_layer_generation += 1
-        self._idle_layer_queue = deque(candidates)
-        self.idle_layer_timer.start()
+        # Continuous Trail is rasterized at the viewport's physical scale and
+        # cached by the canvas. Source-frame alpha layers cannot serve that
+        # renderer; prewarming them only competes for CPU and memory. Keep the
+        # disk cache API for explicit legacy consumers, not automatic warming.
+        self.cancel_idle_layer_cache(clear_memory=False)
 
     def process_idle_layer_cache(self) -> None:
         future = self._idle_layer_future
         if future is not None and future.done():
+            context = getattr(self, "_idle_layer_future_context", None)
             self._idle_layer_future = None
+            self._idle_layer_future_context = None
             try:
                 result = future.result()
-                if result is not None:
+                current_context = (
+                    int(self._idle_layer_generation),
+                    int(getattr(self.canvas, "presentation_epoch", 0)),
+                )
+                if result is not None and context == current_context and not getattr(self, "_closing", False):
                     cache_key, layers = result
                     self.idle_layer_cache.put(cache_key, layers, persist=not self.playback_is_running())
             except Exception as exc:
-                self.statusBar().showMessage(tr('Idle overlay cache skipped: {v0}', v0=(exc)), 4000)
+                if context == (
+                    int(self._idle_layer_generation),
+                    int(getattr(self.canvas, "presentation_epoch", 0)),
+                ) and not getattr(self, "_closing", False):
+                    self.statusBar().showMessage(tr('Idle overlay cache skipped: {v0}', v0=(exc)), 4000)
         if self.playback_is_running() or not self.idle_layer_cache_enabled():
             self.idle_layer_timer.stop()
             return
@@ -264,14 +269,24 @@ class RecoveryMixin:
             return
         use_gpu_raster = bool(self.preview_gpu_overlay_enabled() and self.gpu_trail_raster_check.isChecked())
         workers = max(1, int(self.overlay_preview_workers_spin.value()))
+        context = (int(self._idle_layer_generation), int(getattr(self.canvas, "presentation_epoch", 0)))
 
         def load_or_rasterize():
-            if self.idle_layer_cache.get(cache_key, allow_disk=True) is not None:
+            def current():
+                return context == (
+                    int(self._idle_layer_generation),
+                    int(getattr(self.canvas, "presentation_epoch", 0)),
+                ) and not getattr(self, "_closing", False)
+            if not current():
                 return None
-            return cache_key, rasterize_vector_trails_to_layers(
+            # LayerDiskCache.get(allow_disk=True) mutates its shared RAM LRU.
+            # A worker must not repopulate it before the GUI generation gate.
+            layers = rasterize_vector_trails_to_layers(
                 shape, trails, workers=workers, use_gpu_raster=use_gpu_raster,
             )
+            return (cache_key, layers) if current() else None
 
+        self._idle_layer_future_context = context
         self._idle_layer_future = self._idle_layer_executor.submit(load_or_rasterize)
 
     def current_recovery_bout_id(self) -> str:

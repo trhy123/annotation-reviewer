@@ -34,6 +34,8 @@ from core.reviewer_core import safe_int
 from rendering.reviewer_render import track_color
 from rendering.class_counts import count_classes
 from rendering.trail_styles import wave_points
+from rendering.trail_ribbon import ribbons_from_trails, ribbon_signature
+from rendering.qt_trail_raster import rasterize_ribbons_roi, qimage_for_ribbon_layer
 from core.scale_calibration import calibration_to_json_value
 from core.scale_calibration import compact_json as compact_scale_json
 from core.scale_calibration import normalize_calibration
@@ -129,6 +131,7 @@ class _VideoCanvasMixin:
         self.overlay_class_counts: dict[str, int] | None = None
         self.overlay_selected_uids: set[str] = set()
         self.overlay_trails: list[dict[str, Any]] = []
+        self.overlay_ribbons = ()
         self.overlay_manual_points: list[dict[str, Any]] = []
         self.overlay_camera_motion: dict[str, Any] = {}
         self.overlay_camera_marker: dict[str, Any] | None = None
@@ -206,6 +209,10 @@ class _VideoCanvasMixin:
         self.gl_video_output_size: tuple[int, int] | None = None
         self.exact_paused_video_active = False
         self.gl_overlay_packet: FrameOverlayPacket | None = None
+        self.presentation_epoch = 0
+        self.gl_overlay_epoch = 0
+        self._composite_seek_generation = 0
+        self._last_composite_request: tuple[int, int] | None = None
         self.gl_overlay_expected_frame: int | None = None
         self.gl_overlay_enabled = False
         self.gl_overlay_draw_geometry = True
@@ -317,6 +324,7 @@ class _VideoCanvasMixin:
         self.mpv_stage_requested = True
         self.mpv_stage_auto_promote = bool(auto_promote)
         self.mpv_stage_token = int(token)
+        self.mpv_stage_epoch = int(self.presentation_epoch)
         self.update()
 
     def set_mpv_direct_render(self, enabled: bool) -> None:
@@ -360,6 +368,7 @@ class _VideoCanvasMixin:
         self.mpv_stage_requested = False
         self.mpv_stage_render_serial += 1
         self.mpv_stage_render_token = int(self.mpv_stage_token)
+        self.mpv_stage_render_epoch = int(getattr(self, "mpv_stage_epoch", self.presentation_epoch))
         token = int(self.mpv_stage_render_token)
         serial = int(self.mpv_stage_render_serial)
         if self.mpv_stage_auto_promote:
@@ -530,10 +539,7 @@ class _VideoCanvasMixin:
                     float(self._draw_rect.width()) * pixel_ratio,
                     float(self._draw_rect.height()) * pixel_ratio,
                 ),
-                viewport=(
-                    max(1, int(round(self.width() * pixel_ratio))),
-                    max(1, int(round(self.height() * pixel_ratio))),
-                ),
+                viewport=self.physical_viewport(pixel_ratio),
                 framebuffer=int(self.defaultFramebufferObject()),
                 source_to_output=self.gl_video_source_to_output,
                 output_size=self.gl_video_output_size,
@@ -559,28 +565,31 @@ class _VideoCanvasMixin:
         draw_geometry: bool = True,
         draw_trails: bool = True,
         draw_text: bool = True,
-    ) -> None:
+        presentation_epoch: int | None = None,
+    ) -> bool:
+        epoch = self.presentation_epoch if presentation_epoch is None else int(presentation_epoch)
+        if epoch != self.presentation_epoch:
+            return False
         if self._composite_commit_active:
-            staged_frame = int(
-                self._pending_composite_state.frame_id
-                if self._pending_composite_state is not None
-                else (packet.frame_id if packet is not None else self.overlay_frame_id)
-            )
+            pending = self._pending_composite_state
+            if pending is None or pending.presentation_epoch != epoch:
+                return False
+            if packet is not None and int(packet.frame_id) != int(pending.frame_id):
+                return False
             self._pending_composite_state = CompositeFrameState(
-                frame_id=staged_frame,
-                stage_token=int(
-                    self._pending_composite_state.stage_token
-                    if self._pending_composite_state is not None
-                    else self.mpv_stage_render_token
-                ),
+                frame_id=pending.frame_id,
+                stage_token=pending.stage_token,
                 overlay_packet=packet if enabled else None,
                 overlay_generation=int(packet.generation) if packet is not None else 0,
                 draw_geometry=bool(draw_geometry),
                 draw_trails=bool(draw_trails),
                 draw_text=bool(draw_text),
+                presentation_epoch=epoch,
+                seek_generation=pending.seek_generation,
             )
-            return
+            return True
         self.gl_overlay_packet = packet
+        self.gl_overlay_epoch = epoch
         self.gl_overlay_enabled = bool(enabled and packet is not None)
         self.gl_overlay_draw_geometry = bool(draw_geometry)
         self.gl_overlay_draw_trails = bool(draw_trails)
@@ -588,6 +597,7 @@ class _VideoCanvasMixin:
         self.gl_overlay_renderer.set_packet(packet if self.gl_overlay_enabled else None)
         if not self.defer_mpv_repaint:
             self.update()
+        return True
 
     def set_gl_overlay_frame(
         self,
@@ -599,31 +609,28 @@ class _VideoCanvasMixin:
         draw_geometry: bool = True,
         draw_trails: bool = True,
         draw_text: bool = True,
-    ) -> None:
+        presentation_epoch: int | None = None,
+    ) -> bool:
         """Commit one video frame and its retained overlay as one paint state."""
+        epoch = self.presentation_epoch if presentation_epoch is None else int(presentation_epoch)
+        if epoch != self.presentation_epoch:
+            return False
         if self._composite_commit_active:
-            self._pending_composite_state = CompositeFrameState(
-                frame_id=int(packet.frame_id),
-                stage_token=int(
-                    self._pending_composite_state.stage_token
-                    if self._pending_composite_state is not None
-                    else self.mpv_stage_render_token
-                ),
-                overlay_packet=packet,
-                overlay_generation=int(packet.generation),
-                draw_geometry=bool(draw_geometry),
-                draw_trails=bool(draw_trails),
-                draw_text=bool(draw_text),
-            )
+            if not self.set_gl_overlay_packet(
+                packet, enabled=True, draw_geometry=draw_geometry,
+                draw_trails=draw_trails, draw_text=draw_text, presentation_epoch=epoch,
+            ):
+                return False
             if frame_bgr is not None:
                 self._prepare_frame_bgr(
                     frame_bgr,
                     source_to_output=source_to_output,
                     output_size=output_size,
                 )
-            return
+            return True
         self.gl_overlay_expected_frame = int(packet.frame_id)
         self.gl_overlay_packet = packet
+        self.gl_overlay_epoch = epoch
         self.gl_overlay_enabled = True
         self.gl_overlay_draw_geometry = bool(draw_geometry)
         self.gl_overlay_draw_trails = bool(draw_trails)
@@ -637,40 +644,103 @@ class _VideoCanvasMixin:
             )
         if not self.defer_mpv_repaint:
             self.update()
+        return True
 
-    def begin_composite_commit(self, frame_id: int, stage_token: int) -> None:
+    def set_composite_seek_generation(self, generation: int) -> None:
+        """Advance the request floor before a new seek can publish anything."""
+        generation = int(generation)
+        if generation <= self._composite_seek_generation:
+            return
+        self._composite_seek_generation = generation
+        pending = self._pending_composite_state
+        if pending is not None and pending.seek_generation < generation:
+            self.cancel_composite_commit(
+                pending.frame_id, pending.stage_token,
+                presentation_epoch=pending.presentation_epoch,
+                seek_generation=pending.seek_generation,
+            )
+
+    def begin_composite_commit(
+        self, frame_id: int, stage_token: int, *,
+        presentation_epoch: int | None = None, seek_generation: int | None = None,
+    ) -> bool:
         """Stage Overlay writes until the matching retained mpv FBO is ready."""
+        epoch = self.presentation_epoch if presentation_epoch is None else int(presentation_epoch)
+        generation = self._composite_seek_generation if seek_generation is None else int(seek_generation)
+        request_order = (generation, int(stage_token))
+        if (
+            epoch != self.presentation_epoch
+            or generation != self._composite_seek_generation
+            or int(stage_token) != int(self.mpv_stage_render_token)
+            or int(getattr(self, "mpv_stage_render_epoch", epoch)) != epoch
+            or (self._last_composite_request is not None and request_order < self._last_composite_request)
+        ):
+            return False
+        pending = self._pending_composite_state
+        key = (epoch, int(frame_id), int(stage_token), generation)
+        if pending is not None and pending.key == key:
+            return True
+        # The current request owns this transition. Late begin(A) cannot
+        # replace pending B, even if both requests are in the same epoch.
+        if self._last_composite_request == request_order:
+            return False
+        self._last_composite_request = request_order
         self._composite_commit_active = True
         self._pending_composite_state = CompositeFrameState(
             frame_id=int(frame_id),
             stage_token=int(stage_token),
             overlay_packet=None,
             overlay_generation=0,
+            presentation_epoch=epoch,
+            seek_generation=generation,
         )
         self.set_defer_mpv_repaint(True, request_update=False)
+        return True
 
-    def cancel_composite_commit(self) -> None:
+    def cancel_composite_commit(
+        self, frame_id: int | None = None, stage_token: int | None = None, *,
+        presentation_epoch: int | None = None, seek_generation: int | None = None,
+    ) -> bool:
+        """Conditionally cancel a request; no arguments is an explicit reset."""
+        pending = self._pending_composite_state
+        expected = (presentation_epoch, frame_id, stage_token, seek_generation)
+        if any(value is not None for value in expected):
+            if pending is None or any(
+                value is not None and int(value) != int(actual)
+                for value, actual in zip(expected, pending.key)
+            ):
+                return False
         self._pending_composite_state = None
         self._composite_commit_active = False
         self.set_defer_mpv_repaint(False, request_update=False)
+        return True
 
-    def commit_composite_state(self, frame_id: int, stage_token: int) -> bool:
+    def commit_composite_state(
+        self, frame_id: int, stage_token: int, *,
+        presentation_epoch: int | None = None, seek_generation: int | None = None,
+    ) -> bool:
         """Publish a retained mpv FBO and its Overlay packet with one repaint."""
         pending = self._pending_composite_state
+        epoch = self.presentation_epoch if presentation_epoch is None else int(presentation_epoch)
+        generation = self._composite_seek_generation if seek_generation is None else int(seek_generation)
+        key = (epoch, int(frame_id), int(stage_token), generation)
         if (
             not self._composite_commit_active
             or pending is None
-            or int(pending.frame_id) != int(frame_id)
-            or int(pending.stage_token) != int(stage_token)
+            or pending.key != key
+            or epoch != self.presentation_epoch
+            or generation != self._composite_seek_generation
         ):
-            self.cancel_composite_commit()
             return False
         if not self.promote_mpv_staging(int(stage_token), request_update=False):
-            self.cancel_composite_commit()
+            self.cancel_composite_commit(
+                frame_id, stage_token, presentation_epoch=epoch, seek_generation=generation,
+            )
             return False
         packet = pending.overlay_packet
         self.gl_overlay_expected_frame = int(frame_id)
         self.gl_overlay_packet = packet
+        self.gl_overlay_epoch = epoch
         self.gl_overlay_enabled = packet is not None
         self.gl_overlay_draw_geometry = bool(pending.draw_geometry)
         self.gl_overlay_draw_trails = bool(pending.draw_trails)
@@ -690,7 +760,54 @@ class _VideoCanvasMixin:
             self.update()
 
     def clear_gl_overlay(self) -> None:
-        self.set_gl_overlay_packet(None, enabled=False)
+        """Immediately revoke visible GL data, including during a staged commit.
+
+        Preserve the pending frame/token for a Qt-only native presentation,
+        but never leave an old visible packet behind if that stage is cancelled.
+        """
+        self.gl_overlay_packet = None
+        self.gl_overlay_enabled = False
+        self.gl_overlay_expected_frame = None
+        self.gl_overlay_renderer.set_packet(None)
+        self.gl_tracking_renderer.set_packet(None)
+        pending = self._pending_composite_state
+        if pending is not None:
+            self._pending_composite_state = CompositeFrameState(
+                frame_id=pending.frame_id, stage_token=pending.stage_token,
+                overlay_packet=None, overlay_generation=0,
+                draw_geometry=pending.draw_geometry, draw_trails=pending.draw_trails,
+                draw_text=pending.draw_text, presentation_epoch=pending.presentation_epoch,
+                seek_generation=pending.seek_generation,
+            )
+        if not self.defer_mpv_repaint:
+            self.update()
+
+    def reset_overlay_presentation(self, *, discard_baked_video: bool = False) -> int:
+        """Start a new backend/session epoch before pumping any UI events."""
+        self.presentation_epoch += 1
+        self._last_composite_request = None
+        self.cancel_composite_commit()
+        self.clear_gl_overlay()
+        self.gl_overlay_epoch = self.presentation_epoch
+        self.overlay_items = []
+        self.overlay_trails = []
+        self.overlay_ribbons = ()
+        self.overlay_manual_points = []
+        self._vector_box_cache = None
+        self._qt_trail_source_cache = None
+        self._qt_trail_raster_cache = None
+        self.mpv_stage_requested = False
+        self.mpv_stage_auto_promote = False
+        if discard_baked_video:
+            # Old CPU geometry may have been baked into this display image.
+            # Keep its dimensions but never show it under a new GL packet.
+            self.clear_gl_video()
+            if self._image is not None:
+                self._image = QImage(self._image.size(), QImage.Format.Format_RGB888)
+                self._image.fill(QColor(18, 18, 18))
+        self.overlay_geometry_rasterized = False
+        self.update()
+        return int(self.presentation_epoch)
 
     def probe_gl_overlay(self) -> None:
         self.makeCurrent()
@@ -711,6 +828,8 @@ class _VideoCanvasMixin:
             renderer.set_packet(packet)
         if not self.gl_overlay_enabled or packet is None:
             return False
+        if self.gl_overlay_epoch != self.presentation_epoch:
+            return False
         if (
             self.gl_overlay_expected_frame is not None
             and int(packet.frame_id) != int(self.gl_overlay_expected_frame)
@@ -728,10 +847,7 @@ class _VideoCanvasMixin:
                     float(self._draw_rect.width()) * pixel_ratio,
                     float(self._draw_rect.height()) * pixel_ratio,
                 ),
-                viewport=(
-                    max(1, int(round(self.width() * pixel_ratio))),
-                    max(1, int(round(self.height() * pixel_ratio))),
-                ),
+                viewport=self.physical_viewport(pixel_ratio),
                 framebuffer=int(self.defaultFramebufferObject()),
                 source_to_output=self.video_to_display_matrix,
                 output_size=self.picture_size,
@@ -981,10 +1097,7 @@ class _VideoCanvasMixin:
                     float(self._draw_rect.width()) * pixel_ratio,
                     float(self._draw_rect.height()) * pixel_ratio,
                 ),
-                viewport=(
-                    max(1, int(round(self.width() * pixel_ratio))),
-                    max(1, int(round(self.height() * pixel_ratio))),
-                ),
+                viewport=self.physical_viewport(pixel_ratio),
                 framebuffer=int(self.defaultFramebufferObject()),
                 source_to_output=None,
                 output_size=packet.image_size,
@@ -1181,6 +1294,7 @@ class _VideoCanvasMixin:
         *,
         selected_uids: set[str] | None = None,
         trails: list[dict[str, Any]] | None = None,
+        trail_ribbons: tuple = (),
         show_ids: bool = True,
         show_confidence: bool = False,
         box_thickness: float = 1,
@@ -1217,6 +1331,7 @@ class _VideoCanvasMixin:
         self.overlay_class_counts = dict(class_counts) if class_counts is not None else None
         self.overlay_selected_uids = set(selected_uids or set())
         self.overlay_trails = list(trails or [])
+        self.overlay_ribbons = trail_ribbons
         self.overlay_manual_points = list(manual_points or [])
         self.overlay_selected_manual_keys = set(selected_manual_keys or set())
         self.overlay_camera_motion = dict(camera_motion or {})
@@ -1520,59 +1635,47 @@ class _VideoCanvasMixin:
             painter.drawEllipse(QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2))
 
     def draw_vector_trails(self, painter: QPainter) -> None:
-        if self.picture_size is None:return
+        if self.picture_size is None or not (self.overlay_ribbons or self.overlay_trails):
+            self._qt_trail_source_cache = None
+            self._qt_trail_raster_cache = None
+            return
         self._update_rects()
         scale = self.display_scale()
-        grouped_lines: dict[tuple[int, int, int, int, float, str], list[tuple[QPointF, QPointF]]] = {}
-        for segment in self.overlay_trails:
-            points = segment.get("points", [])
-            if len(points) < 2:
-                continue
-            alpha = max(0, min(255, int(segment.get("alpha", 120))))
-            color = self.tuple_qcolor(segment.get("color"), alpha) if "color" in segment else self.track_qcolor(segment.get("track_id"), alpha)
-            thickness = max(0.0, float(segment.get("thickness", 1)))
-            if thickness <= 0 or alpha <= 0:
-                continue
-            style = str(segment.get("style") or ("dot" if bool(segment.get("dotted", False)) else "solid")).strip().lower()
-            key = (color.red(), color.green(), color.blue(), alpha, round(float(thickness), 3), style)
-            bucket = grouped_lines.setdefault(key, [])
-            offset = float(segment.get('offset',0))
-            for left, right in zip(points[:-1], points[1:]):
-                p1 = QPointF(self._draw_rect.x()+float(left[0])*scale,self._draw_rect.y()+float(left[1])*scale)
-                p2 = QPointF(self._draw_rect.x()+float(right[0])*scale,self._draw_rect.y()+float(right[1])*scale)
-                length = math.hypot(float(right[0])-float(left[0]),float(right[1])-float(left[1]))
-                bucket.append((p1, p2, offset*scale))
-                offset += length
-        for (red, green, blue, alpha, thickness, style), lines in grouped_lines.items():
-            left = min(min(p1.x(), p2.x()) for p1, p2, _ in lines)
-            top = min(min(p1.y(), p2.y()) for p1, p2, _ in lines)
-            right = max(max(p1.x(), p2.x()) for p1, p2, _ in lines)
-            bottom = max(max(p1.y(), p2.y()) for p1, p2, _ in lines)
-            # The layer is opaque where strokes intersect. Its alpha is applied once
-            # during composition, so crossing a trail never doubles its opacity.
-            pad = thickness * 3 + 3
-            rect = QRectF(left - pad, top - pad, right - left + 2 * pad, bottom - top + 2 * pad)
-            region = rect.toAlignedRect().intersected(self.rect())
-            if region.isEmpty():
-                continue
-            layer = QImage(region.size(), QImage.Format.Format_ARGB32_Premultiplied)
-            layer.fill(Qt.GlobalColor.transparent)
-            layer_painter = QPainter(layer)
-            layer_painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            layer_painter.translate(-region.x(), -region.y())
-            color = QColor(red, green, blue)
-            if style == 'solid':
-                pen = QPen(color, thickness, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-                layer_painter.setPen(pen)
-                for p1, p2, _ in lines:
-                    layer_painter.drawLine(p1, p2)
-            else:
-                for p1, p2, offset in lines:
-                    self.draw_styled_line(layer_painter, p1, p2, color, thickness, style, offset=offset)
-            layer_painter.end()
+        # set_overlay installs an immutable list snapshot. Repaints caused by
+        # selection/HUD timers can reuse the value signature and owning QImage.
+        source = getattr(self, '_qt_trail_source_cache', None)
+        geometry = self.overlay_ribbons or self.overlay_trails
+        if source is None or source[0] is not geometry:
+            ribbons = self.overlay_ribbons
+            if not ribbons:
+                resolved = []
+                for segment in self.overlay_trails:
+                    if 'color' in segment:
+                        resolved.append(segment)
+                    else:
+                        color = self.track_qcolor(segment.get('track_id'))
+                        resolved.append(dict(segment, color=(color.red(), color.green(), color.blue())))
+                ribbons = ribbons_from_trails(resolved)
+            source = (geometry, ribbons, ribbon_signature(ribbons))
+            self._qt_trail_source_cache = source
+        dpr = max(.1, float(painter.device().devicePixelRatioF()))
+        size = self.physical_viewport(dpr)
+        transform = np.array(((scale * dpr, 0., self._draw_rect.x() * dpr),
+                              (0., scale * dpr, self._draw_rect.y() * dpr),
+                              (0., 0., 1.)), dtype=float)
+        key = (source[2], size, dpr, tuple(transform.ravel()))
+        cached = getattr(self, '_qt_trail_raster_cache', None)
+        if cached is None or cached[0] != key:
+            layer = rasterize_ribbons_roi(source[1], size, transform, width_scale=dpr)
+            image = qimage_for_ribbon_layer(layer, device_pixel_ratio=dpr)
+            cached = (key, image, QPointF(layer.bounds[0] / dpr, layer.bounds[1] / dpr))
+            self._qt_trail_raster_cache = cached
+        if not cached[1].isNull():
             painter.save()
-            painter.setOpacity(alpha / 255.0)
-            painter.drawImage(region.topLeft(), layer)
+            painter.resetTransform()
+            painter.setOpacity(1.)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+            painter.drawImage(cached[2], cached[1])
             painter.restore()
 
     def draw_styled_line(
@@ -1821,8 +1924,7 @@ class _VideoCanvasMixin:
                    self.overlay_marker_mode, self.overlay_geometry_rasterized)
             cached = self._vector_box_cache
             if cached is None or cached[0] != key:
-                layer = QImage(max(1, math.ceil(self.width() * dpr)),
-                               max(1, math.ceil(self.height() * dpr)),
+                layer = QImage(*self.physical_viewport(dpr),
                                QImage.Format.Format_ARGB32_Premultiplied)
                 layer.setDevicePixelRatio(dpr)
                 layer.setDotsPerMeterX(round(painter.device().logicalDpiX() / .0254))
@@ -2274,6 +2376,12 @@ class _VideoCanvasMixin:
         self.viewChanged.emit()
         self.update()
 
+    def physical_viewport(self, device_pixel_ratio: float) -> tuple[int, int]:
+        # Use Qt's device-size rounding, including exact half-pixels on odd
+        # widget sizes. The QOpenGLWidget framebuffer uses the same QSize rule.
+        size = self.size() * device_pixel_ratio
+        return max(1, size.width()), max(1, size.height())
+
     def _update_rects(self) -> None:
         if (size := self.picture_size) is None:
             self._base_rect = QRectF()
@@ -2310,8 +2418,7 @@ class _VideoCanvasMixin:
         )
         if native_backend:
             dpr = max(1.0, float(self.devicePixelRatioF()))
-            physical_width = max(1, int(round(self.width() * dpr)))
-            physical_height = max(1, int(round(self.height() * dpr)))
+            physical_width, physical_height = self.physical_viewport(dpr)
             native_painting = False
             try:
                 painter.beginNativePainting()

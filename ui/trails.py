@@ -443,78 +443,50 @@ class TrailsMixin:
         allowed_ranges: list[tuple[int, int]] | None = None,
         far_at: int | None = None,
     ) -> None:
-        if not table:
+        if not table or not len(table.get("f1", ())):
             return
-        f1 = table.get("f1")
-        f2 = table.get("f2")
-        if f1 is None or f2 is None or len(f1) == 0:
-            return
+        from types import SimpleNamespace
+        from rendering.trail_shader import TrailShaderBatch
+        from rendering.trail_ribbon import ribbons_from_shader_batches
+
         current = float(frame_id)
-        seg_near = table.get("near_before" if mode == "before" else "near_after")
-        if seg_near is None:
-            seg_near = np.maximum(f1, f2) if mode == "before" else np.minimum(f1, f2)
-        if mode == "before":
-            lower = current - float(frame_limit) if frame_limit is not None and int(frame_limit) > 0 else -np.inf
-            left = int(np.searchsorted(seg_near, lower, side="left"))
-            right = int(np.searchsorted(seg_near, current, side="right"))
-        else:
-            upper = current + float(frame_limit) if frame_limit is not None and int(frame_limit) > 0 else np.inf
-            left = int(np.searchsorted(seg_near, current, side="left"))
-            right = int(np.searchsorted(seg_near, upper, side="right"))
-        denom = trail_fade_distance(current, mode, (first_frame or current, last_frame or current), frame_limit, far_at)
-        if left >= right:
-            return
-        idxs = np.arange(left, right, dtype=np.intp)
-        selected_near = seg_near[idxs]
-        ratios = np.clip(
-            (current - selected_near) / denom if mode == "before" else (selected_near - current) / denom,
-            0.0,
-            1.0,
-        )
+        f1, f2 = table["f1"], table["f2"]
+        # Select only the visible temporal span before evaluating endpoints.
+        lo, hi = (-np.inf, current) if mode == "before" else (current, np.inf)
+        if frame_limit is not None and frame_limit > 0:
+            if mode == "before": lo = current - frame_limit
+            else: hi = current + frame_limit
+        left = int(np.searchsorted(f2, lo, side="left"))
+        right = int(np.searchsorted(f1, hi, side="right"))
+        indexes = np.arange(left, right, dtype=np.intp)
         if allowed_ranges:
-            segment_min = table.get("segment_min")
-            segment_max = table.get("segment_max")
-            if segment_min is None or segment_max is None:
-                segment_min = np.minimum(f1, f2)
-                segment_max = np.maximum(f1, f2)
-            selected_min = segment_min[idxs]
-            selected_max = segment_max[idxs]
-            range_mask = np.zeros(len(idxs), dtype=bool)
+            keep = np.zeros(len(indexes), dtype=bool)
             for start, end in allowed_ranges:
-                start_i, end_i = sorted((int(start), int(end)))
-                range_mask |= (selected_min >= float(start_i)) & (selected_max <= float(end_i))
-            if not bool(np.any(range_mask)):
-                return
-            idxs = idxs[range_mask]
-            ratios = ratios[range_mask]
-        x1 = table.get("x1")
-        y1 = table.get("y1")
-        x2 = table.get("x2")
-        y2 = table.get("y2")
-        if x1 is None or y1 is None or x2 is None or y2 is None:
+                start, end = sorted((start, end))
+                keep |= (np.minimum(f1[indexes], f2[indexes]) >= start) & (np.maximum(f1[indexes], f2[indexes]) <= end)
+            indexes = indexes[keep]
+        if not len(indexes):
             return
-        alpha_values = np.rint(float(start_alpha) + (float(end_alpha) - float(start_alpha)) * ratios).astype(np.int16)
-        width_values = np.asarray(float(start_width) + (float(end_width) - float(start_width)) * ratios, dtype=np.float32)
-        near_rgb, far_rgb = np.asarray(colors, dtype=float)
-        color_values = np.rint(near_rgb + (far_rgb - near_rgb) * ratios.astype(float)[:, None]).astype(np.uint8).tolist()
-        coordinates = np.column_stack((x1[idxs], y1[idxs], x2[idxs], y2[idxs])).tolist()
-        for (left, top, right, bottom), alpha, thickness, color, offset in zip(
-            coordinates, alpha_values.tolist(), width_values.tolist(), color_values, table['offsets'][idxs].tolist(),
-        ):
-            if thickness <= 0:
-                continue
-            trails.append(
-                {
-                    "track_id": entity_key,
-                    "points": [(left, top), (right, bottom)],
-                    "dotted": mode == "after",
-                    "style": style,
-                    "offset": offset,
-                    "alpha": max(1, alpha),
-                    "thickness": thickness,
-                    "color": tuple(color),
-                }
-            )
+        data = np.column_stack(tuple(table[key][indexes] for key in ("x1", "y1", "x2", "y2", "f1", "f2", "offsets")))
+        spec = SimpleNamespace(simple=False, frame_limit=frame_limit, far_at=far_at,
+            near_alpha=start_alpha, far_alpha=end_alpha, near_width=start_width,
+            far_width=end_width, line_style=style)
+        color = SimpleNamespace(near_rgb=colors[0], far_rgb=colors[1])
+        batch = TrailShaderBatch((entity_key, mode), data, spec, color,
+            frame_id if first_frame is None else first_frame,
+            frame_id if last_frame is None else last_frame, mode, (entity_key, mode))
+        for ribbon in ribbons_from_shader_batches((batch,), frame_id):
+            for xy, c0, c1, widths, ages, offset, phase_length in zip(ribbon.segments, ribbon.rgba0,
+                    ribbon.rgba1, ribbon.widths, ribbon.ages, ribbon.offsets, ribbon.phase_lengths):
+                trails.append({"track_id": entity_key, "trail_mode": mode,
+                    "points": [tuple(map(float, xy[:2])), tuple(map(float, xy[2:]))],
+                    "dotted": mode == "after", "style": style, "offset": float(offset),
+                    "phase_lengths": (float(phase_length),),
+                    "alpha": float(c0[3]) * 255., "alpha_end": float(c1[3]) * 255.,
+                    "thickness": float(widths[0]), "thickness_end": float(widths[1]),
+                    "color": tuple(map(float, c0[:3] * 255.)),
+                    "color_end": tuple(map(float, c1[:3] * 255.)),
+                    "ages": tuple(map(float, ages))})
 
     def selected_binding_trail_scope(self) -> dict[str, Any] | None:
         """Return the Binding-row-owned trail range without affecting other selection sources."""
@@ -921,6 +893,9 @@ class TrailsMixin:
                                     {
                                         "track_id": tid,
                                         "points": [(x, y) for _f, x, y in clipped_group],
+                                        "trail_mode": mode,
+                                        "point_frames": [f for f, _x, _y in clipped_group],
+                                        "current_frame": clipped_group[-1][0],
                                         "dotted": mode == "after",
                                         "style": style,
                                         "alpha": int(start_alpha),
@@ -971,6 +946,9 @@ class TrailsMixin:
                                     {
                                         "track_id": str(name),
                                         "points": [(x, y) for _f, x, y in clipped_group],
+                                        "trail_mode": mode,
+                                        "point_frames": [f for f, _x, _y in clipped_group],
+                                        "current_frame": clipped_group[-1][0],
                                         "dotted": mode == "after",
                                         "style": style,
                                         "alpha": int(start_alpha),

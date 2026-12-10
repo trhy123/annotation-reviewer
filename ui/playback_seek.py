@@ -22,19 +22,36 @@ class Playback_SeekMixin:
         source: str,
         mpv_wait_ms: float = 0.0,
         staged_token: int | None = None,
+        presentation_epoch: int | None = None,
+        seek_generation: int | None = None,
     ) -> bool:
         """Present one confirmed mpv frame only with its matching UI state."""
         frame_i = self.navigation_frame(frame)
+        epoch = int(self.canvas.presentation_epoch) if presentation_epoch is None else int(presentation_epoch)
+        generation = int(self.mpv_gl_seek_generation) if seek_generation is None else int(seek_generation)
+        if epoch != self.canvas.presentation_epoch or generation != int(self.mpv_gl_seek_generation):
+            return False
+        self.canvas.set_composite_seek_generation(generation)
         if staged_token is not None:
-            self.canvas.begin_composite_commit(frame_i, int(staged_token))
+            if not self.canvas.begin_composite_commit(
+                frame_i, int(staged_token), presentation_epoch=epoch, seek_generation=generation,
+            ):
+                return False
             started_at = time.perf_counter()
             try:
                 # show_frame writes the complete target Overlay into the
                 # pending composite state. Neither half is visible yet.
                 self.show_frame(frame_i, update_panels=bool(update_panels))
             except Exception:
-                self.canvas.cancel_composite_commit()
+                self.canvas.cancel_composite_commit(
+                    frame_i, int(staged_token), presentation_epoch=epoch, seek_generation=generation,
+                )
                 raise
+            if epoch != self.canvas.presentation_epoch or generation != int(self.mpv_gl_seek_generation):
+                self.canvas.cancel_composite_commit(
+                    frame_i, int(staged_token), presentation_epoch=epoch, seek_generation=generation,
+                )
+                return False
             pending_composite = getattr(self.canvas, "_pending_composite_state", None)
             if (
                 self.opengl_overlay_requested()
@@ -45,15 +62,24 @@ class Playback_SeekMixin:
                     != int(self.overlay_packet_generation)
                 )
             ):
-                self.canvas.cancel_composite_commit()
+                self.canvas.cancel_composite_commit(
+                    frame_i, int(staged_token), presentation_epoch=epoch, seek_generation=generation,
+                )
                 return False
-            if not self.canvas.commit_composite_state(frame_i, int(staged_token)):
+            if not self.canvas.commit_composite_state(
+                frame_i, int(staged_token), presentation_epoch=epoch, seek_generation=generation,
+            ):
                 return False
         else:
             started_at = time.perf_counter()
             self.canvas.set_defer_mpv_repaint(True, request_update=False)
-            self.show_frame(frame_i, update_panels=bool(update_panels))
-            self.canvas.set_defer_mpv_repaint(False, request_update=True)
+            try:
+                self.show_frame(frame_i, update_panels=bool(update_panels))
+            finally:
+                if epoch == self.canvas.presentation_epoch and generation == int(self.mpv_gl_seek_generation):
+                    self.canvas.set_defer_mpv_repaint(False, request_update=True)
+            if epoch != self.canvas.presentation_epoch or generation != int(self.mpv_gl_seek_generation):
+                return False
         self.mpv_gl_committed_frame = int(frame_i)
         if self.profiler_enabled():
             packet_wait_ms = max(0.0, (time.perf_counter() - started_at) * 1000.0)
@@ -71,6 +97,7 @@ class Playback_SeekMixin:
         release_repaint: bool = True,
     ) -> None:
         self.mpv_gl_seek_generation += 1
+        self.canvas.set_composite_seek_generation(self.mpv_gl_seek_generation)
         self.exact_paused_fallback_generation = None
         self.mpv_gl_pending_frame = None
         self.mpv_gl_pending_update_panels = True
@@ -131,6 +158,7 @@ class Playback_SeekMixin:
                 else PlaybackState.PAUSED
             )
         self.mpv_gl_seek_generation += 1
+        self.canvas.set_composite_seek_generation(self.mpv_gl_seek_generation)
         if not preserve_queue:
             self.mpv_gl_queued_frame = None
             self.mpv_gl_queued_update_panels = True
@@ -201,8 +229,12 @@ class Playback_SeekMixin:
 
     def schedule_mpv_gl_post_load_seek(self, frame: int, *, update_panels: bool = False) -> None:
         frame_i = self.navigation_frame(frame)
+        epoch = int(self.canvas.presentation_epoch)
+        generation = int(self.mpv_gl_seek_generation)
 
         def run_seek() -> None:
+            if epoch != self.canvas.presentation_epoch or generation != int(self.mpv_gl_seek_generation):
+                return
             if not self.mpv_gl_playback_enabled() or not self.mpv_available or self.mpv_gl_renderer is None:
                 return
             if self.reverse_playback_active():
@@ -688,9 +720,10 @@ class Playback_SeekMixin:
     def queue_native_seek_retries(self, frame: int) -> None:
         frame_i = int(frame)
         generation = int(self.mpv_gl_seek_generation)
+        epoch = int(self.canvas.presentation_epoch)
 
         def retry() -> None:
-            if self.mpv_gl_playback_enabled() and generation != int(self.mpv_gl_seek_generation):
+            if epoch != self.canvas.presentation_epoch or generation != int(self.mpv_gl_seek_generation):
                 return
             pending = self.mpv_gl_pending_frame
             if pending is not None and int(pending) != frame_i:
@@ -880,6 +913,7 @@ class Playback_SeekMixin:
             )
 
     def schedule_exact_paused_fallback(self, frame: int, seek_generation: int) -> None:
+        epoch = int(self.canvas.presentation_epoch)
         wait_ms = safe_int(
             self.settings.value("playback/exact_paused_step_fallback_ms", "90"),
             90,
@@ -888,6 +922,8 @@ class Playback_SeekMixin:
         self.exact_paused_fallback_generation = int(seek_generation)
 
         def fallback() -> None:
+            if epoch != self.canvas.presentation_epoch:
+                return
             if self.exact_paused_fallback_generation != int(seek_generation):
                 return
             if int(self.mpv_gl_seek_generation) != int(seek_generation):

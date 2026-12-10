@@ -277,10 +277,9 @@ class GlVideoFrameRenderer:
                     pbo.allocate(frame, int(frame.nbytes))
                     upload_pointer = None
                 else:
-                    # Offscreen export uses a direct, synchronous texture
-                    # upload. Some Windows drivers return a valid Overlay FBO
-                    # but an empty video texture when a PBO is shared with the
-                    # offscreen readback ring.
+                    # A client pointer is interpreted as a buffer offset if
+                    # the shared context has an unpack buffer bound.
+                    gl.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0)
                     upload_pointer = ctypes.c_void_p(int(frame.ctypes.data))
                 self._gl_tex_sub_image_2d(
                     GL_TEXTURE_2D,
@@ -341,6 +340,8 @@ class GlVideoFrameRenderer:
             gl.glActiveTexture(GL_TEXTURE0)
             self.texture.bind(0)
             location = self.program.attributeLocation("a_unit")
+            # A fresh offscreen context has no caller vertex array. Own the
+            # video draw state just like the overlay draw paths.
             self.vao.bind()
             self.quad_vbo.bind()
             self.program.enableAttributeArray(location)

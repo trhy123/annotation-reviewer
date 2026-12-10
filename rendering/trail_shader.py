@@ -14,6 +14,7 @@ class TrailShaderBatch:
     first_frame: int
     last_frame: int
     mode: str = 'before'
+    group_key: tuple | None = None  # Entity/mode identity, shared by incremental blocks.
 
     def visible(self, frame):
         if not len(self.vertices):
@@ -114,7 +115,7 @@ class PendingTrailGeometry:
             segments = segments[(segments[:,0] >= a)&(segments[:,0] < b)]
             if len(segments):
                 self.serial += 1
-                vertices = np.ascontiguousarray(segments[:,[1,2,4,5,0,3]],np.float32)
+                vertices = np.ascontiguousarray(segments[:,[1,2,4,5,0,3]],np.float64)
                 vertices = np.column_stack((vertices,segment_offsets(vertices[:,:4])))
                 self.blocks[block] = ((self.token,block,self.serial),vertices)
             else:
@@ -122,5 +123,46 @@ class PendingTrailGeometry:
         self.version = buffer.version
         ranges = buffer.visible_intervals.ranges
         first,last = bounds or ((ranges[0][0],ranges[-1][1]) if ranges else (0,0))
-        return tuple(TrailShaderBatch(key,vertices,spec,color,first,last)
-            for _block,(key,vertices) in sorted(self.blocks.items()))
+        result = []
+        previous = None
+        carry = 0.
+        phase_cache = getattr(self, '_phase_cache', {})
+        next_cache = {}
+        patterned = str(spec.line_style).lower() not in ('solid', '')
+        for block, (key, vertices) in sorted(self.blocks.items()):
+            values = vertices
+            phase = 0.
+            if patterned and previous is not None and len(values):
+                if (abs(previous[5] - values[0, 4]) < 1e-5
+                        and np.allclose(previous[2:4], values[0, :2], rtol=0, atol=1e-5)):
+                    phase = carry
+            adjusted_key = (key, phase, tuple(spec.frame_ranges))
+            cached = phase_cache.get(block)
+            if cached is not None and cached[0] == adjusted_key:
+                adjusted = cached[1]
+            else:
+                adjusted = values.copy()
+                if phase and len(adjusted):
+                    breaks = np.flatnonzero(np.any(adjusted[1:, :2] != adjusted[:-1, 2:4], axis=1)
+                                             | (adjusted[1:, 4] != adjusted[:-1, 5])) + 1
+                    end = int(breaks[0]) if len(breaks) else len(adjusted)
+                    adjusted[:end, 6] += phase
+                if spec.frame_ranges:
+                    keep = np.zeros(len(adjusted), bool)
+                    for a, b in spec.frame_ranges:
+                        keep |= (adjusted[:, 4:6].min(axis=1) >= min(a, b)) & (adjusted[:, 4:6].max(axis=1) <= max(a, b))
+                    adjusted = adjusted[keep]
+            next_cache[block] = (adjusted_key, adjusted)
+            # Carry the unfiltered path phase: changing visible frame ranges
+            # must not slide the dash pattern along an otherwise static path.
+            if len(values):
+                previous = values[-1]
+                disconnected = (np.any(values[1:, :2] != values[:-1, 2:4], axis=1)
+                                | (values[1:, 4] != values[:-1, 5]))
+                last_phase = phase if not np.any(disconnected) else 0.
+                carry = float(values[-1, 6] + np.linalg.norm(values[-1, 2:4] - values[-1, :2]) + last_phase)
+            if len(adjusted):
+                result.append(TrailShaderBatch(adjusted_key, adjusted, spec, color, first, last,
+                    group_key=(buffer.token, 'before')))
+        self._phase_cache = next_cache
+        return tuple(result)

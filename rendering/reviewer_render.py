@@ -42,6 +42,8 @@ from rendering.overlay_data_store import (
     deterministic_track_rgb,
 )
 from rendering.trail_overlay_store import TrailOverlayStore, TrailRenderConfig
+from rendering.trail_ribbon import ribbons_from_trails
+from rendering.qt_trail_raster import rasterize_ribbons_roi, composite_bgr_inplace
 
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -1030,23 +1032,31 @@ def _append_dynamic_trails_from_segment_table(
     if x1 is None or y1 is None or x2 is None or y2 is None:
         return
     start_alpha = safe_float(mode_options.get("start_alpha", 150), 150.0)
-    end_alpha = safe_float(mode_options.get("end_alpha", max(1.0, start_alpha / 4.0)), max(1.0, start_alpha / 4.0))
+    end_alpha = safe_float(mode_options.get("end_alpha", start_alpha / 4.0), start_alpha / 4.0)
     start_width = safe_float(mode_options.get("start_width", 2), 2.0)
     end_width = safe_float(mode_options.get("end_width", 1), 1.0)
-    alphas = np.rint(start_alpha + (end_alpha - start_alpha) * ratios).astype(np.int16)
-    widths = np.asarray(start_width + (end_width - start_width) * ratios, dtype=np.float32)
+    endpoint_frames = np.column_stack((f1[idxs], f2[idxs]))
+    endpoint_ages = np.maximum(current - endpoint_frames if mode == 'before' else endpoint_frames - current, 0.)
+    endpoint_ratios = np.clip(endpoint_ages / denom, 0., 1.)
+    alphas = np.clip(start_alpha + (end_alpha - start_alpha) * endpoint_ratios, 0., 255.)
+    widths = np.maximum(start_width + (end_width - start_width) * endpoint_ratios, 0.)
     style = str(mode_options.get("style", "solid"))
     for local_pos, seg_idx in enumerate(idxs.tolist()):
-        thickness = float(widths[local_pos])
-        if thickness <= 0:
+        thickness, end_thickness = map(float, widths[local_pos])
+        if max(thickness, end_thickness) <= 0:
             continue
         dynamic_trails.append(
             {
                 "track_id": track_key,
                 "points": [(float(x1[seg_idx]), float(y1[seg_idx])), (float(x2[seg_idx]), float(y2[seg_idx]))],
-                "alpha": max(1, int(alphas[local_pos])),
+                "alpha": float(alphas[local_pos, 0]),
+                "alpha_end": float(alphas[local_pos, 1]),
                 "thickness": thickness,
-                "color": color_fn(float(ratios[local_pos])),
+                "thickness_end": end_thickness,
+                "color": color_fn(float(endpoint_ratios[local_pos, 0])),
+                "color_end": color_fn(float(endpoint_ratios[local_pos, 1])),
+                "ages": tuple(map(float, endpoint_ages[local_pos])),
+                "trail_mode": mode,
                 "style": style,
                 "offset": float(table["offsets"][seg_idx]),
                 "dotted": mode == "after",
@@ -1155,6 +1165,41 @@ def prepare_configured_trail_options(df: pd.DataFrame, options: dict[str, Any] |
     return prepared
 
 
+def _append_legacy_trail_group(trails, points, *, track_key, frame_id, mode,
+                               mode_options, fade_distance, span_start, span_den,
+                               color_fn):
+    """Keep the old style selection while evaluating both segment endpoints."""
+    values = np.asarray(points, dtype=float).reshape(-1, 3)
+    if len(values) < 2:
+        return
+    ages = np.maximum(frame_id - values[:, 0] if mode == 'before'
+                      else values[:, 0] - frame_id, 0.)
+    if bool(mode_options.get('simple', False)):
+        ratios = np.zeros(len(values))
+    elif bool(mode_options.get('gradient_colors', False)):
+        ratios = np.clip(ages / max(1., float(fade_distance)), 0., 1.)
+    else:
+        ratios = np.clip((values[:, 0] - span_start) / max(1., float(span_den)), 0., 1.)
+    a0 = safe_float(mode_options.get('start_alpha', 150), 150.)
+    a1 = safe_float(mode_options.get('end_alpha', a0 / 4.), a0 / 4.)
+    w0 = safe_float(mode_options.get('start_width', 2), 2.)
+    w1 = safe_float(mode_options.get('end_width', 1), 1.)
+    alpha = np.clip(a0 + (a1 - a0) * ratios, 0., 255.)
+    widths = np.maximum(w0 + (w1 - w0) * ratios, 0.)
+    lengths = np.linalg.norm(np.diff(values[:, 1:], axis=0), axis=1)
+    offsets = np.r_[0., np.cumsum(lengths)[:-1]]
+    for index, (left, right) in enumerate(zip(values[:-1], values[1:])):
+        if max(widths[index], widths[index + 1]) <= 0.:
+            continue
+        trails.append({'track_id': track_key, 'trail_mode': mode,
+            'points': [tuple(left[1:]), tuple(right[1:])],
+            'alpha': float(alpha[index]), 'alpha_end': float(alpha[index + 1]),
+            'thickness': float(widths[index]), 'thickness_end': float(widths[index + 1]),
+            'color': color_fn(float(ratios[index])), 'color_end': color_fn(float(ratios[index + 1])),
+            'ages': (float(ages[index]), float(ages[index + 1])),
+            'offset': float(offsets[index]), 'style': str(mode_options.get('style', 'solid'))})
+
+
 def _filter_trail_groups(groups, ranges):
     if not ranges:
         return groups
@@ -1189,9 +1234,9 @@ def prepare_simple_trail_overlays(options: dict[str, Any] | None, width: int, he
             continue
         simple_segments: list[dict[str, Any]] = []
         total_ids = len(mode_ids)
-        thickness = max(1, int(round(safe_float(mode_options.get("start_width", 2), 2.0))))
+        thickness = max(0., safe_float(mode_options.get("start_width", 2), 2.0))
         style = str(mode_options.get("style", "solid"))
-        alpha_key = max(1, min(255, int(round(safe_float(mode_options.get("start_alpha", 150), 150.0)))))
+        alpha_key = max(0., min(255., safe_float(mode_options.get("start_alpha", 150), 150.0)))
         for tid in sorted(mode_ids):
             source_groups = [
                 _smooth_cv_points(group)
@@ -1208,7 +1253,10 @@ def prepare_simple_trail_overlays(options: dict[str, Any] | None, width: int, he
                 simple_segments.append(
                     {
                         "track_id": tid,
-                        "points": [(int(round(point[1])), int(round(point[2]))) for point in source_points],
+                        "points": [(float(point[1]), float(point[2])) for point in source_points],
+                        "trail_mode": mode,
+                        "point_frames": [float(point[0]) for point in source_points],
+                        "current_frame": float(source_points[-1][0]),
                         "alpha": alpha_key,
                         "thickness": thickness,
                         "color": color,
@@ -1230,7 +1278,10 @@ def prepare_simple_trail_overlays(options: dict[str, Any] | None, width: int, he
                 simple_segments.append(
                     {
                         "track_id": str(name),
-                        "points": [(int(round(point[1])), int(round(point[2]))) for point in source_points],
+                        "points": [(float(point[1]), float(point[2])) for point in source_points],
+                        "trail_mode": mode,
+                        "point_frames": [float(point[0]) for point in source_points],
+                        "current_frame": float(source_points[-1][0]),
                         "alpha": alpha_key,
                         "thickness": thickness,
                         "color": color,
@@ -1464,291 +1515,33 @@ def _blend_trail_layers(frame: np.ndarray, layers: dict[int, dict[str, np.ndarra
         _blend_masked_overlay(frame, entry["overlay"], entry["mask"], float(alpha_key) / 255.0, use_gpu=use_gpu)
 
 
-def _rasterize_vector_trails_to_layer_dict(
-    frame_shape: tuple[int, ...],
-    trails: list[dict[str, Any]] | None,
-) -> dict[int, dict[str, np.ndarray]]:
-    if not trails:
-        return {}
-    layers: dict[int, dict[str, np.ndarray]] = {}
-    pending = {}
-
-    def flush_solid(alpha_key):
-        color, thickness, lines = pending.pop(alpha_key)
-        overlay, mask = layers[alpha_key]["overlay"], layers[alpha_key]["mask"]
-        if not lines:
-            return
-        if len(lines) == 1:
-            left, right = lines[0]
-            cv2.line(overlay, left, right, color, thickness, cv2.LINE_AA)
-            cv2.line(mask, left, right, 255, thickness, cv2.LINE_AA)
-        else:
-            contours = np.asarray(lines, dtype=np.int32)
-            cv2.polylines(overlay, contours, False, color, thickness, cv2.LINE_AA)
-            cv2.polylines(mask, contours, False, 255, thickness, cv2.LINE_AA)
-
-    for segment in trails:
-        points = segment.get("points", [])
-        if not isinstance(points, (list, tuple)) or len(points) < 2:
-            continue
-        alpha_raw = safe_float(segment.get("alpha"), 120.0)
-        alpha = max(0.0, min(1.0, alpha_raw / 255.0 if alpha_raw > 1.0 else alpha_raw))
-        thickness = max(0, int(round(safe_float(segment.get("thickness"), 1.0))))
-        if alpha <= 0 or thickness <= 0:
-            continue
-        style = str(segment.get("style") or ("dot" if bool(segment.get("dotted", False)) else "solid")).strip().lower()
-        color = _rgb_to_bgr(segment.get("color", (255, 255, 0)))
-        patterned = "wave" in style or "wavy" in style or "dash" in style or "dot" in style
-        overlay, mask, alpha_key = _trail_layer(layers, frame_shape, alpha)
-        if alpha_key in pending and (patterned or pending[alpha_key][:2] != (color, thickness)):
-            flush_solid(alpha_key)
-        lines = None if patterned else pending.setdefault(alpha_key, (color, thickness, []))[2]
-        offset = float(segment.get("offset", 0))
-        for left, right in zip(points[:-1], points[1:]):
-            if not isinstance(left, (tuple, list)) or not isinstance(right, (tuple, list)) or len(left) < 2 or len(right) < 2:
-                continue
-            x1 = safe_float(left[0], math.nan)
-            y1 = safe_float(left[1], math.nan)
-            x2 = safe_float(right[0], math.nan)
-            y2 = safe_float(right[1], math.nan)
-            if not (math.isfinite(x1) and math.isfinite(y1) and math.isfinite(x2) and math.isfinite(y2)):
-                continue
-            a = (round(x1), round(y1))
-            b = (round(x2), round(y2))
-            if lines is not None:
-                lines.append((a, b))
-            else:
-                _draw_cv_line_styled(overlay, a, b, color, thickness, style, offset=offset, coverage_mask=mask)
-                offset += math.hypot(x2 - x1, y2 - y1)
-    for alpha_key in tuple(pending):
-        flush_solid(alpha_key)
-    return layers
+def _rasterize_vector_trails_to_layer_dict(frame_shape, trails):
+    """Compatibility shape: one continuous coverage layer, no alpha buckets."""
+    layers = rasterize_vector_trails_to_layers(frame_shape, trails)
+    return {255: {"overlay": layers[0][0], "mask": layers[0][1]}} if layers else {}
 
 
-def _rasterize_vector_trails_to_layers_torch_cuda(
-    frame_shape: tuple[int, ...],
-    trails: list[dict[str, Any]] | None,
-) -> list[tuple[np.ndarray, np.ndarray, float]]:
-    if not trails:
-        return []
-    try:
-        import torch
-    except Exception as exc:
-        raise RuntimeError(f"PyTorch is required for GPU trail rasterization: {exc}") from exc
-    _configure_torch_cuda_runtime(torch)
-    if not torch.cuda.is_available():
-        raise RuntimeError("PyTorch CUDA is not available for GPU trail rasterization.")
-    h = int(frame_shape[0])
-    w = int(frame_shape[1])
-    if h <= 0 or w <= 0:
-        return []
-    device = torch.device("cuda:0")
-    layer_map: dict[int, dict[str, Any]] = {}
-    with torch.inference_mode():
-        for segment in trails:
-            alpha_key = _trail_alpha_key_for_segment(segment)
-            if alpha_key is None:
-                continue
-            points = segment.get("points", [])
-            if not isinstance(points, (list, tuple)) or len(points) < 2:
-                continue
-            thickness = max(0, int(round(safe_float(segment.get("thickness"), 1.0))))
-            if thickness <= 0:
-                continue
-            style = str(segment.get("style") or ("dot" if bool(segment.get("dotted", False)) else "solid")).strip().lower()
-            color_bgr = _rgb_to_bgr(segment.get("color", (255, 255, 0)))
-            layer = layer_map.get(alpha_key)
-            if layer is None:
-                layer = {
-                    "overlay": torch.zeros((h, w, 3), device=device, dtype=torch.uint8),
-                    "mask": torch.zeros((h, w), device=device, dtype=torch.uint8),
-                }
-                layer_map[alpha_key] = layer
-            overlay_t = layer["overlay"]
-            mask_t = layer["mask"]
-            color_t = torch.tensor([int(color_bgr[0]), int(color_bgr[1]), int(color_bgr[2])], device=device, dtype=torch.uint8)
-            offset = float(segment.get("offset",0))
-            for left, right in zip(points[:-1], points[1:]):
-                if not isinstance(left, (tuple, list)) or not isinstance(right, (tuple, list)) or len(left) < 2 or len(right) < 2:
-                    continue
-                x1 = safe_float(left[0], math.nan)
-                y1 = safe_float(left[1], math.nan)
-                x2 = safe_float(right[0], math.nan)
-                y2 = safe_float(right[1], math.nan)
-                if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
-                    continue
-                phase = offset
-                offset += math.hypot(x2-x1,y2-y1)
-                for a, b, radius, is_circle in _styled_line_fragments(
-                    (int(round(x1)), int(round(y1))),
-                    (int(round(x2)), int(round(y2))),
-                    thickness,
-                    style,
-                    offset=phase,
-                ):
-                    ax, ay = float(a[0]), float(a[1])
-                    bx, by = float(b[0]), float(b[1])
-                    pad = max(2.0, float(radius) + 2.0)
-                    x_min = max(0, int(math.floor(min(ax, bx) - pad)))
-                    x_max = min(w - 1, int(math.ceil(max(ax, bx) + pad)))
-                    y_min = max(0, int(math.floor(min(ay, by) - pad)))
-                    y_max = min(h - 1, int(math.ceil(max(ay, by) + pad)))
-                    if x_min > x_max or y_min > y_max:
-                        continue
-                    yy = torch.arange(y_min, y_max + 1, device=device, dtype=torch.float32).view(-1, 1)
-                    xx = torch.arange(x_min, x_max + 1, device=device, dtype=torch.float32).view(1, -1)
-                    if is_circle or (abs(ax - bx) < 1e-6 and abs(ay - by) < 1e-6):
-                        dist = torch.sqrt((xx - ax).pow(2) + (yy - ay).pow(2))
-                    else:
-                        vx = bx - ax
-                        vy = by - ay
-                        denom = max(vx * vx + vy * vy, 1e-6)
-                        proj = ((xx - ax) * vx + (yy - ay) * vy) / denom
-                        proj = torch.clamp(proj, 0.0, 1.0)
-                        cx = ax + proj * vx
-                        cy = ay + proj * vy
-                        dist = torch.sqrt((xx - cx).pow(2) + (yy - cy).pow(2))
-                    coverage = torch.clamp(float(radius) + 0.75 - dist, 0.0, 1.0)
-                    patch_mask = torch.round(coverage * 255.0).to(torch.uint8)
-                    write = patch_mask > 0
-                    if not bool(write.any()):
-                        continue
-                    mask_patch = mask_t[y_min : y_max + 1, x_min : x_max + 1]
-                    overlay_patch = overlay_t[y_min : y_max + 1, x_min : x_max + 1]
-                    mask_patch[write] = torch.maximum(mask_patch[write], patch_mask[write])
-                    overlay_patch[write] = color_t
-        torch.cuda.synchronize(device)
-        return [
-            (entry["overlay"].cpu().numpy(), entry["mask"].cpu().numpy(), float(alpha_key) / 255.0)
-            for alpha_key, entry in sorted(layer_map.items())
-        ]
+def _rasterize_vector_trails_to_layers_torch_cuda(frame_shape, trails):
+    """Legacy optimization entry: use the common coverage model for geometry.
 
-
-def _torch_cuda_apply_vector_trails_to_frame(
-    frame: np.ndarray,
-    trails: list[dict[str, Any]] | None,
-) -> None:
-    """Rasterize and blend vector trails on CUDA with one frame upload/download.
-
-    This is the hot path for dynamic preview/export trails. The older helper
-    returns CPU overlay layers so static simple trails can be cached. Dynamic
-    trails change every frame, so returning layers just forces an unnecessary
-    GPU -> CPU -> GPU round trip.
+    CUDA mixing remains supported by blend_overlay_layers_on_frame. The old
+    segment raster kernel cannot represent entity-level coverage ownership.
     """
-    if not trails:
-        return
-    try:
-        import torch
-    except Exception as exc:
-        raise RuntimeError(f"PyTorch is required for direct GPU trail rendering: {exc}") from exc
-    _configure_torch_cuda_runtime(torch)
-    if not torch.cuda.is_available():
-        raise RuntimeError("PyTorch CUDA is not available for direct GPU trail rendering.")
-    h = int(frame.shape[0])
-    w = int(frame.shape[1])
-    if h <= 0 or w <= 0:
-        return
-    device = torch.device("cuda:0")
-    layer_map: dict[int, dict[str, Any]] = {}
-    try:
-        with torch.inference_mode():
-            for segment in trails:
-                alpha_key = _trail_alpha_key_for_segment(segment)
-                if alpha_key is None:
-                    continue
-                points = segment.get("points", [])
-                if not isinstance(points, (list, tuple)) or len(points) < 2:
-                    continue
-                thickness = max(0, int(round(safe_float(segment.get("thickness"), 1.0))))
-                if thickness <= 0:
-                    continue
-                style = str(segment.get("style") or ("dot" if bool(segment.get("dotted", False)) else "solid")).strip().lower()
-                color_bgr = _rgb_to_bgr(segment.get("color", (255, 255, 0)))
-                layer = layer_map.get(alpha_key)
-                if layer is None:
-                    layer = {
-                        "overlay": torch.zeros((h, w, 3), device=device, dtype=torch.uint8),
-                        "mask": torch.zeros((h, w), device=device, dtype=torch.uint8),
-                    }
-                    layer_map[alpha_key] = layer
-                overlay_t = layer["overlay"]
-                mask_t = layer["mask"]
-                color_t = torch.tensor([int(color_bgr[0]), int(color_bgr[1]), int(color_bgr[2])], device=device, dtype=torch.uint8)
-                offset = float(segment.get("offset",0))
-                for left, right in zip(points[:-1], points[1:]):
-                    if not isinstance(left, (tuple, list)) or not isinstance(right, (tuple, list)) or len(left) < 2 or len(right) < 2:
-                        continue
-                    x1 = safe_float(left[0], math.nan)
-                    y1 = safe_float(left[1], math.nan)
-                    x2 = safe_float(right[0], math.nan)
-                    y2 = safe_float(right[1], math.nan)
-                    if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
-                        continue
-                    phase = offset
-                    offset += math.hypot(x2-x1,y2-y1)
-                    for a, b, radius, is_circle in _styled_line_fragments(
-                        (int(round(x1)), int(round(y1))),
-                        (int(round(x2)), int(round(y2))),
-                        thickness,
-                        style,
-                        offset=phase,
-                    ):
-                        ax, ay = float(a[0]), float(a[1])
-                        bx, by = float(b[0]), float(b[1])
-                        pad = max(2.0, float(radius) + 2.0)
-                        x_min = max(0, int(math.floor(min(ax, bx) - pad)))
-                        x_max = min(w - 1, int(math.ceil(max(ax, bx) + pad)))
-                        y_min = max(0, int(math.floor(min(ay, by) - pad)))
-                        y_max = min(h - 1, int(math.ceil(max(ay, by) + pad)))
-                        if x_min > x_max or y_min > y_max:
-                            continue
-                        yy = torch.arange(y_min, y_max + 1, device=device, dtype=torch.float32).view(-1, 1)
-                        xx = torch.arange(x_min, x_max + 1, device=device, dtype=torch.float32).view(1, -1)
-                        if is_circle or (abs(ax - bx) < 1e-6 and abs(ay - by) < 1e-6):
-                            dist = torch.sqrt((xx - ax).pow(2) + (yy - ay).pow(2))
-                        else:
-                            vx = bx - ax
-                            vy = by - ay
-                            denom = max(vx * vx + vy * vy, 1e-6)
-                            proj = ((xx - ax) * vx + (yy - ay) * vy) / denom
-                            proj = torch.clamp(proj, 0.0, 1.0)
-                            cx = ax + proj * vx
-                            cy = ay + proj * vy
-                            dist = torch.sqrt((xx - cx).pow(2) + (yy - cy).pow(2))
-                        coverage = torch.clamp(float(radius) + 0.75 - dist, 0.0, 1.0)
-                        patch_mask = torch.round(coverage * 255.0).to(torch.uint8)
-                        write = patch_mask > 0
-                        if not bool(write.any()):
-                            continue
-                        mask_patch = mask_t[y_min : y_max + 1, x_min : x_max + 1]
-                        overlay_patch = overlay_t[y_min : y_max + 1, x_min : x_max + 1]
-                        mask_patch[write] = torch.maximum(mask_patch[write], patch_mask[write])
-                        overlay_patch[write] = color_t
+    return rasterize_vector_trails_to_layers(frame_shape, trails)
 
-            if not layer_map:
-                return
-            frame_t = torch.from_numpy(np.ascontiguousarray(frame)).to(device=device, dtype=torch.float32)
-            for alpha_key, entry in sorted(layer_map.items()):
-                alpha = float(alpha_key) / 255.0
-                if alpha <= 0.0:
-                    continue
-                mask_alpha_t = entry["mask"].to(dtype=torch.float32).div_(255.0).mul_(alpha)
-                if not bool((mask_alpha_t > 0).any()):
-                    continue
-                overlay_f = entry["overlay"].to(dtype=torch.float32)
-                frame_t = overlay_f.mul(mask_alpha_t.unsqueeze(-1)).add(frame_t.mul(1.0 - mask_alpha_t.unsqueeze(-1)))
-            frame[:] = frame_t.clamp_(0, 255).to(dtype=torch.uint8).cpu().numpy()
-            torch.cuda.synchronize(device)
-    except Exception as exc:
-        raise RuntimeError(f"direct PyTorch CUDA trail rendering failed: {exc}") from exc
+
+def _torch_cuda_apply_vector_trails_to_frame(frame, trails):
+    """Compatibility CUDA blend entry without the old segment rasterizer."""
+    layers = rasterize_vector_trails_to_layers(frame.shape, trails)
+    blend_overlay_layers_on_frame(frame, layers, use_gpu=True, copy=False)
 
 
 def _trail_alpha_key_for_segment(segment: dict[str, Any]) -> int | None:
     alpha_raw = safe_float(segment.get("alpha"), 120.0)
-    alpha = max(0.0, min(1.0, alpha_raw / 255.0 if alpha_raw > 1.0 else alpha_raw))
+    alpha = max(0.0, min(1.0, alpha_raw / 255.0))
     if alpha <= 0:
         return None
-    thickness = max(0, int(round(safe_float(segment.get("thickness"), 1.0))))
+    thickness = max(0., safe_float(segment.get("thickness"), 1.0))
     if thickness <= 0:
         return None
     points = segment.get("points", [])
@@ -1780,46 +1573,34 @@ def _merge_trail_layer_dicts(layer_dicts: list[dict[int, dict[str, np.ndarray]]]
 
 
 def rasterize_vector_trails_to_layers(
-    frame_shape: tuple[int, ...],
-    trails: list[dict[str, Any]] | None,
-    *,
-    workers: int = 1,
-    use_gpu_raster: bool = False,
-) -> list[tuple[np.ndarray, np.ndarray, float]]:
-    """Rasterize vector trail segments into reusable overlay/mask/alpha layers.
+    frame_shape, trails, *, workers=1, use_gpu_raster=False,
+):
+    """Adapt continuous coverage to the legacy (BGR, alpha-mask, opacity) API.
 
-    This intentionally keeps line drawing separate from blending. Drawing long
-    tracks is the expensive CPU part; once the layer is built, preview/export
-    can reuse it and blend on GPU or CPU without rebuilding the geometry.
+    There is a single full-frame compatibility layer, rather than one per alpha
+    bucket. Qt preview/export use the ROI compositor directly. workers and
+    use_gpu_raster remain accepted for old callers; geometry uses the common CPU
+    coverage model, while optional GPU mixing occurs in the separate blender.
     """
     if not trails:
         return []
-    if use_gpu_raster:
-        return _rasterize_vector_trails_to_layers_torch_cuda(frame_shape, trails)
-    worker_count = max(1, min(int(workers or 1), len(trails)))
-    if worker_count <= 1 or len(trails) < 4:
-        layers = _rasterize_vector_trails_to_layer_dict(frame_shape, trails)
-    else:
-        # Keep drawing order deterministic within each alpha layer. Arbitrary
-        # chunking changes overlap order for semi-transparent trails; alpha-layer
-        # groups let independent layers rasterize in parallel without changing
-        # the final compositing model.
-        alpha_groups: dict[int, list[dict[str, Any]]] = {}
-        for segment in trails:
-            alpha_key = _trail_alpha_key_for_segment(segment)
-            if alpha_key is None:
-                continue
-            alpha_groups.setdefault(alpha_key, []).append(segment)
-        groups = [group for _alpha, group in sorted(alpha_groups.items()) if group]
-        if len(groups) <= 1:
-            layers = _rasterize_vector_trails_to_layer_dict(frame_shape, trails)
-        else:
-            with ThreadPoolExecutor(max_workers=min(worker_count, len(groups)), thread_name_prefix="trail-raster") as executor:
-                layers = _merge_trail_layer_dicts(list(executor.map(lambda group: _rasterize_vector_trails_to_layer_dict(frame_shape, group), groups)))
-    return [
-        (entry["overlay"], entry["mask"], float(alpha_key) / 255.0)
-        for alpha_key, entry in sorted(layers.items())
-    ]
+    height, width = map(int, frame_shape[:2])
+    layer = rasterize_ribbons_roi(ribbons_from_trails(trails), (width, height))
+    if layer.empty:
+        return []
+    x, y, w, h = layer.bounds
+    rgba = layer.rgba
+    alpha = rgba[..., 3]
+    mask_patch = np.clip(np.rint(alpha * 255.), 0., 255.).astype(np.uint8)
+    if not np.any(mask_patch):
+        return []
+    straight = np.divide(rgba[..., :3], alpha[..., None],
+                         out=np.zeros_like(rgba[..., :3]), where=alpha[..., None] > 0.)
+    overlay = np.zeros((height, width, 3), dtype=np.uint8)
+    mask = np.zeros((height, width), dtype=np.uint8)
+    overlay[y:y+h, x:x+w] = np.clip(np.rint(straight[..., ::-1] * 255.), 0., 255.).astype(np.uint8)
+    mask[y:y+h, x:x+w] = mask_patch
+    return [(overlay, mask, 1.)]
 
 
 def blend_overlay_layers_on_frame(
@@ -2104,60 +1885,30 @@ def apply_overlay_primitives_on_frames_batch(
 
 
 def draw_vector_trails_on_frame(
-    frame_bgr: np.ndarray,
-    trails: list[dict[str, Any]] | None,
-    *,
-    use_gpu: bool = False,
-    copy: bool = False,
-    workers: int = 1,
-    use_gpu_raster: bool = False,
-) -> np.ndarray:
-    """Rasterize GUI vector-trail segments into the frame and blend by alpha layer.
-
-    The GUI still owns hit-testing, labels, boxes, and interaction overlays. This
-    helper moves the expensive trail compositing path out of QPainter so preview
-    and export can share the same CPU/GPU blending behavior.
-    """
-    if use_gpu and use_gpu_raster:
-        out = frame_bgr.copy() if copy else frame_bgr
-        try:
-            global_gpu_overlay_engine().draw_vector_trails_on_frame(out, trails or [])
-        except Exception:
-            _torch_cuda_apply_vector_trails_to_frame(out, trails)
+    frame_bgr, trails, *, use_gpu=False, copy=False, workers=1,
+    use_gpu_raster=False,
+):
+    """Composite each continuous trail's coverage once; preserve byte alpha 1."""
+    out = frame_bgr.copy() if copy else frame_bgr
+    if not trails:
         return out
-    layers = rasterize_vector_trails_to_layers(frame_bgr.shape, trails, workers=workers, use_gpu_raster=use_gpu_raster)
-    return blend_overlay_layers_on_frame(frame_bgr, layers, use_gpu=use_gpu, copy=copy)
+    if use_gpu:
+        layers = rasterize_vector_trails_to_layers(out.shape, trails, workers=workers,
+                                                   use_gpu_raster=use_gpu_raster)
+        return blend_overlay_layers_on_frame(out, layers, use_gpu=True, copy=False)
+    layer = rasterize_ribbons_roi(ribbons_from_trails(trails), (out.shape[1], out.shape[0]))
+    return composite_bgr_inplace(out, layer)
 
 
 def draw_vector_trails_on_frames_batch(
-    frames_bgr: list[np.ndarray],
-    trails_by_frame: list[list[dict[str, Any]]],
-    *,
-    use_gpu: bool = False,
-    workers: int = 1,
-    use_gpu_raster: bool = False,
-) -> list[np.ndarray]:
-    if not frames_bgr:
-        return frames_bgr
-    if not any(trails_by_frame):
-        return frames_bgr
-    if use_gpu and use_gpu_raster:
-        try:
-            return global_gpu_overlay_engine().draw_vector_trails_on_frames(frames_bgr, trails_by_frame)
-        except Exception:
-            # Fall through to the deterministic per-frame path; the caller is
-            # still responsible for surfacing GPU fallback decisions.
-            pass
+    frames_bgr, trails_by_frame, *, use_gpu=False, workers=1,
+    use_gpu_raster=False,
+):
+    """Batch compatibility wrapper; never fall back to segment-alpha drawing."""
     for frame, trails in zip(frames_bgr, trails_by_frame):
         if trails:
-            draw_vector_trails_on_frame(
-                frame,
-                trails,
-                use_gpu=use_gpu,
-                copy=False,
-                workers=workers,
-                use_gpu_raster=use_gpu_raster,
-            )
+            draw_vector_trails_on_frame(frame, trails, use_gpu=use_gpu,
+                copy=False, workers=workers, use_gpu_raster=use_gpu_raster)
     return frames_bgr
 
 
@@ -2224,9 +1975,9 @@ def draw_configured_trajectory_trails(
         "uniform_colors": bool(options.get("uniform_colors", False)),
         "start_color": options.get("start_color", (255, 255, 0)),
         "end_color": options.get("end_color", (255, 255, 0)),
-        "start_alpha": int(options.get("alpha", 150) or 150),
-        "end_alpha": max(1, int(options.get("alpha", 150) or 150) // 4),
-        "start_width": int(options.get("thickness", 2) or 2),
+        "start_alpha": safe_float(options.get("alpha", 150), 150.),
+        "end_alpha": safe_float(options.get("alpha", 150), 150.) / 4.,
+        "start_width": safe_float(options.get("thickness", 2), 2.),
         "end_width": 1,
         "style": "solid",
     }
@@ -2324,36 +2075,11 @@ def draw_configured_trajectory_trails(
                         else (point[0] >= frame_id and (max_distance is None or max_distance <= 0 or abs(int(point[0]) - int(frame_id)) <= int(max_distance)))
                     )
                 ]
-            for left, right in zip(smooth_points[:-1], smooth_points[1:]):
-                if simple:
-                    ratio = 0.0
-                elif bool(mode_options.get("gradient_colors", False)):
-                    if mode == "before":
-                        ratio = max(0.0, min(1.0, (float(frame_id) - max(float(left[0]), float(right[0]))) / fade_distance))
-                    else:
-                        ratio = max(0.0, min(1.0, (min(float(left[0]), float(right[0])) - float(frame_id)) / fade_distance))
-                else:
-                    ratio = max(0.0, min(1.0, ((left[0] + right[0]) / 2.0 - span_start) / float(span_den)))
-                start_alpha = int(mode_options.get("start_alpha", 150) or 150)
-                end_alpha = int(mode_options.get("end_alpha", max(1, start_alpha // 4)) or 1)
-                start_width = safe_float(mode_options.get("start_width", 2), 2.0)
-                end_width = safe_float(mode_options.get("end_width", 1), 1.0)
-                alpha = max(0.02, min(1.0, (start_alpha + (end_alpha - start_alpha) * ratio) / 255.0))
-                thickness_f = max(0.0, float(start_width) + (float(end_width) - float(start_width)) * ratio)
-                if thickness_f <= 0:
-                    continue
-                thickness = max(1, int(round(thickness_f)))
-                color = _configured_trail_rgb(tid, ratio, total_ids, mode_options, id_colors)
-                dynamic_trails.append(
-                    {
-                        "track_id": tid,
-                        "points": [(left[1], left[2]), (right[1], right[2])],
-                        "alpha": int(round(alpha * 255.0)),
-                        "thickness": thickness,
-                        "color": color,
-                        "style": str(mode_options.get("style", "solid")),
-                        }
-                    )
+            _append_legacy_trail_group(dynamic_trails, smooth_points, track_key=tid,
+                frame_id=frame_id, mode=mode, mode_options=mode_options,
+                fade_distance=fade_distance, span_start=span_start, span_den=span_den,
+                color_fn=lambda ratio, tid=tid: _configured_trail_rgb(
+                    tid, ratio, total_ids, mode_options, id_colors))
         for name in sorted(mode_manual_names):
             if cache and not simple:
                 cached_points = list(cache.get("manual_points", {}).get(str(name), []))
@@ -2403,48 +2129,21 @@ def draw_configured_trajectory_trails(
                     ]
                     if len(smooth_points) >= 2:
                         smooth_groups.append(smooth_points)
+            if bool(mode_options.get("uniform_colors", False)):
+                near_rgb = far_rgb = mode_options.get("start_color", (255, 255, 0))
+            else:
+                base_rgb = manual_colors.get(str(name), (255, 255, 0))
+                if not isinstance(base_rgb, (tuple, list)) or len(base_rgb) < 3:
+                    base_rgb = (255, 255, 0)
+                near_rgb = tuple(int(value) for value in base_rgb[:3])
+                far_rgb = _rgb_with_hsv_offset(near_rgb,
+                    safe_int(mode_options.get("far_hsv_s"), 0) or 0,
+                    safe_int(mode_options.get("far_hsv_v"), 0) or 0)
             for smooth_points in smooth_groups:
-                for left, right in zip(smooth_points[:-1], smooth_points[1:]):
-                    if simple:
-                        ratio = 0.0
-                    elif bool(mode_options.get("gradient_colors", False)):
-                        if mode == "before":
-                            ratio = max(0.0, min(1.0, (float(frame_id) - max(float(left[0]), float(right[0]))) / fade_distance))
-                        else:
-                            ratio = max(0.0, min(1.0, (min(float(left[0]), float(right[0])) - float(frame_id)) / fade_distance))
-                    else:
-                        ratio = max(0.0, min(1.0, ((left[0] + right[0]) / 2.0 - span_start) / float(span_den)))
-                    start_alpha = int(mode_options.get("start_alpha", 150) or 150)
-                    end_alpha = int(mode_options.get("end_alpha", max(1, start_alpha // 4)) or 1)
-                    start_width = safe_float(mode_options.get("start_width", 2), 2.0)
-                    end_width = safe_float(mode_options.get("end_width", 1), 1.0)
-                    alpha = max(0.02, min(1.0, (start_alpha + (end_alpha - start_alpha) * ratio) / 255.0))
-                    thickness_f = max(0.0, float(start_width) + (float(end_width) - float(start_width)) * ratio)
-                    if thickness_f <= 0:
-                        continue
-                    thickness = max(1, int(round(thickness_f)))
-                    if bool(mode_options.get("uniform_colors", False)):
-                        color = mode_options.get("start_color", (255, 255, 0))
-                    else:
-                        base_rgb = manual_colors.get(str(name), (255, 255, 0))
-                        if not isinstance(base_rgb, (tuple, list)) or len(base_rgb) < 3:
-                            base_rgb = (255, 255, 0)
-                        far_rgb = _rgb_with_hsv_offset(
-                            (int(base_rgb[0]), int(base_rgb[1]), int(base_rgb[2])),
-                            safe_int(mode_options.get("far_hsv_s"), 0) or 0,
-                            safe_int(mode_options.get("far_hsv_v"), 0) or 0,
-                        )
-                        color = _interpolate_rgb((int(base_rgb[0]), int(base_rgb[1]), int(base_rgb[2])), far_rgb, ratio)
-                    dynamic_trails.append(
-                        {
-                            "track_id": str(name),
-                            "points": [(left[1], left[2]), (right[1], right[2])],
-                            "alpha": int(round(alpha * 255.0)),
-                            "thickness": thickness,
-                            "color": color,
-                            "style": str(mode_options.get("style", "solid")),
-                        }
-                    )
+                _append_legacy_trail_group(dynamic_trails, smooth_points, track_key=str(name),
+                    frame_id=frame_id, mode=mode, mode_options=mode_options,
+                    fade_distance=fade_distance, span_start=span_start, span_den=span_den,
+                    color_fn=lambda ratio: _interpolate_rgb(near_rgb, far_rgb, ratio))
     if dynamic_trails:
         motion = options.get('camera_motion')
         if motion is not None:
@@ -3570,14 +3269,13 @@ def export_annotated_video(
             retained_trail_config = options.get("_retained_trail_config")
             if not isinstance(retained_trail_config, TrailRenderConfig):
                 retained_trail_config = TrailRenderConfig()
-            if qt_raster and retained_trail_config.shader:
+            if qt_raster and retained_trail_config.enabled:
                 from dataclasses import replace
-                retained_trail_config = replace(retained_trail_config, shader=False)
-                if warning_callback and retained_trail_config.enabled:
+                if retained_trail_config.shader and warning_callback:
                     warning_callback('Trail shader unavailable in Qt raster export; using raster trails.')
-            if retained_trail_config.shader and warning_callback and any(spec.enabled and 'wav' in spec.line_style.lower()
-                    for spec in (retained_trail_config.before,retained_trail_config.after)):
-                warning_callback('Export shader fallback: wavy trails use the existing renderer.')
+                # Qt evaluates the same retained time and style arrays in the
+                # coverage compositor. Avoid generating the legacy strokes.
+                retained_trail_config = replace(retained_trail_config, shader=True)
             retained_match_colors = {
                 int(key): tuple(int(part) for part in list(value)[:4])
                 for key, value in dict(
