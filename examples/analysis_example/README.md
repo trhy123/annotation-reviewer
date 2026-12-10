@@ -1,10 +1,12 @@
 # Annotation Reviewer analysis example
 
+[中文快速入门](README_zh.md)
+
 Analyze saved SQLite annotations, plain CSV or registered CSV with its matching sidecar. The included data generator uses only synthetic coordinates and clocks.
 
 ## Install and verify
 
-From the public trial-channel checkout, open this directory. Copy the full directory, including `backend/`, if you want to work elsewhere. Use a fresh directory for this release's synthetic inputs. Run the commands with Python 3.11 or newer in your preferred virtual environment.
+Extract `AnnotationReviewer-analysis-example.zip` from the matching Reviewer release, or open this directory from that public release tag. Keep the full directory, including `backend/`, together. Use a fresh directory for this release's synthetic inputs. Run the commands with Python 3.11 or newer in your preferred virtual environment.
 
 ```bash
 python -m pip install ./backend -r requirements.txt
@@ -17,7 +19,7 @@ python aggregate_statistics.py
 python -m pytest -q
 ```
 
-The wheel source at `backend/` installs as `ar-analysis-geometry` and imports as `ar_analysis_geometry`. It contains the allowlisted geometry and clock modules, a release manifest with their SHA-256 fingerprints, and dependencies for headless use. To distribute the backend independently, build a wheel with `python -m pip wheel --no-deps ./backend --wheel-dir wheels`. Use the backend from the same release as `utils/`. The trial channel supplies no separate open-source licence for the backend.
+The backend source at `backend/` installs as `ar-analysis-geometry` and imports as `ar_analysis_geometry`. Its `pyproject.toml` declares how pip builds it, its supported Python versions, and its dependencies. If you downloaded the matching `.whl`, use `python -m pip install "path/to/the-downloaded-file.whl" -r requirements.txt` as the first command. The example scripts and generator are in the ZIP. It contains the allowlisted geometry and clock modules, a release manifest with their SHA-256 fingerprints, and dependencies for headless use. To distribute the backend independently, build a wheel with `python -m pip wheel --no-deps ./backend --wheel-dir wheels`. Use the backend from the same release as `utils/`. The trial channel supplies no separate open-source licence for the backend.
 
 When working inside the private Reviewer development checkout, install the example requirements and use the checkout's geometry modules. The public verification commands above use the packaged backend from the trial channel.
 
@@ -38,4 +40,4 @@ Each analysis prints its new `output/run_*/` path. Pass that path with `--run-di
 
 Supply one row per sample in `boutlist.csv`. Paths resolve against the manifest's directory, even when launching the scripts from another folder. Use `--manifest`, `--config`, `--output` and `--workers` to select a run. Set coordinate-dependent thresholds in `by_unit`. Each sample gets a separate output directory and read-only SQLite connection. Limit workers using peak memory and available cores. The default keeps a core free where possible. An explicit `--workers` can use all available cores within the memory budget.
 
-For use in another program, copy `utils/` and install the matching backend and requirements. Use the geometry contract to select 2-D, pixel or ruler metrics, and `analysis_time_s` only after checking `time_verified`. Supply evidence for an external seconds column via `time_evidence`. For an independently checked constant picture rate, pass `assume_cfr=True` and the decoded-picture `fps`. A saved PTS clock takes precedence. Without verified timing the example reports applicable spatial and frame metrics. See [the analysis guide](ANALYSIS_GUIDE.md) for the reader contract and denominators.
+For use in another program, copy `utils/` and install the matching backend and requirements. Use the geometry contract to select 2-D, pixel or ruler metrics, and `analysis_time_s` only after checking `time_verified`. Supply evidence for an external seconds column via `time_evidence`. For an independently checked constant picture rate, pass `assume_cfr=True` and the decoded-picture `fps`. A saved PTS clock takes precedence. Without verified timing the example reports applicable spatial and frame metrics. See [the Chinese analysis guide](ANALYSIS_GUIDE_zh.md) for the reader contract and denominators.

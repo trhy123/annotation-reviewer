@@ -1,5 +1,6 @@
 import hashlib
 import importlib.util
+from io import BytesIO
 import json
 import shutil
 from pathlib import Path
@@ -7,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -273,6 +275,51 @@ class PublicReleaseSyncTests(unittest.TestCase):
                 path.write_text(text, encoding='utf-8')
                 with self.assertRaises(ValueError):
                     syncer.checksums(path)
+
+    def test_analysis_attachments_require_tagged_contents_and_checksums(self):
+        files = dict.fromkeys(syncer.PUBLIC_EXAMPLE_FILES | syncer.PUBLIC_BACKEND_FILES, b'approved')
+        version = f'1.0.0+g{self.source_commit[:12]}'
+        files[f'{syncer.BACKEND_PACKAGE}/_release.json'] = json.dumps({'version': version}).encode()
+        wheel_name = syncer.backend_wheel_name(files)
+        dist = wheel_name.removesuffix('-py3-none-any.whl') + '.dist-info'
+        source = {name.removeprefix('examples/'): data for name, data in files.items()}
+        prefix = f'{syncer.BACKEND_PROJECT}/src/'
+        wheel = {name.removeprefix(prefix): data for name, data in files.items() if name.startswith(prefix)}
+        wheel.update({f'{dist}/{name}': b'metadata' for name in ('METADATA', 'WHEEL', 'RECORD', 'top_level.txt')})
+
+        def archive(entries):
+            stream = BytesIO()
+            with ZipFile(stream, 'w') as output:
+                for name, data in entries.items():
+                    output.writestr(name, data)
+            return stream.getvalue()
+
+        self.source_assets[syncer.EXAMPLE_ARCHIVE] = archive(source)
+        self.source_assets[wheel_name] = archive(wheel)
+        self.assertFalse(syncer.checked_asset('unrelated-1.0.0-py3-none-any.whl'))
+        self.assertFalse(syncer.platform_archive(syncer.EXAMPLE_ARCHIVE))
+
+        def prepare(*, checksum_wheel=True):
+            checksummed = [self.archive, syncer.EXAMPLE_ARCHIVE]
+            if checksum_wheel:
+                checksummed.append(wheel_name)
+            self.source_assets['SHA256SUMS.txt'] = ''.join(
+                f'{hashlib.sha256(self.source_assets[name]).hexdigest()}  {name}\n' for name in checksummed
+            ).encode()
+            self.source_release['assets'] = [self.asset(name, data) for name, data in self.source_assets.items()]
+            with tempfile.TemporaryDirectory() as folder, patch.object(syncer, 'gh', side_effect=self.fake_gh):
+                return syncer.prepare_assets(self.source_release, '0.58', Path(folder), files)
+
+        self.assertEqual(set(prepare()), set(self.source_assets))
+        with self.assertRaisesRegex(ValueError, 'exactly cover'):
+            prepare(checksum_wheel=False)
+        self.source_assets[syncer.EXAMPLE_ARCHIVE] = archive(dict(source, **{'analysis_example/private.csv': b'private'}))
+        with self.assertRaisesRegex(ValueError, 'Example archive differs'):
+            prepare()
+        self.source_assets[syncer.EXAMPLE_ARCHIVE] = archive(source)
+        self.source_assets[wheel_name] = archive(dict(wheel, **{'ar_analysis_geometry/__init__.py': b'changed'}))
+        with self.assertRaisesRegex(ValueError, 'Backend wheel differs'):
+            prepare()
 
     def test_bad_checksum_fails_before_public_writes(self):
         self.source_assets['SHA256SUMS.txt'] = f'{"0" * 64}  {self.archive}\n'.encode()

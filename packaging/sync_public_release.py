@@ -7,21 +7,24 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import sys
 import tempfile
 import tomllib
 import venv
 from urllib.parse import quote
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
 SOURCE_REPOSITORY = 'trhy123/annotation-reviewer'
 PUBLIC_REPOSITORY = 'trhy123/annotation-reviewer-release'
 DESCRIPTION_PREFIX = '动物行为标注审阅与编辑工具 Annotation Reviewer 在开放源代码之前的试用通道'
 PUBLIC_FILES = ('README.md', 'README_zh.md', 'release-manifest.json')
-PUBLIC_EXAMPLE_FILES = frozenset('examples/analysis_example/' + name for name in (
+EXAMPLE_PROJECT = 'examples/analysis_example'
+PUBLIC_EXAMPLE_FILES = frozenset(f'{EXAMPLE_PROJECT}/{name}' for name in (
     '.gitignore',
     'README.md',
-    'ANALYSIS_GUIDE.md',
-    'IMPLEMENTATION_STATUS.md',
+    'README_zh.md',
+    'ANALYSIS_GUIDE_zh.md',
     'requirements.txt',
     'boutlist.csv',
     'analysis_config.json',
@@ -45,7 +48,11 @@ PUBLIC_EXAMPLE_FILES = frozenset('examples/analysis_example/' + name for name in
     'tests/test_release_demo.py',
 ))
 BACKEND_CONFIG = 'packaging/analysis_backend/pyproject.toml'
-BACKEND_PROJECT = 'examples/analysis_example/backend'
+LEGACY_EXAMPLE_FILES = {
+    f'{EXAMPLE_PROJECT}/ANALYSIS_GUIDE.md',
+    f'{EXAMPLE_PROJECT}/IMPLEMENTATION_STATUS.md',
+}
+BACKEND_PROJECT = f'{EXAMPLE_PROJECT}/backend'
 BACKEND_PACKAGE = f'{BACKEND_PROJECT}/src/ar_analysis_geometry'
 BACKEND_MODULES = frozenset((
     'core/__init__.py', 'core/annotation_geometry.py', 'core/camera_geometry.py',
@@ -62,6 +69,9 @@ PUBLIC_BACKEND_FILES = frozenset((
 MANUAL_ZH = 'docs/zh/00_操作手册.md'
 MANUAL_EN = 'docs/en/00_Annotation_Reviewer_User_Manual.md'
 ARCHIVE_NAME = re.compile(r'AnnotationReviewer-[A-Za-z0-9_.+-]+\.(?:zip|7z)(?:\.part-[0-9]+)?\Z')
+
+EXAMPLE_ARCHIVE = 'AnnotationReviewer-analysis-example.zip'
+BACKEND_WHEEL = re.compile(r'ar_analysis_geometry-[0-9]+(?:\.[0-9]+)*\+g[0-9a-f]{12}-py3-none-any\.whl\Z')
 
 
 MANUAL_PDF = re.compile(r'AnnotationReviewer_UserDocumentation_([0-9]{8})_(en|zh)\.pdf\Z')
@@ -86,11 +96,17 @@ def manual_pdf_label(name):
     return None
 
 
+def platform_archive(name):
+    return bool(ARCHIVE_NAME.fullmatch(name) and name.split('.part-', 1)[0] != EXAMPLE_ARCHIVE)
+
+
 def checked_asset(name):
-    return bool(ARCHIVE_NAME.fullmatch(name) or manual_pdf_label(name))
+    return bool(platform_archive(name) or name == EXAMPLE_ARCHIVE or
+                BACKEND_WHEEL.fullmatch(name) or manual_pdf_label(name))
 
 
 def release_notes(repository, tag, assets, *, prerelease=False):
+    assets = tuple(assets)
     ref = quote(tag, safe='')
     home = f'https://github.com/{repository}'
     version = 'pre-release' if prerelease else 'release'
@@ -112,6 +128,14 @@ def release_notes(repository, tag, assets, *, prerelease=False):
             pdfs.append(f'- [{label}]({home}/releases/download/{ref}/{name})')
     if pdfs:
         notes.extend(('', '#### Offline PDFs', '', *pdfs))
+    if EXAMPLE_ARCHIVE in assets:
+        notes.extend((
+            '', '#### Analysis and statistics example', '',
+            f'- [Example project and backend source (ZIP)]({home}/releases/download/{ref}/{EXAMPLE_ARCHIVE})',
+        ))
+        for name in sorted(assets):
+            if BACKEND_WHEEL.fullmatch(name):
+                notes.append(f'- [Installable backend (wheel)]({home}/releases/download/{ref}/{quote(name)})')
     notes.extend((
         '',
         '#### Choose a build',
@@ -171,7 +195,8 @@ def tracked_files(folder, ref, *paths):
 
 def public_path(name):
     # Accept previously published files here so write_documents can remove them.
-    return (name in PUBLIC_FILES or name in PUBLIC_EXAMPLE_FILES or name in PUBLIC_BACKEND_FILES or name in ('ARCHITECTURE.md','translations/ui_text.csv','translations/zh_CN.json') or name.startswith('docs/') or
+    return (name in PUBLIC_FILES or name in PUBLIC_EXAMPLE_FILES or name in LEGACY_EXAMPLE_FILES or
+            name in PUBLIC_BACKEND_FILES or name in ('ARCHITECTURE.md','translations/ui_text.csv','translations/zh_CN.json') or name.startswith('docs/') or
             (name.startswith('packaging/') and PurePosixPath(name).suffix.lower() in ('.ico', '.png')))
 
 
@@ -199,6 +224,12 @@ def analysis_backend_files(source, commit):
     sources = dict(tracked_files(source, commit, *modules))
     if sources.keys() != BACKEND_MODULES:
         raise ValueError(f'Missing allowlisted geometry modules: {sorted(BACKEND_MODULES - sources.keys())}')
+    base_version = spec['project']['version']
+    version = f'{base_version}+g{commit[:12]}'
+    # Keep wheel builds from different Reviewer commits distinguishable by pip.
+    project, count = re.subn(rb'(?m)^version = "[^"]+"$', f'version = "{version}"'.encode(), project)
+    if count != 1:
+        raise ValueError('Expected a single project version in the backend template.')
     files = {f'{BACKEND_PROJECT}/pyproject.toml': project,
              f'{BACKEND_PACKAGE}/__init__.py': b'"""Annotation Reviewer saved analysis geometry."""\n'}
     original, packaged = {}, {}
@@ -210,7 +241,7 @@ def analysis_backend_files(source, commit):
         files[f'{BACKEND_PACKAGE}/{name}'] = content
         original[name] = hashlib.sha256(raw).hexdigest()
         packaged[name] = hashlib.sha256(content).hexdigest()
-    release = dict(version=spec['project']['version'], api_version=1, layout='installed_package',
+    release = dict(version=version, api_version=1, layout='installed_package',
                    source_commit=commit, source_files=original, files=packaged,
                    sha256=hashlib.sha256(json.dumps(packaged, sort_keys=True).encode()).hexdigest())
     files[f'{BACKEND_PACKAGE}/_release.json'] = (json.dumps(release, indent=2, sort_keys=True) + '\n').encode()
@@ -243,10 +274,13 @@ def documents(source, commit, ref, tag, source_description):
 
 Choose a release and platform in Releases. Offline manual PDFs are attached to releases when available.
 Verify platform archives with SHA256SUMS.txt from the same release. Download every part of a split archive and follow its reassembly instructions.
-Version tags retain the matching documentation. GitHub's automatically generated source archives contain the manuals and public analysis example. For the saved-geometry backend and synthetic samples, see the [analysis example](examples/analysis_example/README.md).
+Version tags retain the matching documentation and public analysis example. Releases that include the standalone analysis project link to its example ZIP and backend wheel. See the [analysis example](examples/analysis_example/README.md) for synthetic inputs and installation.
 
 This repository distributes trial builds and documentation; the application source repository is not yet public.
 '''
+    example_readme_zh = f'{EXAMPLE_PROJECT}/README_zh.md'
+    if example_readme_zh not in files:
+        example_readme_zh = f'{EXAMPLE_PROJECT}/README.md'
     readme_zh = f'''{description(source_description)}。
 
 - [下载程序](https://github.com/{PUBLIC_REPOSITORY}/releases)
@@ -255,7 +289,7 @@ This repository distributes trial builds and documentation; the application sour
 
 请在 Releases 中选择版本和平台下载。离线用户文档 PDF 也在 Release 的附件中。
 使用同一版本的 `SHA256SUMS.txt` 校验平台压缩包；分卷包请同时下载该版本的重组说明。
-各版本标签保留对应版本的文档。仓库自动生成的源码压缩包包含手册与[公开分析示例](examples/analysis_example/README.md)，其中提供独立的保存几何后端和合成样本。
+各版本标签保留对应版本的文档和公开分析示例。随附独立分析项目的发行版会提供示例 ZIP 和后端 wheel。[公开分析示例]({example_readme_zh})提供安装步骤和合成样本的核对方法。
 
 此仓库用于提供试用程序和文档，源代码仓库尚未开放。
 '''
@@ -267,11 +301,11 @@ This repository distributes trial builds and documentation; the application sour
     return files
 
 
-def verify_analysis_example(files):
+def verify_analysis_example(files, *, wheel=None):
     """Require the public source package and example to pass in isolation before syncing."""
     if f'{BACKEND_PROJECT}/pyproject.toml' not in files:
         return  # releases before the analysis backend was introduced
-    prefix = 'examples/analysis_example/'
+    prefix = f'{EXAMPLE_PROJECT}/'
     with tempfile.TemporaryDirectory(prefix='ar-public-analysis-') as tmp:
         root = Path(tmp)
         example = root / 'analysis_example'
@@ -285,8 +319,72 @@ def verify_analysis_example(files):
         python = environment / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
         env = {key: value for key, value in os.environ.items() if key != 'PYTHONPATH'}
         subprocess.run([str(python), '-m', 'pip', 'install', '--disable-pip-version-check',
-                        './backend', '-r', 'requirements.txt'], cwd=example, env=env, check=True)
+                        str(wheel) if wheel else './backend', '-r', 'requirements.txt'],
+                       cwd=example, env=env, check=True)
         subprocess.run([str(python), '-m', 'pytest', '-q'], cwd=example, env=env, check=True)
+
+
+def backend_wheel_name(files):
+    release = json.loads(files[f'{BACKEND_PACKAGE}/_release.json'])
+    name = f"ar_analysis_geometry-{release['version']}-py3-none-any.whl"
+    if not BACKEND_WHEEL.fullmatch(name):
+        raise ValueError(f'Unsupported wheel filename: {name}')
+    return name
+
+
+def verify_analysis_assets(folder, files):
+    """Only mirror the released example and backend generated from the selected source commit."""
+    prefix = EXAMPLE_PROJECT + '/'
+    example = {'analysis_example/' + path.removeprefix(prefix): files[path]
+               for path in PUBLIC_EXAMPLE_FILES | PUBLIC_BACKEND_FILES}
+    with ZipFile(folder / EXAMPLE_ARCHIVE) as archive:
+        if sorted(archive.namelist()) != sorted(example):
+            raise ValueError('Example archive differs from the public file list.')
+        if any(archive.read(name) != content for name, content in example.items()):
+            raise ValueError('Example archive differs from the tagged source.')
+
+    wheel_name = backend_wheel_name(files)
+    dist = wheel_name.removesuffix('-py3-none-any.whl') + '.dist-info'
+    prefix = f'{BACKEND_PROJECT}/src/'
+    package = {path.removeprefix(prefix): files[path]
+               for path in PUBLIC_BACKEND_FILES if path.startswith(prefix)}
+    allowed = set(package) | {f'{dist}/{name}' for name in ('METADATA', 'WHEEL', 'RECORD', 'top_level.txt')}
+    with ZipFile(folder / wheel_name) as wheel:
+        names = wheel.namelist()
+        if len(names) != len(set(names)) or set(names) != allowed:
+            raise ValueError('Backend wheel differs from the public file list.')
+        if any(wheel.read(name) != content for name, content in package.items()):
+            raise ValueError('Backend wheel differs from the tagged source.')
+
+
+def build_analysis_assets(source, commit, output):
+    """Package the versioned public example without using untracked worktree files."""
+    files = documents(source, commit, commit, '', None)
+    names = PUBLIC_EXAMPLE_FILES | PUBLIC_BACKEND_FILES
+    if not names.issubset(files):
+        raise ValueError(f'Missing public analysis files: {sorted(names - files.keys())}')
+    output = Path(output).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    wheel = output / backend_wheel_name(files)
+    zip_path = output / EXAMPLE_ARCHIVE
+    with tempfile.TemporaryDirectory(prefix='ar-backend-build-') as tmp:
+        backend = Path(tmp) / 'backend'
+        for name in PUBLIC_BACKEND_FILES:
+            path = backend / name.removeprefix(f'{BACKEND_PROJECT}/')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(files[name])
+        timestamp = git(source, 'show', '-s', '--format=%ct', commit).stdout.decode().strip()
+        subprocess.run([sys.executable, '-m', 'pip', 'wheel', '--disable-pip-version-check', '--no-deps',
+                        str(backend), '--wheel-dir', tmp],
+                       env=dict(os.environ, SOURCE_DATE_EPOCH=timestamp), check=True)
+        wheel.write_bytes((Path(tmp) / wheel.name).read_bytes())
+    with ZipFile(zip_path, 'w') as archive:
+        for name in sorted(names):
+            entry = ZipInfo(name.removeprefix('examples/'))
+            archive.writestr(entry, files[name], compress_type=ZIP_DEFLATED)
+    verify_analysis_assets(output, files)
+    verify_analysis_example(files, wheel=wheel)
+    return zip_path, wheel
 
 
 def write_documents(public, files):
@@ -325,7 +423,7 @@ def checksums(path):
         if name in result:
             raise ValueError(f'Duplicate SHA256SUMS entry: {name}')
         result[name] = match[1].lower()
-    if not any(ARCHIVE_NAME.fullmatch(name) for name in result):
+    if not any(platform_archive(name) for name in result):
         raise ValueError('SHA256SUMS.txt contains no archive checksums.')
     return result
 
@@ -339,19 +437,25 @@ def download(public, tag, names, folder):
     gh(public, *args)
 
 
-def prepare_assets(release, tag, folder):
+def prepare_assets(release, tag, folder, files):
     assets = {item['name']: item for item in release['assets']
               if checked_asset(item['name']) or
               item['name'] in ('SHA256SUMS.txt', 'REASSEMBLE_SPLIT_ARCHIVES.txt')}
-    if 'SHA256SUMS.txt' not in assets or not any(ARCHIVE_NAME.fullmatch(name) for name in assets):
+    if 'SHA256SUMS.txt' not in assets or not any(platform_archive(name) for name in assets):
         raise ValueError('Source Release needs platform archives and SHA256SUMS.txt.')
     if any(item['size'] >= 2 * 1024 ** 3 for item in assets.values()):
         raise ValueError('Each GitHub Release attachment must be smaller than 2 GiB.')
     download(False, tag, assets, folder)
     expected = checksums(folder / 'SHA256SUMS.txt')
-    archives = {name for name in assets if ARCHIVE_NAME.fullmatch(name)}
-    if not archives.issubset(expected) or not set(expected).issubset(assets):
-        raise ValueError('SHA256SUMS.txt must exactly cover the platform archives and refer to existing manual PDFs.')
+    analysis = {name for name in assets if name == EXAMPLE_ARCHIVE or BACKEND_WHEEL.fullmatch(name)}
+    if PUBLIC_EXAMPLE_FILES.issubset(files) and PUBLIC_BACKEND_FILES.issubset(files):
+        if analysis != {EXAMPLE_ARCHIVE, backend_wheel_name(files)}:
+            raise ValueError('Source Release needs the tagged example ZIP and backend wheel.')
+    elif analysis:
+        raise ValueError('The tagged source does not describe these analysis assets.')
+    archives = {name for name in assets if platform_archive(name)}
+    if not (archives | analysis).issubset(expected) or not set(expected).issubset(assets):
+        raise ValueError('SHA256SUMS.txt must exactly cover the archives and wheel, and refer to existing manual PDFs.')
     hashes = {}
     for name, item in assets.items():
         # A release can retain older PDFs that are outside its current manifest.
@@ -366,6 +470,8 @@ def prepare_assets(release, tag, folder):
         if item.get('digest') and item['digest'] != 'sha256:' + digest:
             raise ValueError(f'GitHub attachment digest mismatch: {name}')
         hashes[name] = digest
+    if analysis:
+        verify_analysis_assets(folder, files)
     return hashes
 
 
@@ -439,7 +545,7 @@ def sync(source, public, tag='', docs_ref='main'):
         raise ValueError('Public Release has no matching documentation tag; refusing to replace it.')
     with tempfile.TemporaryDirectory(prefix='annotation-reviewer-release-') as temp:
         temp = Path(temp)
-        hashes = prepare_assets(source_release, tag, temp / 'assets') if tag else {}
+        hashes = prepare_assets(source_release, tag, temp / 'assets', files) if tag else {}
         missing = missing_assets(public_release, tag, hashes, temp / 'existing') if tag else []
         gh(True, 'api', '--method', 'PATCH', f'repos/{PUBLIC_REPOSITORY}',
            '-f', 'description=' + description(source_info.get('description')))

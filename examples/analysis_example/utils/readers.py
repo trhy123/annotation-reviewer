@@ -345,7 +345,9 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
         out['ruler_velocity_cm_s'] = step / dt.where(dt > 0)
         out['ruler_speed_cm_s'] = out.ruler_velocity_cm_s.abs()
         out['ruler_direction'] = np.sign(step)
-        out['ruler_reversal'] = (out.ruler_direction * tracks.ruler_direction.shift()).lt(0)
+        previous_direction = tracks.ruler_direction.shift()
+        comparable = out.ruler_direction.notna() & previous_direction.notna()
+        out['ruler_reversal'] = (out.ruler_direction * previous_direction).lt(0).astype('boolean').where(comparable)
 
     if needs_scale_upgrade:
         # Raw pixels remain available for inspection, but cannot enter a

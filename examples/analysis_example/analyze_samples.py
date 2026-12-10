@@ -10,7 +10,7 @@ import tempfile
 import numpy as np
 import pandas as pd
 
-from utils import __version__, assign_segments, calculate_kinematics, classify_stationary
+from utils import assign_segments, calculate_kinematics, classify_stationary
 from utils import flag_outliers, interpolate_short_gaps, load_trajectory, smooth_tracks, summarize_bouts
 from utils.qc import quality_report
 from utils.backend import backend_provenance
@@ -25,7 +25,7 @@ METRICS = ("valid_time_s", "path_length", "mean_speed", "active_time_s", "statio
            "curvature_rad_per_unit", "direction_persistence", "direction_pairs", "grid_coverage",
            "valid_samples", "valid_intervals", "timed_intervals")
 RULER_METRICS = ("distance_cm", "displacement_cm", "valid_duration_s", "mean_speed_cm_s",
-                 "reversals", "valid_samples", "valid_intervals", "timed_intervals")
+                 "reversals", "reversal_pairs", "valid_samples", "valid_intervals", "timed_intervals")
 
 
 def write_sample_manifest(folder, sample, annotation, sidecar, start, end, config, points, *,
@@ -40,7 +40,7 @@ def write_sample_manifest(folder, sample, annotation, sidecar, start, end, confi
     ) if key in contract}
     timeline = contract.get("timeline", {})
     time_verified = points.attrs.get("time_verified", points.attrs["time_basis"] == "pts")
-    write_manifest(folder / "sample_manifest.json", inputs=inputs, config=config, package_version=__version__,
+    write_manifest(folder / "sample_manifest.json", inputs=inputs, config=config,
                    extra=dict(sample_id=sample, time_basis=points.attrs["time_basis"],
                               time_verified=time_verified, time_evidence=points.attrs.get("time_evidence"),
                               timeline={key: timeline[key] for key in ("decoded_picture_count", "end_us", "fps",
@@ -88,13 +88,16 @@ def analyze_sample(task):
         dt = duration.where(points.ruler_distance_cm.notna() & duration.gt(0))
         points['ruler_velocity_cm_s'] = points.ruler_displacement_cm / dt
         points['ruler_speed_cm_s'] = points.ruler_velocity_cm_s.abs()
-        points['ruler_reversal'] = (points.ruler_direction * tracks.ruler_direction.shift()).lt(0)
+        previous_direction = tracks.ruler_direction.shift()
+        comparable = points.ruler_direction.notna() & previous_direction.notna()
+        points['ruler_reversal'] = (points.ruler_direction * previous_direction).lt(0).astype('boolean').where(comparable)
         points['timed_distance_cm'] = points.ruler_distance_cm.where(dt > 0)
         points['valid_duration_s'] = dt.where(dt > 0)
         summary = tracks[['ruler_distance_cm', 'ruler_displacement_cm', 'timed_distance_cm', 'valid_duration_s']].sum(min_count=1)
         summary = summary.rename(columns={'ruler_distance_cm': 'distance_cm', 'ruler_displacement_cm': 'displacement_cm'})
         summary['mean_speed_cm_s'] = summary.pop('timed_distance_cm') / summary.valid_duration_s
-        summary['reversals'] = tracks.ruler_reversal.sum()
+        summary['reversals'] = tracks.ruler_reversal.sum(min_count=1)
+        summary['reversal_pairs'] = tracks.ruler_reversal.count()
         summary['valid_samples'] = tracks.point_valid.sum()
         summary['valid_intervals'] = tracks.ruler_distance_cm.count()
         summary['timed_intervals'] = tracks.valid_duration_s.count()
@@ -236,8 +239,8 @@ def main(argv=None):
     statuses = [{"sample_id": task[0], "rows": result.get("result"), "error": result.get("error", "")}
                 for task, result in zip(tasks, results)]
     write_manifest(run_dir / "run_manifest.json", inputs=[args.manifest, args.config], config=config,
-                   package_version=__version__, extra={"workers": min(workers, len(tasks)), "samples": statuses,
-                                                          "geometry_backend": geometry_backend})
+                   extra={"workers": min(workers, len(tasks)), "samples": statuses,
+                          "geometry_backend": geometry_backend})
     print(run_dir)
     for status in statuses:
         if status["error"]:

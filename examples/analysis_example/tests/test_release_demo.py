@@ -138,6 +138,33 @@ def test_statistics_for_one_dimension_or_no_usable_points(tmp_path, demos, sampl
         assert stats.at["path_length", "count"] == (0 if sample == "empty" else 1)
 
 
+@pytest.mark.parametrize(("keep", "last_x", "expected_count", "expected_pairs"), [
+    ([0, 0, 0], 20., None, 0),
+    ([1, 1, 0], 20., None, 0),
+    ([1, 1, 1], 20., 1, 1),
+    ([1, 1, 1], 40., 0, 1),
+])
+def test_ruler_reversal_requires_comparable_steps(tmp_path, keep, last_x, expected_count, expected_pairs):
+    from demo_geometry import ruler_fixture
+    rows, meta = ruler_fixture()
+    rows.loc[rows.frame == 3, 'x'] = last_x
+    rows['analysis_keep'] = keep
+    source = tmp_path / 'ruler.sqlite'
+    write_sqlite(source, rows, meta)
+    analyze_sample(('ruler', source, None, None, None, tmp_path,
+                    dict(max_gap_frames=0, segment_gap_s=.15)))
+    result = pd.read_csv(tmp_path / 'ruler/individual_summary.csv').iloc[0]
+    assert result.reversal_pairs == expected_pairs
+    if expected_count is None:
+        assert pd.isna(result.reversals)
+    else:
+        assert result.reversals == expected_count
+    (tmp_path / 'run_manifest.json').write_text(json.dumps(dict(extra=dict(samples=[dict(sample_id='ruler', error='')]))), encoding='utf-8')
+    aggregate(['--run-dir', str(tmp_path)])
+    stat = pd.read_csv(tmp_path / 'statistics/descriptive_summary.csv').set_index('metric').loc['reversals']
+    assert stat['count'] == int(expected_count is not None)
+
+
 def test_explicit_two_workers_uses_a_two_core_machine(tmp_path, demos, monkeypatch):
     manifest = tmp_path / "boutlist.csv"
     manifest.write_bytes((PROJECT / "boutlist.csv").read_bytes())

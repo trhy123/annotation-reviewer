@@ -36,7 +36,7 @@ Inspect `metric_coordinate_contract` for Scale and Camera solution fingerprints,
 
 ### 16.2.2 Read and analyze the data in Python
 
-This Python standard-library example reads an annotation file and computes path length in pixels, observed duration, and mean speed for each trajectory. Choose a reviewed file and confirm the analysis window and timing. It uses box centers and accumulates intervals only between consecutive frames with valid positions at both ends. Review duplicate frame numbers before choosing a record to include. The example reads one file, so that file identifies the project.
+This Python standard-library example reads an annotation file and computes path length in pixels, observed duration, and mean speed for each trajectory. Choose a reviewed file and confirm the analysis window and timing. It uses box centers and accumulates intervals only between consecutive frames with valid positions at both ends. Review duplicate frame numbers before choosing a record to include. The example reads one file, so that file identifies the project. This introductory example is for raw pixels in a fixed-camera, verified-CFR clip. It respects explicit `analysis_keep` exclusions. For registered geometry, identity/repair constraints, or VFR, use the shared Reader in §16.5 instead of extending this minimal reader.
 
 ```python
 import csv
@@ -72,8 +72,10 @@ def read_annotations(filename):
                     or not set(TRACK_COLUMNS).issubset(metadata.get("columns", []))):
                 raise ValueError("Saved trajectory columns are missing")
             db.row_factory = sqlite3.Row
-            query = """
-                SELECT frame, track_id, x, y
+            columns = {r[1] for r in db.execute("PRAGMA table_info(reviewed_detections)")}
+            keep = "analysis_keep" if "analysis_keep" in columns else "1 AS analysis_keep"
+            query = f"""
+                SELECT frame, track_id, x, y, {keep}
                 FROM reviewed_detections
                 ORDER BY frame, _row_order
             """
@@ -105,6 +107,16 @@ def read_annotations(filename):
     return rows, metadata
 
 
+def keep_observation(row):
+    value = row.get("analysis_keep")
+    if str(value).strip().lower() in ("false", "no"):
+        return False
+    try:
+        return float(value) != 0.0
+    except (TypeError, ValueError):
+        return True
+
+
 def summarize_motion(rows, confirmed_fps, first_frame, last_frame):
     if not math.isfinite(confirmed_fps) or confirmed_fps <= 0:
         raise ValueError("Verify the constant frame rate first")
@@ -122,6 +134,9 @@ def summarize_motion(rows, confirmed_fps, first_frame, last_frame):
         track = tracks[track_id]
         if frame in track:
             raise ValueError(f"Duplicate annotation for track {track_id} in frame {frame}")
+        if not keep_observation(row):
+            track[frame] = None
+            continue
         try:
             point = (float(row["x"]), float(row["y"]))
         except (TypeError, ValueError):
@@ -225,7 +240,7 @@ Check `coordinate_dimension`, `coordinate_unit`, `metric_status` and `metric_qua
 | `1d`, `cm_along_ruler` | `registered_ruler_s_cm`, normalized by the reader to `ruler_s_cm`; along-ruler positions, signed displacement, absolute steps, speed, path length, reversals and interval duration; no 2-D area, bearing or transverse distance |
 | `pixel` | Registered or raw pixels; declare the actual space and unit and do not pool with centimetres |
 
-`ruler_datum` identifies whether the ruler zero is Origin's projection or the first tick. Group 1-D tracks by class and ID. Mean speed is the sum of valid steps with reliable time divided by their total duration; leave it missing if there are no valid steps. `metric_status=valid` is valid within the declared domain; `extrapolated` is calculable outside that domain; do not treat `camera_unregistered`, `scale_invalid` or similar states as valid metric coordinates. `metric_quality`, e.g. `conditional_plane`, `exploratory_local_field` or `legacy_*`, describes assumptions/evidence, not a blanket exclusion rule.
+`ruler_datum` identifies whether the ruler zero is Origin's projection or the first tick. Group 1-D tracks by class and ID. A reversal compares two consecutive admitted along-ruler steps. `reversal_pairs` counts these opportunities; leave `reversals` missing when none exist, not zero. Mean speed is the sum of valid steps with reliable time divided by their total duration; leave it missing if there are no valid steps. `metric_status=valid` is valid within the declared domain; `extrapolated` is calculable outside that domain; do not treat `camera_unregistered`, `scale_invalid` or similar states as valid metric coordinates. `metric_quality`, e.g. `conditional_plane`, `exploratory_local_field` or `legacy_*`, describes assumptions/evidence, not a blanket exclusion rule.
 
 #### 16.2.4.4 Compare strict and extrapolated analysis
 
@@ -363,9 +378,25 @@ A latency to first entry or first action requires a defined start condition and 
 
 ## 16.5 Start an analysis project from the example
 
-### 16.5.1 Install the public example and shared backend
+### 16.5.1 Example analysis and statistics project
 
-Download or clone the public trial channel at a single revision. Open `examples/analysis_example` from that checkout or copy the complete example folder, including `backend/`, into a new directory. Use Python 3.11 or newer and run these commands in the example directory with your project's Python interpreter. The backend source builds an installable wheel and exposes the geometry modules under `ar_analysis_geometry`. It needs no Reviewer application, GUI, video decoder or private source checkout. [Public analysis example](https://github.com/trhy123/annotation-reviewer-release/tree/main/examples/analysis_example)
+Download `AnnotationReviewer-analysis-example.zip` from the matching Reviewer release and open the extracted `analysis_example` directory. You can also use `examples/analysis_example` from that release's tag in the public trial channel. Keep the complete example, including `backend/`, together. Use Python 3.11 or later. [Public trial channel releases](https://github.com/trhy123/annotation-reviewer-release/releases)
+
+| Path | Purpose |
+| --- | --- |
+| `README.md`, `README_zh.md`, `ANALYSIS_GUIDE_zh.md` | English and Chinese quick starts and the full Chinese guide to readers, metrics, and statistics. |
+| `requirements.txt` | Dependencies of the example scripts and regression tests. |
+| `backend/pyproject.toml`, `backend/src/` | Shared backend build and dependency settings, installable module sources, and their release manifest. |
+| `boutlist.csv`, `analysis_config.json` | Input paths and frame windows, and unit-specific thresholds and resource limits. |
+| `generate_demo.py`, `demo_geometry.py` | Generate synthetic inputs and check the geometry, timing, and measurements against known values. |
+| `analyze_samples.py`, `aggregate_statistics.py` | Analyze a batch with one or more workers and summarize a completed run. |
+| `run_all.bat`, `run_analysis.bat`, `run_statistics.bat` | Windows entry points for the full demo, analysis, and statistics. |
+| `utils/`, `tests/` | Reusable reading and metrics utilities and the regression tests. |
+| `inputs/`, `output/` | Directories created locally for synthetic inputs and run results. |
+
+`pyproject.toml` tells `pip` how to build the backend, which Python versions it supports, and which libraries it needs. A `.whl` is the prebuilt installable backend. To use it, replace the first command below with `python -m pip install "path/to/the-downloaded-file.whl" -r requirements.txt`, using the actual filename from the same release. The example scripts and synthetic generator are in the ZIP. The example follows the Reviewer release, and the backend's wheel version and source commit identify the installed backend.
+
+Run these commands in the example directory with your project's Python interpreter.
 
 ```bash
 python -m pip install ./backend -r requirements.txt

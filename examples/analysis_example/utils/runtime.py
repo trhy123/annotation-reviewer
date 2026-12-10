@@ -6,7 +6,7 @@ import multiprocessing
 from pathlib import Path
 
 
-def write_manifest(path, *, inputs, config, package_version, extra=None):
+def write_manifest(path, *, inputs, config, extra=None):
     def digest(p):
         h = hashlib.sha256()
         with open(p, "rb") as f:
@@ -19,7 +19,7 @@ def write_manifest(path, *, inputs, config, package_version, extra=None):
             dependencies[name] = version(name)
         except PackageNotFoundError:
             continue
-    payload = {"package_version": package_version, "python": sys.version, "platform": platform.platform(),
+    payload = {"python": sys.version, "platform": platform.platform(),
                "dependencies": dependencies,
                "inputs": [{"path": str(p), "sha256": digest(p)} for p in inputs],
                "config": config, "extra": extra or {}}

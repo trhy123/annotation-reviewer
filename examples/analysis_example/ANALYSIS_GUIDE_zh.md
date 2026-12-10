@@ -30,7 +30,7 @@ SQLite 表结构可用 `PRAGMA table_info(reviewed_detections)` 检查。当前�
 
 ### 16.2.2 自行编写读取和分析程序
 
-下面使用 Python 标准库，读入一份标注并按轨迹计算像素路程、有效时长、全程平均速度。先选择核验后的文件，再决定分析帧段与时基。此例直接使用框中心，只累计帧号连续且两端位置都有效的间隔。帧号重复时先回查，再决定纳入哪条记录。文件只有一份，因此项目 ID 由文件本身确定。
+下面使用 Python 标准库，读入一份标注并按轨迹计算像素路程、有效时长、全程平均速度。先选择核验后的文件，再决定分析帧段与时基。此例直接使用框中心，只累计帧号连续且两端位置都有效的间隔。帧号重复时先回查，再决定纳入哪条记录。文件只有一份，因此项目 ID 由文件本身确定。此入门示例仅适用于固定镜头、已核实 CFR 的原始像素坐标，尊重显式 `analysis_keep` 排除。涉及注册几何、身份与修复约束或 VFR 时，请使用第16.5节的共享 Reader，不要直接扩展此最小示例。
 
 ```python
 import csv
@@ -65,8 +65,10 @@ def read_annotations(filename):
                     or not set(TRACK_COLUMNS).issubset(metadata.get("columns", []))):
                 raise ValueError("缺少已保存的轨迹列")
             db.row_factory = sqlite3.Row
-            query = """
-                SELECT frame, track_id, x, y
+            columns = {r[1] for r in db.execute("PRAGMA table_info(reviewed_detections)")}
+            keep = "analysis_keep" if "analysis_keep" in columns else "1 AS analysis_keep"
+            query = f"""
+                SELECT frame, track_id, x, y, {keep}
                 FROM reviewed_detections
                 ORDER BY frame, _row_order
             """
@@ -97,6 +99,16 @@ def read_annotations(filename):
                 break
     return rows, metadata
 
+def keep_observation(row):
+    value = row.get("analysis_keep")
+    if str(value).strip().lower() in ("false", "no"):
+        return False
+    try:
+        return float(value) != 0.0
+    except (TypeError, ValueError):
+        return True
+
+
 def summarize_motion(rows, confirmed_fps, first_frame, last_frame):
     if not math.isfinite(confirmed_fps) or confirmed_fps <= 0:
         raise ValueError("请先确认恒定帧率")
@@ -114,6 +126,9 @@ def summarize_motion(rows, confirmed_fps, first_frame, last_frame):
         track = tracks[track_id]
         if frame in track:
             raise ValueError(f"轨迹 {track_id} 在第 {frame} 帧有重复标注")
+        if not keep_observation(row):
+            track[frame] = None
+            continue
         try:
             point = (float(row["x"]), float(row["y"]))
         except (TypeError, ValueError):
@@ -251,11 +266,29 @@ for result in summarize_motion(rows, confirmed_fps=10, first_frame=1, last_frame
 | 事件后多久首次行动 | 从参考时钟起点到首次确认行动的时间差。窗口结束仍未发生时记录右截尾和截止时间。中断期间可能已发生的事件应记录时点不确定或区间截尾 |
 | 反应主要出现在哪一段 | 以相同的相对时间分箱，每箱按实际可用时长计算指标，标明每箱有效试次或个体数。先确立独立统计单位，再合并多次事件 |
 
+一维反向次数需两个连续纳入的沿尺步长；`reversal_pairs` 为可比较步长对数，无步长对时 `reversals` 留空。
+
 ## 16.5 从示例建立分析项目
 
-### 16.5.1 安装公开示例和共享后端
+### 16.5.1 分析统计程序示例
 
-下载或克隆公开试用渠道的同一修订。进入其中的 `examples/analysis_example`，也可将包括 `backend/` 在内的整个示例复制到新目录。使用 Python 3.11 或更新版本，在示例目录中用项目的 Python 解释器执行以下命令。`backend/` 可以构建独立安装包，安装后的导入名为 `ar_analysis_geometry`，运行所需源码随公开示例提供。 [公开分析示例](https://github.com/trhy123/annotation-reviewer-release/tree/main/examples/analysis_example)
+从对应的 Reviewer 发行版下载 `AnnotationReviewer-analysis-example.zip`，解压并进入 `analysis_example`。也可在公开试用仓库中选同一发行标签，进入 `examples/analysis_example`。请保留整个目录，包括 `backend/`，并使用 Python 3.11 或更新版本。 [公开试用渠道发行页](https://github.com/trhy123/annotation-reviewer-release/releases)
+
+| 文件或目录 | 用途 |
+| --- | --- |
+| `README.md`、`README_zh.md`、`ANALYSIS_GUIDE_zh.md` | 英文和中文快速入门，以及读取、指标和统计的中文详解。 |
+| `requirements.txt` | 示例脚本和回归测试的 Python 依赖。 |
+| `backend/pyproject.toml`、`backend/src/` | 共享后端的构建与依赖设置、可安装模块源码及其发布清单。 |
+| `boutlist.csv`、`analysis_config.json` | 样本路径与帧窗，以及按单位配置的阈值和运行资源限制。 |
+| `generate_demo.py`、`demo_geometry.py` | 生成合成输入，以及按独立真值核对几何、时间和测量结果。 |
+| `analyze_samples.py`、`aggregate_statistics.py` | 单进程或多进程批量分析，以及汇总一轮完整结果。 |
+| `run_all.bat`、`run_analysis.bat`、`run_statistics.bat` | Windows 下运行完整示例、只分析或只汇总的入口。 |
+| `utils/`、`tests/` | 可复用的读取与指标计算工具，以及回归测试。 |
+| `inputs/`、`output/` | 运行时生成的合成输入和实验结果目录。 |
+
+`pyproject.toml` 告诉 `pip` 如何构建后端、支持哪些 Python 版本、需要哪些依赖。`.whl` 是已经构建好的后端安装包。下载与示例同一发行版的 wheel 后，可把下面第一条换成 `python -m pip install "已下载的实际文件路径.whl" -r requirements.txt`。示例脚本和数据生成器在 ZIP 中。示例随 Reviewer 发行，后端用 wheel 安装版本和源码提交追溯。
+
+在示例目录中，用项目的 Python 解释器执行以下命令。
 
 ```bash
 python -m pip install ./backend -r requirements.txt

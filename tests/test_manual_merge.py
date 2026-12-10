@@ -1,6 +1,8 @@
 import importlib.util
 import json
 import re
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 import tempfile
 import unittest
@@ -67,6 +69,42 @@ class ManualMergeTests(unittest.TestCase):
                         text = (directory/name).read_text(encoding='utf-8')
                         headings = re.findall(r'^#{1,6} (.+)$', text, re.M)
                         self.assertIn(fragment, [builder.github_slug(heading) for heading in headings])
+
+    def test_pixel_example_honors_explicit_exclusion_in_both_formats(self):
+        chapters = [next((ROOT/'docs'/language).glob('16_*.md')) for language in ('en', 'zh')]
+        chapters.append(ROOT/'examples/analysis_example/ANALYSIS_GUIDE_zh.md')
+        for file in chapters:
+            chapter = file.read_text(encoding='utf-8')
+            section = chapter.split('### 16.2.2 ', 1)[1].split('### 16.2.3 ', 1)[0]
+            code = section.split('```python\n', 1)[1].split('\nrows, metadata = read_annotations(', 1)[0]
+            namespace = {}
+            exec(compile(code, str(file), 'exec'), namespace)
+            for with_keep in (False, True):
+                with self.subTest(file=file.name, with_keep=with_keep), tempfile.TemporaryDirectory() as folder:
+                    root = Path(folder)
+                    columns = ['frame', 'track_id', 'x', 'y']
+                    rows = [(frame, 1, frame * 10, 0) for frame in range(1, 4)]
+                    if with_keep:
+                        columns.append('analysis_keep')
+                        rows = [(*row, int(row[0] != 2)) for row in rows]
+                    csv_file = root/'track.csv'
+                    csv_file.write_text('\n'.join(','.join(map(str, row)) for row in [columns, *rows]),
+                                        encoding='utf-8')
+                    sqlite = root/'track.sqlite'
+                    with closing(sqlite3.connect(sqlite)) as db:
+                        db.execute('PRAGMA application_id = 0x41524755')
+                        db.execute('PRAGMA user_version = 1')
+                        db.execute('CREATE TABLE metadata (key, value)')
+                        db.execute('INSERT INTO metadata VALUES (?, ?)', ('columns', json.dumps(columns)))
+                        db.execute(f'CREATE TABLE reviewed_detections (_row_order INTEGER PRIMARY KEY, {", ".join(columns)})')
+                        db.executemany(f'INSERT INTO reviewed_detections ({", ".join(columns)}) '
+                                       f'VALUES ({", ".join("?" for _ in columns)})', rows)
+                        db.commit()
+                    expected = ('1', 0., None, None) if with_keep else ('1', .2, 20., 100.)
+                    for source in (csv_file, sqlite):
+                        values, _ = namespace['read_annotations'](source)
+                        result = list(namespace['summarize_motion'](values, 10., 1, 3))
+                        self.assertEqual(result, [expected], source.name)
 
     def test_range_save_examples_describe_an_independent_file(self):
         for language, destination in (('en', 'a separate SQLite file'), ('zh', '独立 SQLite 文件')):
