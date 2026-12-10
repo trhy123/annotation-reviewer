@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from aggregate_statistics import main as aggregate
-from analyze_samples import analyze_sample
+from analyze_samples import analyze_sample, main as analyze
 from demo_geometry import verify_geometry
 from generate_demo import generate, write_sqlite
 from utils import assign_segments, calculate_kinematics, interpolate_short_gaps
@@ -136,6 +136,20 @@ def test_statistics_for_one_dimension_or_no_usable_points(tmp_path, demos, sampl
     else:
         assert "distance_cm" not in stats.index
         assert stats.at["path_length", "count"] == (0 if sample == "empty" else 1)
+
+
+def test_explicit_two_workers_uses_a_two_core_machine(tmp_path, demos, monkeypatch):
+    manifest = tmp_path / "boutlist.csv"
+    manifest.write_bytes((PROJECT / "boutlist.csv").read_bytes())
+    monkeypatch.setattr(os, "cpu_count", lambda: 2)
+    calls = []
+    def check_pool(worker, tasks, *, max_workers, inner_threads):
+        calls.append(max_workers)
+        return [{"ok": True, "result": 1} for _ in tasks]
+    monkeypatch.setattr("analyze_samples.run_process_tasks", check_pool)
+    assert analyze(["--manifest", str(manifest), "--output", str(tmp_path / "runs")]) == 0
+    assert analyze(["--manifest", str(manifest), "--output", str(tmp_path / "runs"), "--workers", "2"]) == 0
+    assert calls == [1, 2]
 
 
 def test_documented_cli_with_sqlite_first_and_spawn(tmp_path):

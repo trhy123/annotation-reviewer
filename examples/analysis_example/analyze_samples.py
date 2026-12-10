@@ -217,7 +217,8 @@ def main(argv=None):
         parser.error("Use unique sample IDs containing letters, digits, underscores or hyphens.")
     workers = worker_limit(cpu_budget=args.workers if args.workers is not None else config.get("workers", 1),
                            memory_budget_mb=config.get("memory_budget_mib"),
-                           estimated_task_mb=config.get("task_peak_mib"))
+                           estimated_task_mb=config.get("task_peak_mib"),
+                           reserve_cpus=0 if args.workers is not None else 1)
     if not workers:
         parser.error("The configured resource budget cannot start even one sample.")
     args.output.mkdir(parents=True, exist_ok=True)
