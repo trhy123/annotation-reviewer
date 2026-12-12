@@ -69,7 +69,7 @@ class TrackingEditShortcutTests(unittest.TestCase):
         from PySide6.QtWidgets import QPushButton
         w=self.w;w.show();QTest.qWait(5)
         w.show_calibration_page(w.scale_tab_widget)
-        w.scale_edit_active=True
+        w.begin_scale_edit()
         w.scale_pending_bars=[dict(id='a',points=[[10,10],[80,10]],lengths_cm=[10.]),
                               dict(id='b',points=[[10,10],[10,80]],lengths_cm=[10.])]
         w.scale_pending_constraints=[dict(type='angle',line_a='a',line_b='b',deg=90,dir_a=1,dir_b=1)]
@@ -88,7 +88,7 @@ class TrackingEditShortcutTests(unittest.TestCase):
         with patch.object(w,'toggle_play') as play:
             QTest.keyClick(branch,Qt.Key_Space)
         self.assertNotEqual(w.scale_angle_branch,before);play.assert_not_called()
-        w.close_scale_angle_editor();w.scale_edit_active=False
+        w.close_scale_angle_editor();w.cancel_scale_edit()
 
     def test_speed_keys_boundaries_custom_speed_and_unit_toggle(self):
         w=self.w;w.canvas.setFocus()

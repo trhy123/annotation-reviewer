@@ -635,11 +635,12 @@ class TrajectoryGuiTests(unittest.TestCase):
 
     def test_default_picking_yields_to_existing_canvas_edit_tools(self):
         self.populate();self.window.current_frame=9;self.window.trail_before_check.setChecked(True)
-        for owner,attribute in ((self.window,'setting_camera_motion_anchor'),(self.window,'scale_edit_active'),(self.window,'setting_hive'),(self.window.canvas,'draw_mode')):
-            with self.subTest(tool=attribute):
-                setattr(owner,attribute,True)
+        for owner,attribute,value in ((self.window,'setting_camera_motion_anchor',True),
+                                      (self.window,'scale_edit_active',True),
+                                      (self.window,'picking_marker_key','origin'),
+                                      (self.window.canvas,'draw_mode',True)):
+            with self.subTest(tool=attribute), patch.object(owner,attribute,value):
                 self.assertFalse(self.mouse(QEvent.Type.MouseButtonPress,50,60))
-                setattr(owner,attribute,False)
 
     def test_untouched_preview_apply_has_no_command(self):
         self.setup_curve()

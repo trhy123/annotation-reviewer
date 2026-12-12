@@ -336,7 +336,7 @@ class OperationsCameraMixin:
                 "Camera compensation enabled state changed"
             )
         self._camera_enable_committed_state = enabled
-        if enabled != previous:
+        if enabled != previous and getattr(self, 'scale_edit_active', False):
             self.scale_evidence_changed(record=False, keep_preview=False)
         self.camera_settings_changed(recompute=False)
         controller = getattr(self,'filter_controller',None)
@@ -793,7 +793,8 @@ class OperationsCameraMixin:
         controller = getattr(self,'filter_controller',None)
         if controller and controller.query is not None and controller.query.get('coordinates') == 'Camera':
             controller.invalidate()
-        self.scale_evidence_changed(record=False, keep_preview=False)
+        if getattr(self, 'scale_edit_active', False):
+            self.scale_evidence_changed(record=False, keep_preview=False)
 
     def compile_camera_motion_interpolator(self) -> None:
         signature = self.camera_interpolator_signature()
