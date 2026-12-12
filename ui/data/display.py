@@ -1,7 +1,7 @@
 from __future__ import annotations
 from PySide6.QtWidgets import QCheckBox as _I18nNativeQCheckBox
 from app.i18n import tr
-from core.display_settings import legacy_qt_alpha_to_opacity_percent, opacity_percent_to_qt_alpha
+from core.display_settings import PROJECT_DISPLAY_STYLE_KEY, legacy_qt_alpha_to_opacity_percent, opacity_percent_to_qt_alpha
 from app.constants import PERFORMANCE_DEFAULTS
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import Qt, QProcess, QTimer, QSettings
@@ -886,8 +886,8 @@ class DataDisplayMixin:
         playback_layout.setSpacing(12)
         self.playback_policy_group = QButtonGroup(self)
         self.playback_policy_group.setExclusive(True)
-        self.playback_no_drop_check = QCheckBox(tr("No frame drop"))
-        self.playback_correct_speed_check = QCheckBox(tr("Correct speed"))
+        self.playback_no_drop_check = QRadioButton(tr("No frame drop"))
+        self.playback_correct_speed_check = QRadioButton(tr("Correct speed"))
         self.playback_policy_group.addButton(self.playback_no_drop_check)
         self.playback_policy_group.addButton(self.playback_correct_speed_check)
         playback_policy = str(
@@ -1522,11 +1522,13 @@ class DataDisplayMixin:
         layout.addWidget(clear_btn, 7, 3, 1, 2)
         return group
 
-    def setting_bool(self, key: str, default: bool = False) -> bool:
-        return str(self.settings.value(key, "1" if default else "0")).lower() not in {"0", "false", "no", ""}
+    def setting_bool(self, key: str, default: bool = False, *, read=None) -> bool:
+        read = self.settings.value if read is None else read
+        return str(read(key, "1" if default else "0")).lower() not in {"0", "false", "no", ""}
 
-    def setting_color(self, key: str, default: QColor) -> QColor:
-        raw = str(self.settings.value(key, self.color_setting(default)) or "").strip()
+    def setting_color(self, key: str, default: QColor, *, read=None) -> QColor:
+        read = self.settings.value if read is None else read
+        raw = str(read(key, self.color_setting(default)) or "").strip()
         if raw.startswith("#"):
             color = QColor(raw)
             return color if color.isValid() else QColor(default)
@@ -1717,7 +1719,7 @@ class DataDisplayMixin:
             return
         widget.blockSignals(True)
         try:
-            if isinstance(widget, _I18nNativeQCheckBox):
+            if isinstance(widget, (_I18nNativeQCheckBox, QRadioButton)):
                 widget.setChecked(bool(value))
             elif isinstance(widget, QComboBox):
                 text = str(value)
@@ -1739,6 +1741,156 @@ class DataDisplayMixin:
             return widget.text()
         return ""
 
+    def _load_display_styles(self, value) -> None:
+        bool_items = [
+            (self.ids_check, "display/show_ids", True),
+            (self.track_labels_check, "display/show_labels", True),
+            (self.track_ends_check, "display/show_track_ends", True),
+            (self.ids_while_playing_check, "display/ids_while_playing", True),
+            (self.confidence_check, "display/show_confidence", False),
+            (self.confidence_while_playing_check, "display/confidence_while_playing", False),
+            (self.box_shape_check, "display/marker_box", True),
+            (self.point_shape_check, "display/marker_point", False),
+            (self.point_fill_check, "display/point_fill", True),
+            (self.point_fill_use_id_check, "display/point_id_fill", True),
+            (self.avoid_colors_check, "display/avoid_colors_enabled", False),
+            (self.axis_check, "display/axis_enabled", False),
+            (self.metric_grid_check, "display/metric_grid_enabled", False),
+            (self.trail_before_check, "display/trail_before_enabled", False),
+            (self.before_apply_color_all_check, "display/trail_before_apply_colors_to_all", False),
+            (self.before_trail_frames_all_check, "display/trail_before_all_frames", False),
+            (self.before_trail_simple_check, "display/trail_before_simple", False),
+            (self.before_all_trail_btn, "display/trail_before_all_ids", False),
+            (self.trail_after_check, "display/trail_after_enabled", False),
+            (self.after_apply_color_all_check, "display/trail_after_apply_colors_to_all", False),
+            (self.after_trail_frames_all_check, "display/trail_after_all_frames", False),
+            (self.after_trail_simple_check, "display/trail_after_simple", False),
+            (self.after_all_trail_btn, "display/trail_after_all_ids", False),
+            (self.selection_arrow_check, "display/selection_arrow", True),
+            (self.selection_arrow_always_check, "display/selection_arrow_always", False),
+        ]
+        for widget, key, default in bool_items:
+            self.set_widget_value_quietly(widget, self.setting_bool(key, default, read=value))
+        for name, widget in self.hud_checks.items():
+            default = HUD_DEFAULTS[name].get('enabled', True)
+            if name == 'camera':
+                default = self.setting_bool('camera/show_hud', default, read=value)
+            self.set_widget_value_quietly(widget, self.setting_bool('display/hud_'+name, default, read=value))
+        if hasattr(self,'camera_motion_hud_check'):
+            self.set_widget_value_quietly(self.camera_motion_hud_check,self.hud_checks['camera'].isChecked())
+
+        self.metric_grid_scope_combo.setCurrentIndex(max(0, self.metric_grid_scope_combo.findData(
+            str(value('display/metric_grid_extent', 'canvas')))))
+
+        numeric_items = [
+            (self.box_thickness_spin, "display/box_line", 1.0),
+            (self.point_size_spin, "display/point_size", 6.0),
+            (self.point_fill_alpha_spin, "display/point_fill_alpha", 150),
+            (self.id_font_size_spin, "display/id_font_size", 10.0),
+            (self.id_font_weight_spin, "display/id_font_weight", 500),
+            (self.id_outline_width_spin, "display/id_outline_width", 0.5),
+            (self.axis_width_spin, "display/axis_width", 3.0),
+            (self.axis_alpha_spin, "display/axis_alpha", 180),
+            (self.axis_outline_width_spin, "display/axis_outline_width", 1.0),
+            (self.axis_tick_len_spin, "display/axis_tick_len", 8.0),
+            (self.axis_tick_min_spacing_spin, "display/axis_tick_min_spacing", 55.0),
+            (self.axis_label_font_spin, "display/axis_label_font_size", 10.0),
+            (self.axis_label_outline_spin, "display/axis_label_outline_width", 0.5),
+            (self.metric_grid_width_spin, "display/metric_grid_width", 1.5),
+            (self.metric_grid_size_spin, "display/metric_grid_size_cm", 5.0),
+            (self.metric_grid_outline_spin, "display/metric_grid_outline_width", 0.0),
+            (self.before_trail_frames_spin, "display/trail_before_frames", 500),
+            (self.before_start_alpha_spin, "display/trail_before_start_alpha", 200),
+            (self.before_end_alpha_spin, "display/trail_before_end_alpha", 100),
+            (self.before_start_width_spin, "display/trail_before_start_width", 10.0),
+            (self.before_end_width_spin, "display/trail_before_end_width", 2.0),
+            (self.after_trail_frames_spin, "display/trail_after_frames", 500),
+            (self.after_start_alpha_spin, "display/trail_after_start_alpha", 200),
+            (self.after_end_alpha_spin, "display/trail_after_end_alpha", 100),
+            (self.after_start_width_spin, "display/trail_after_start_width", 10.0),
+            (self.after_end_width_spin, "display/trail_after_end_width", 2.0),
+        ]
+        for name, controls in self.hud_controls.items():
+            numeric_items += [(controls['font'], 'display/hud_'+name+'_font_size', HUD_DEFAULTS[name]['font_size']),
+                              (controls['outline'], 'display/hud_'+name+'_outline_width', 2)]
+        for widget, key, default in numeric_items:
+            self.set_widget_value_quietly(widget, safe_float(value(key, str(default)), float(default)))
+        # New UI uses an unambiguous 0-100 opacity percentage. Older builds
+        # stored Qt alpha in 0-255; preserve custom values and upgrade the
+        # former default (120/255) to the clearer 80% recommended default.
+        opacity_value = value('display/metric_grid_opacity_percent', None)
+        if opacity_value is None:
+            opacity_value = legacy_qt_alpha_to_opacity_percent(value('display/metric_grid_alpha', 120))
+        self.set_widget_value_quietly(self.metric_grid_opacity_spin, max(0, min(100, safe_int(opacity_value, 80))))
+
+        text_items = [
+            (self.avoid_colors_edit, "display/avoid_colors", ""),
+            (self.before_style_edit, "display/trail_before_style", "solid"),
+            (self.before_far_hsv_s_edit, "display/trail_before_far_hsv_s", "0"),
+            (self.before_far_hsv_v_edit, "display/trail_before_far_hsv_v", "0"),
+            (self.before_trail_far_at_edit, "display/trail_before_far_at", ""),
+            (self.before_trail_range_edit, "display/trail_before_frame_ranges", ""),
+            (self.after_style_edit, "display/trail_after_style", "dot"),
+            (self.after_far_hsv_s_edit, "display/trail_after_far_hsv_s", "0"),
+            (self.after_far_hsv_v_edit, "display/trail_after_far_hsv_v", "0"),
+            (self.after_trail_far_at_edit, "display/trail_after_far_at", ""),
+            (self.after_trail_range_edit, "display/trail_after_frame_ranges", ""),
+        ]
+        for widget, key, default in text_items:
+            self.set_widget_value_quietly(widget, value(key, default))
+
+        self.set_widget_value_quietly(self.metric_grid_style_combo, value("display/metric_grid_style", "solid"))
+        for kind, (combo, x, y) in self.track_text_controls.items():
+            default, dx, dy = TEXT_PLACEMENTS[kind]
+            parts = str(value(f'display/{kind}_text_position', f'{default} {dx:g} {dy:g}')).split()
+            if len(parts) == 3 and (index := combo.findData(parts[0])) >= 0:
+                default, dx, dy = parts[0], safe_int(parts[1], dx), safe_int(parts[2], dy)
+            combo.setCurrentIndex(combo.findData(default))
+            x.setValue(dx)
+            y.setValue(dy)
+
+        for name, controls in self.hud_controls.items():
+            position = str(value('display/hud_'+name+'_position', HUD_DEFAULTS[name]['position']))
+            try:
+                horizontal, vertical, priority = parse_hud_position(position)
+                position = f'{horizontal}, {vertical}, {priority}'
+            except ValueError:
+                position = HUD_DEFAULTS[name]['position']
+            self.hud_positions[name] = position
+            self.set_widget_value_quietly(controls['position'], position)
+            self.hud_colors[name] = self.setting_color('display/hud_'+name+'_color', QColor(255, 255, 255), read=value)
+            self.hud_outline_colors[name] = self.setting_color('display/hud_'+name+'_outline_color', QColor(0, 0, 0), read=value)
+            self.update_color_button(controls['color_btn'], self.hud_colors[name])
+            self.update_color_button(controls['outline_color_btn'], self.hud_outline_colors[name])
+        self.point_fill_color = self.setting_color("display/point_fill_color", QColor(255, 255, 0), read=value)
+        self.id_outline_color = self.setting_color("display/id_outline_color", QColor(0, 0, 0), read=value)
+        self.axis_color = self.setting_color("display/axis_color", QColor(255, 255, 255), read=value)
+        self.axis_label_color = self.setting_color("display/axis_label_color", QColor(255, 255, 255), read=value)
+        self.metric_grid_color = self.setting_color("display/metric_grid_color", QColor(255, 255, 255), read=value)
+        self.before_start_color = self.setting_color("display/trail_before_start_color", QColor(255, 255, 0), read=value)
+        self.before_end_color = self.setting_color("display/trail_before_end_color", QColor(140, 70, 0), read=value)
+        self.after_start_color = self.setting_color("display/trail_after_start_color", QColor(0, 255, 0), read=value)
+        self.after_end_color = self.setting_color("display/trail_after_end_color", QColor(0, 255, 255), read=value)
+        for button, color in [
+            (self.point_fill_color_btn, self.point_fill_color),
+            (self.id_outline_color_btn, self.id_outline_color),
+            (self.axis_color_btn, self.axis_color),
+            (self.axis_label_color_btn, self.axis_label_color),
+            (self.metric_grid_color_btn, self.metric_grid_color),
+            (self.before_start_color_btn, self.before_start_color),
+            (self.before_end_color_btn, self.before_end_color),
+            (self.after_start_color_btn, self.after_start_color),
+            (self.after_end_color_btn, self.after_end_color),
+        ]:
+            self.update_color_button(button, color)
+
+        self.trail_frames_all_changed("before")
+        self.trail_frames_all_changed("after")
+        self.trail_simple_changed("before")
+        self.trail_simple_changed("after")
+        self.trail_all_ids_changed("before")
+        self.trail_all_ids_changed("after")
+
     def load_display_settings_from_ini(self) -> None:
         self._loading_display_settings = True
         s = self.settings
@@ -1759,33 +1911,9 @@ class DataDisplayMixin:
             index = self.language_combo.findData(str(s.value('ui/language', 'en')))
             self.language_combo.setCurrentIndex(index if index >= 0 else self.language_combo.findData('en'))
             self.theme_combo.setCurrentIndex(max(0,self.theme_combo.findData(str(s.value('ui/theme','system')))))
+            self._load_display_styles(s.value)
             bool_items = [
-                (self.ids_check, "display/show_ids", True),
-                (self.track_labels_check, "display/show_labels", True),
-                (self.track_ends_check, "display/show_track_ends", True),
-                (self.ids_while_playing_check, "display/ids_while_playing", True),
-                (self.confidence_check, "display/show_confidence", False),
-                (self.confidence_while_playing_check, "display/confidence_while_playing", False),
-                (self.box_shape_check, "display/marker_box", True),
-                (self.point_shape_check, "display/marker_point", False),
-                (self.point_fill_check, "display/point_fill", True),
-                (self.point_fill_use_id_check, "display/point_id_fill", True),
-                (self.avoid_colors_check, "display/avoid_colors_enabled", False),
-                (self.axis_check, "display/axis_enabled", False),
-                (self.metric_grid_check, "display/metric_grid_enabled", False),
-                (self.trail_before_check, "display/trail_before_enabled", False),
-                (self.before_apply_color_all_check, "display/trail_before_apply_colors_to_all", False),
-                (self.before_trail_frames_all_check, "display/trail_before_all_frames", False),
-                (self.before_trail_simple_check, "display/trail_before_simple", False),
-                (self.before_all_trail_btn, "display/trail_before_all_ids", False),
-                (self.trail_after_check, "display/trail_after_enabled", False),
-                (self.after_apply_color_all_check, "display/trail_after_apply_colors_to_all", False),
-                (self.after_trail_frames_all_check, "display/trail_after_all_frames", False),
-                (self.after_trail_simple_check, "display/trail_after_simple", False),
-                (self.after_all_trail_btn, "display/trail_after_all_ids", False),
                 (self.auto_open_video_check, "paths/auto_open_video", True),
-                (self.selection_arrow_check, "display/selection_arrow", True),
-                (self.selection_arrow_always_check, "display/selection_arrow_always", False),
                 (self.seek_preview_check,"display/seek_preview_enabled",True),
                 (self.gpu_overlay_check, "display/gpu_overlay", False),
                 (self.gpu_tf32_check, "display/gpu_allow_tf32", True),
@@ -1804,15 +1932,8 @@ class DataDisplayMixin:
             if canvas_mode not in ('fixed_video', 'fixed_canvas'):
                 canvas_mode = 'fixed_canvas' if self.setting_bool('display/camera_expanded_canvas', False) else 'fixed_video'
             self.set_camera_canvas_mode(canvas_mode, refresh=False)
-            self.metric_grid_scope_combo.setCurrentIndex(max(0, self.metric_grid_scope_combo.findData(
-                str(s.value('display/metric_grid_extent', 'canvas')))))
-            bool_items += [(widget, 'display/hud_'+name, HUD_DEFAULTS[name].get('enabled', True))
-                           for name, widget in self.hud_checks.items()]
             for widget, key, default in bool_items:
                 self.set_widget_value_quietly(widget, self.setting_bool(key, default))
-            if hasattr(self,'camera_motion_hud_check'):
-                self.set_widget_value_quietly(self.camera_motion_hud_check,self.hud_checks['camera'].isChecked())
-
             playback_policy = str(s.value("playback/frame_policy", "speed")).strip().lower()
             no_drop = playback_policy in {"complete", "no_drop", "no-frame-drop"}
             self.set_widget_value_quietly(self.playback_no_drop_check, no_drop)
@@ -1820,32 +1941,6 @@ class DataDisplayMixin:
 
             numeric_items = [
                 (self.seek_preview_width,"display/seek_preview_width",240),
-                (self.box_thickness_spin, "display/box_line", 1.0),
-                (self.point_size_spin, "display/point_size", 6.0),
-                (self.point_fill_alpha_spin, "display/point_fill_alpha", 150),
-                (self.id_font_size_spin, "display/id_font_size", 10.0),
-                (self.id_font_weight_spin, "display/id_font_weight", 500),
-                (self.id_outline_width_spin, "display/id_outline_width", 0.5),
-                (self.axis_width_spin, "display/axis_width", 3.0),
-                (self.axis_alpha_spin, "display/axis_alpha", 180),
-                (self.axis_outline_width_spin, "display/axis_outline_width", 1.0),
-                (self.axis_tick_len_spin, "display/axis_tick_len", 8.0),
-                (self.axis_tick_min_spacing_spin, "display/axis_tick_min_spacing", 55.0),
-                (self.axis_label_font_spin, "display/axis_label_font_size", 10.0),
-                (self.axis_label_outline_spin, "display/axis_label_outline_width", 0.5),
-                (self.metric_grid_width_spin, "display/metric_grid_width", 1.5),
-                (self.metric_grid_size_spin, "display/metric_grid_size_cm", 5.0),
-                (self.metric_grid_outline_spin, "display/metric_grid_outline_width", 0.0),
-                (self.before_trail_frames_spin, "display/trail_before_frames", 500),
-                (self.before_start_alpha_spin, "display/trail_before_start_alpha", 200),
-                (self.before_end_alpha_spin, "display/trail_before_end_alpha", 100),
-                (self.before_start_width_spin, "display/trail_before_start_width", 10.0),
-                (self.before_end_width_spin, "display/trail_before_end_width", 2.0),
-                (self.after_trail_frames_spin, "display/trail_after_frames", 500),
-                (self.after_start_alpha_spin, "display/trail_after_start_alpha", 200),
-                (self.after_end_alpha_spin, "display/trail_after_end_alpha", 100),
-                (self.after_start_width_spin, "display/trail_after_start_width", 10.0),
-                (self.after_end_width_spin, "display/trail_after_end_width", 2.0),
                 (self.idle_layer_cache_frames_spin, "display/idle_layer_cache_frames", 4),
                 (self.idle_layer_cache_mb_spin, "display/idle_layer_cache_mb", PERFORMANCE_DEFAULTS["display/idle_layer_cache_mb"]),
                 (self.decoder_threads_spin, "decoder/threads", PERFORMANCE_DEFAULTS["decoder/threads"]),
@@ -1868,36 +1963,15 @@ class DataDisplayMixin:
                 (self.overlay_packet_prefetch_frames_spin, "display/overlay_packet_prefetch_frames", 12),
                 (self.overlay_packet_cache_mib_spin, "display/overlay_packet_cache_mib", PERFORMANCE_DEFAULTS["display/overlay_packet_cache_mib"]),
             ]
-            for name, controls in self.hud_controls.items():
-                numeric_items += [(controls['font'], 'display/hud_'+name+'_font_size', HUD_DEFAULTS[name]['font_size']),
-                                  (controls['outline'], 'display/hud_'+name+'_outline_width', 2)]
             for widget, key, default in numeric_items:
                 self.set_widget_value_quietly(widget, safe_float(s.value(key, str(default)), float(default)))
-            # New UI uses an unambiguous 0-100 opacity percentage. Older builds
-            # stored Qt alpha in 0-255; preserve custom values and upgrade the
-            # former default (120/255) to the clearer 80% recommended default.
-            opacity_value = s.value('display/metric_grid_opacity_percent', None)
-            if opacity_value is None:
-                opacity_value = legacy_qt_alpha_to_opacity_percent(s.value('display/metric_grid_alpha', 120))
-            self.set_widget_value_quietly(self.metric_grid_opacity_spin, max(0, min(100, safe_int(opacity_value, 80))))
             worker_settings = load_overlay_worker_settings(s)
             self.set_widget_value_quietly(self.overlay_preview_workers_spin, worker_settings.preview_workers)
             self.set_widget_value_quietly(self.overlay_export_workers_spin, worker_settings.export_workers)
 
             text_items = [
-                (self.avoid_colors_edit, "display/avoid_colors", ""),
-                (self.before_style_edit, "display/trail_before_style", "solid"),
                 (self.before_persistent_trail_edit, "display/trail_before_persistent_ids", ""),
-                (self.before_far_hsv_s_edit, "display/trail_before_far_hsv_s", "0"),
-                (self.before_far_hsv_v_edit, "display/trail_before_far_hsv_v", "0"),
-                (self.before_trail_far_at_edit, "display/trail_before_far_at", ""),
-                (self.before_trail_range_edit, "display/trail_before_frame_ranges", ""),
-                (self.after_style_edit, "display/trail_after_style", "dot"),
                 (self.after_persistent_trail_edit, "display/trail_after_persistent_ids", ""),
-                (self.after_far_hsv_s_edit, "display/trail_after_far_hsv_s", "0"),
-                (self.after_far_hsv_v_edit, "display/trail_after_far_hsv_v", "0"),
-                (self.after_trail_far_at_edit, "display/trail_after_far_at", ""),
-                (self.after_trail_range_edit, "display/trail_after_frame_ranges", ""),
                 (self.decoder_ffmpeg_edit, "decoder/ffmpeg_path", "ffmpeg.exe" if os.name == "nt" else "ffmpeg"),
                 (self.decoder_ffprobe_edit, "decoder/ffprobe_path", "ffprobe.exe" if os.name == "nt" else "ffprobe"),
                 (self.libmpv_path_edit, "playback/libmpv_path", ""),
@@ -1920,16 +1994,7 @@ class DataDisplayMixin:
                 (self.render_mode_combo, "playback/render_mode", "cpu_frames"),
                 (self.overlay_render_mode_combo, "display/overlay_render_mode", "cpu"),
                 (self.overlay_preview_backend_combo, "display/overlay_preview_backend", "OpenGL"),
-                (self.metric_grid_style_combo, "display/metric_grid_style", "solid"),
             ]
-            for kind, (combo, x, y) in self.track_text_controls.items():
-                default, dx, dy = TEXT_PLACEMENTS[kind]
-                parts = str(s.value(f'display/{kind}_text_position', f'{default} {dx:g} {dy:g}')).split()
-                if len(parts) == 3 and (index := combo.findData(parts[0])) >= 0:
-                    default, dx, dy = parts[0], safe_int(parts[1], dx), safe_int(parts[2], dy)
-                combo.setCurrentIndex(combo.findData(default))
-                x.setValue(dx)
-                y.setValue(dy)
             for widget, key, default in combo_items:
                 value = s.value(key, default)
                 if key == "display/overlay_render_mode":
@@ -1968,45 +2033,6 @@ class DataDisplayMixin:
                 widget.setEnabled(self.gpu_overlay_check.isChecked())
             self.apply_gpu_runtime_settings()
 
-            for name, controls in self.hud_controls.items():
-                position = str(s.value('display/hud_'+name+'_position', HUD_DEFAULTS[name]['position']))
-                try:
-                    horizontal, vertical, priority = parse_hud_position(position)
-                    position = f'{horizontal}, {vertical}, {priority}'
-                except ValueError:
-                    position = HUD_DEFAULTS[name]['position']
-                self.hud_positions[name] = position
-                self.set_widget_value_quietly(controls['position'], position)
-                self.hud_colors[name] = self.setting_color('display/hud_'+name+'_color', QColor(255, 255, 255))
-                self.hud_outline_colors[name] = self.setting_color('display/hud_'+name+'_outline_color', QColor(0, 0, 0))
-                self.update_color_button(controls['color_btn'], self.hud_colors[name])
-                self.update_color_button(controls['outline_color_btn'], self.hud_outline_colors[name])
-            self.point_fill_color = self.setting_color("display/point_fill_color", QColor(255, 255, 0))
-            self.id_outline_color = self.setting_color("display/id_outline_color", QColor(0, 0, 0))
-            self.axis_color = self.setting_color("display/axis_color", QColor(255, 255, 255))
-            self.axis_label_color = self.setting_color("display/axis_label_color", QColor(255, 255, 255))
-            self.metric_grid_color = self.setting_color("display/metric_grid_color", QColor(255, 255, 255))
-            self.before_start_color = self.setting_color("display/trail_before_start_color", QColor(255, 255, 0))
-            self.before_end_color = self.setting_color("display/trail_before_end_color", QColor(140, 70, 0))
-            self.after_start_color = self.setting_color("display/trail_after_start_color", QColor(0, 255, 0))
-            self.after_end_color = self.setting_color("display/trail_after_end_color", QColor(0, 255, 255))
-            for button, color in [
-                (self.point_fill_color_btn, self.point_fill_color),
-                (self.id_outline_color_btn, self.id_outline_color),
-                (self.axis_color_btn, self.axis_color),
-                (self.axis_label_color_btn, self.axis_label_color),
-                (self.metric_grid_color_btn, self.metric_grid_color),
-                (self.before_start_color_btn, self.before_start_color),
-                (self.before_end_color_btn, self.before_end_color),
-                (self.after_start_color_btn, self.after_start_color),
-                (self.after_end_color_btn, self.after_end_color),
-            ]:
-                self.update_color_button(button, color)
-
-            self.trail_frames_all_changed("before")
-            self.trail_frames_all_changed("after")
-            self.trail_simple_changed("before")
-            self.trail_simple_changed("after")
             self.trail_all_ids_changed("before")
             self.trail_all_ids_changed("after")
             self.normalize_persistent_trail_text(None)
@@ -2052,9 +2078,8 @@ class DataDisplayMixin:
         return {kind: (combo.currentData(), x.value(), y.value())
                 for kind, (combo, x, y) in self.track_text_controls.items()}
 
-    def display_settings_values(self) -> dict:
+    def display_style_settings_values(self) -> dict:
         values = {
-            "ui/timeline_units": self.frame_units_combo.currentData() if hasattr(self, 'frame_units_combo') else self.settings.value('ui/timeline_units', 'frame'),
             "display/show_ids": int(self.ids_check.isChecked()),
             "display/show_labels": int(self.track_labels_check.isChecked()),
             "display/show_track_ends": int(self.track_ends_check.isChecked()),
@@ -2113,7 +2138,6 @@ class DataDisplayMixin:
             "display/trail_before_end_width": f"{float(self.before_end_width_spin.value()):.3f}",
             "display/trail_before_far_hsv_s": self.before_far_hsv_s_edit.text().strip() or "0",
             "display/trail_before_far_hsv_v": self.before_far_hsv_v_edit.text().strip() or "0",
-            "display/trail_before_persistent_ids": "",
             "display/trail_after_enabled": int(self.trail_after_check.isChecked()),
             "display/trail_after_frame_ranges": self.after_trail_range_edit.text().strip(),
             "display/trail_after_far_at": str(self.trail_far_at('after') or ''),
@@ -2131,6 +2155,25 @@ class DataDisplayMixin:
             "display/trail_after_end_width": f"{float(self.after_end_width_spin.value()):.3f}",
             "display/trail_after_far_hsv_s": self.after_far_hsv_s_edit.text().strip() or "0",
             "display/trail_after_far_hsv_v": self.after_far_hsv_v_edit.text().strip() or "0",
+            "display/selection_arrow": int(self.selection_arrow_check.isChecked()),
+            "display/selection_arrow_always": int(self.selection_arrow_always_check.isChecked()),
+        }
+        values.update({'display/hud_'+name: int(check.isChecked()) for name, check in self.hud_checks.items()})
+        for name, controls in self.hud_controls.items():
+            values.update({
+                'display/hud_'+name+'_font_size': float(controls['font'].value()),
+                'display/hud_'+name+'_outline_width': float(controls['outline'].value()),
+                'display/hud_'+name+'_position': self.hud_positions[name],
+                'display/hud_'+name+'_color': self.color_setting(self.hud_colors[name]),
+                'display/hud_'+name+'_outline_color': self.color_setting(self.hud_outline_colors[name]),
+            })
+        return values
+
+    def display_settings_values(self) -> dict:
+        values = {
+            "ui/timeline_units": self.frame_units_combo.currentData() if hasattr(self, 'frame_units_combo') else self.settings.value('ui/timeline_units', 'frame'),
+            **self.display_style_settings_values(),
+            "display/trail_before_persistent_ids": "",
             "display/trail_after_persistent_ids": "",
             "display/camera_canvas_mode": self.camera_canvas_mode(),
             "display/camera_expanded_canvas": int(self.camera_canvas_mode() == 'fixed_canvas'),
@@ -2172,8 +2215,6 @@ class DataDisplayMixin:
             "ui/theme":self.theme_combo.currentData(),
             "paths/auto_open_video": int(self.auto_open_video_check.isChecked()),
             "paths/relative_paths": self.use_relative_path_check.checkState().value,
-            "display/selection_arrow": int(self.selection_arrow_check.isChecked()),
-            "display/selection_arrow_always": int(self.selection_arrow_always_check.isChecked()),
             "display/seek_preview_enabled": int(self.seek_preview_check.isChecked()),
             "display/seek_preview_width": self.seek_preview_width.value(),
             "display/overlay_render_mode": (
@@ -2230,15 +2271,6 @@ class DataDisplayMixin:
             'display/pick_before_frames': self.pick_before_edit.value(),
             'display/pick_after_frames': self.pick_after_edit.value(),
         })
-        values.update({'display/hud_'+name: int(check.isChecked()) for name, check in self.hud_checks.items()})
-        for name, controls in self.hud_controls.items():
-            values.update({
-                'display/hud_'+name+'_font_size': float(controls['font'].value()),
-                'display/hud_'+name+'_outline_width': float(controls['outline'].value()),
-                'display/hud_'+name+'_position': self.hud_positions[name],
-                'display/hud_'+name+'_color': self.color_setting(self.hud_colors[name]),
-                'display/hud_'+name+'_outline_color': self.color_setting(self.hud_outline_colors[name]),
-            })
         values['review/verify_before_save'] = int(self.verify_before_save_check.isChecked())
         from core.type_catalog import catalog_settings
         event_table=getattr(self,'event_types_table',None)
@@ -2257,7 +2289,77 @@ class DataDisplayMixin:
         return {key: format_settings_path(value, relative=relative) if is_path_setting(key) else value
                 for key, value in values.items()}
 
+    def project_display_styles(self) -> dict:
+        return {
+            'global': self.display_style_settings_values(),
+            'id_colors': {str(key): list(rgb) for key, rgb in self.id_color_overrides.items()},
+            'manual_id_colors': {key: list(rgb) for key, rgb in self.manual_id_color_overrides.items()},
+        }
+
+    def update_saved_display_style_settings(self, values) -> None:
+        self._saved_display_values.update(values)
+        self._saved_display_values['camera/show_hud'] = values['display/hud_camera']
+
+    def remember_project_display_styles(self) -> dict:
+        styles = self.project_display_styles()
+        if (getattr(self, '_loading_display_settings', False)
+                or getattr(self, '_display_styles_session', None) is not self.session):
+            return styles
+        if styles != self._current_project_display_styles:
+            self._current_project_display_styles = styles
+            if self.session.annotation_path or self.session.last_saved_path or not self.session.working_df.empty:
+                self.session.metadata[PROJECT_DISPLAY_STYLE_KEY] = styles
+                self.session.mark_metadata_dirty()
+                self.update_window_title()
+                self.schedule_recovery_snapshot()
+        return styles
+
+    def restore_project_display_styles(self, *, keep_recovered_colors=False) -> None:
+        stored = self.session.metadata.get(PROJECT_DISPLAY_STYLE_KEY)
+        stored = stored if isinstance(stored, dict) else {}
+        values = stored.get('global')
+        values = values if isinstance(values, dict) else {}
+
+        def value(key, default):
+            saved = values.get(key)
+            if isinstance(saved, (str, int, float)):
+                return saved
+            return self.settings.value(key, default)
+
+        self._loading_display_settings = True
+        try:
+            self._load_display_styles(value)
+            if not keep_recovered_colors:
+                self.id_color_overrides = self.saved_project_colors(stored.get('id_colors'), int)
+                self.manual_id_color_overrides = self.saved_project_colors(stored.get('manual_id_colors'), str)
+            self.last_id_color_button_color = None
+            self.update_id_color_button()
+            self.sync_display_control_states()
+            self._display_styles_session = self.session
+            self._current_project_display_styles = self.project_display_styles()
+            if not keep_recovered_colors and self.session.annotation_path:
+                self.session.metadata[PROJECT_DISPLAY_STYLE_KEY] = self._current_project_display_styles
+            self.update_saved_display_style_settings(self._current_project_display_styles['global'])
+        finally:
+            self._loading_display_settings = False
+
+    @staticmethod
+    def saved_project_colors(values, key_type):
+        colors = {}
+        if isinstance(values, dict):
+            for key, rgb in values.items():
+                if (not isinstance(rgb, (tuple, list)) or len(rgb) != 3
+                        or not all(type(channel) is int and 0 <= channel <= 255 for channel in rgb)):
+                    continue
+                try:
+                    colors[key_type(key)] = tuple(rgb)
+                except (TypeError, ValueError):
+                    continue
+        return colors
+
     def initialize_settings_save_state(self):
+        self._display_styles_session = self.session
+        self._current_project_display_styles = self.project_display_styles()
         self._saved_display_values = self.display_settings_values()
         self._settings_dirty_timer = QTimer(self)
         self._settings_dirty_timer.setSingleShot(True)
@@ -2276,9 +2378,11 @@ class DataDisplayMixin:
         self.refresh_settings_dirty_state()
 
     def schedule_settings_dirty_state(self, *_args):
-        self._settings_dirty_timer.start()
+        if getattr(self, '_settings_dirty_timer', None) is not None:
+            self._settings_dirty_timer.start()
 
     def refresh_settings_dirty_state(self):
+        self.remember_project_display_styles()
         current = self.display_settings_values()
         changed = {display_settings_group(key) for key in current.keys() | self._saved_display_values.keys()
                    if current.get(key) != self._saved_display_values.get(key)}
@@ -2897,6 +3001,7 @@ class DataDisplayMixin:
             self.point_fill_color = QColor(color)
             self.point_fill_use_id_check.setChecked(False)
             self.update_color_button(self.point_fill_color_btn, self.point_fill_color)
+        self.schedule_settings_dirty_state()
         self.refresh_display()
 
     def pick_hud_color(self, name, *, outline=False):
@@ -2905,6 +3010,7 @@ class DataDisplayMixin:
         if color.isValid():
             colors[name] = QColor(color)
             self.update_color_button(self.hud_controls[name]['outline_color_btn' if outline else 'color_btn'], color)
+            self.schedule_settings_dirty_state()
             self.refresh_display()
 
     def pick_trail_color(self, which: str, *, end: bool = False) -> None:
@@ -2916,6 +3022,7 @@ class DataDisplayMixin:
             return
         setattr(self, attr, QColor(color))
         self.update_color_button(btn, QColor(color))
+        self.schedule_settings_dirty_state()
         self.refresh_display()
 
     def parse_id_text(self, text: str) -> set[int]:
@@ -3173,6 +3280,7 @@ class DataDisplayMixin:
             manual_avoid.append(color)
         self.last_id_color_button_color = None
         self.update_id_color_button()
+        self.schedule_settings_dirty_state()
         self.refresh_display()
 
     def change_selected_id_color(self) -> None:
@@ -3200,6 +3308,7 @@ class DataDisplayMixin:
             self.manual_id_color_overrides[str(name)] = rgb
         self.last_id_color_button_color = QColor(color)
         self.update_id_color_button()
+        self.schedule_settings_dirty_state()
         self.refresh_display()
 
     def update_id_color_button(self) -> None:

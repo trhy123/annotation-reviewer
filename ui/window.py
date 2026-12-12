@@ -590,9 +590,6 @@ class MainWindow(
         self.scale_angle_editor_pair: tuple[int, int] | None = None
         self.scale_angle_branch = 0
         self.scale_angle_display_overlays: list[dict[str, Any]] = []
-        self._scale_pending_cache_key: str | None = None
-        self._scale_pending_cache_value: Any = None
-        self._scale_reviewed_calibration = None
         self._scale_drag_active = False
         self._closing = False
         self._build_ui()
@@ -601,10 +598,6 @@ class MainWindow(
         self._scale_drag_preview_timer.setSingleShot(True)
         self._scale_drag_preview_timer.setInterval(40)
         self._scale_drag_preview_timer.timeout.connect(self.refresh_scale_drag_preview)
-        self._scale_drag_finalize_timer = QTimer(self)
-        self._scale_drag_finalize_timer.setSingleShot(True)
-        self._scale_drag_finalize_timer.setInterval(160)
-        self._scale_drag_finalize_timer.timeout.connect(self.refresh_scale_drag_full)
         self.initialize_table_features()
         self.browse_history = BrowseHistory(self)
         self.marker_picking_filter = MarkerPickingFilter(self)
@@ -722,6 +715,10 @@ class MainWindow(
             if prominent:
                 self.loading_label.setText(tr(prominent[-1]));self.update_loading_label_geometry();self.loading_label.raise_()
 
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.present_pending_geometry_review()
+
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self.update_loading_label_geometry()
@@ -793,7 +790,6 @@ class MainWindow(
         self.edit_tab_widget = self._build_edit_panel()
         tabs.addTab(self.edit_tab_widget, tr("Edit"))
         self.filter_tab_widget = self._build_filter_panel()
-        tabs.addTab(self.filter_tab_widget, tr("Filter"))
         from ui.tracking_controller import TrackingController
         self.tracking_controller = TrackingController(self, self._build_tracking_panel())
         self.tracking_input = TrackingCanvasInteraction(self)
@@ -802,8 +798,20 @@ class MainWindow(
         tabs.addTab(self._build_inference_panel(), tr("Inference"))
         self.match_tab_widget = self._build_match_panel()
         tabs.addTab(self.match_tab_widget, tr("Match"))
+        self.calibrate_tab_widget = QTabWidget()
+        self.scale_tab_widget = self._build_scale_panel()
+        from ui.scale_draft import ScaleDraftController
+        from ui.scale_panel import ScaleAreaPicker
+        self.scale_draft = ScaleDraftController(self)
+        self.scale_area_picker = ScaleAreaPicker(self)
         self.camera_tab_widget = self._build_camera_motion_panel()
-        tabs.addTab(self.camera_tab_widget, tr("Camera"))
+        self.calibrate_tab_widget.addTab(self.scale_tab_widget, tr("Scale"))
+        self.calibrate_tab_widget.addTab(self.camera_tab_widget, tr("Camera"))
+        self.calibrate_tab_widget.setCornerWidget(self.scale_review_header, Qt.Corner.TopRightCorner)
+        self.camera_review_header.hide()
+        self.calibrate_tab_widget.currentChanged.connect(self.calibrate_page_changed)
+        tabs.insertTab(1, self.calibrate_tab_widget, tr("Calibrate"))
+        tabs.addTab(self.filter_tab_widget, tr("Filter"))
         for control in [
             self.camera_motion_enable_check,
             self.camera_motion_marker_check,
@@ -894,7 +902,23 @@ class MainWindow(
             self.update_info_events_table()
             self.update_info_event_focus(center=True, force_center=True)
 
+    def show_calibration_page(self, page: QWidget) -> None:
+        self.calibrate_tab_widget.setCurrentWidget(page)
+        self.command_mode_tabs.setCurrentWidget(self.calibrate_tab_widget)
+
+    def calibrate_page_changed(self, _index: int) -> None:
+        camera = self.calibrate_tab_widget.currentWidget() is self.camera_tab_widget
+        header = self.camera_review_header if camera else self.scale_review_header
+        self.calibrate_tab_widget.setCornerWidget(header, Qt.Corner.TopRightCorner)
+        header.show()
+        if camera:
+            self.scale_draw_btn.setChecked(False)
+        if self.command_mode_tabs.currentWidget() is self.calibrate_tab_widget:
+            self.command_mode_changed(self.command_mode_tabs.currentIndex())
+
     def command_mode_changed(self, _index: int) -> None:
+        if hasattr(self, 'scale_draw_btn') and not self.scale_calibration_page_visible():
+            self.scale_draw_btn.setChecked(False)
         if self.picking_marker_key and self.command_mode_tabs.currentWidget() is not self.edit_tab_widget:
             self.clear_marker_draft()
         # Entering a tab is navigation. Only an idle window can start a
@@ -902,8 +926,9 @@ class MainWindow(
         if hasattr(self, "tracking_controller") and not self.annotation_commit_busy():
             if self.command_mode_tabs.currentWidget() is self.tracking_controller.panel:
                 self.tracking_controller.refresh_choices()
-            elif self.command_mode_tabs.currentWidget() in (self.edit_tab_widget, self.filter_tab_widget) or (
-                self.tracking_controller.camera_anchor is not None and self.command_mode_tabs.currentWidget() is self.camera_tab_widget):
+            elif (self.command_mode_tabs.currentWidget() in (self.edit_tab_widget, self.filter_tab_widget)
+                  or self.scale_calibration_page_visible()
+                  or (self.tracking_controller.camera_anchor is not None and self.camera_page_active())):
                 self.tracking_controller.pause()
             elif not self.tracking_controller.finish():
                 self.command_mode_tabs.setCurrentWidget(self.tracking_controller.panel)
@@ -947,6 +972,7 @@ class MainWindow(
             )
             event.ignore()
             return
+        self.remember_project_display_styles()
         saved_path = getattr(self.session, 'last_saved_path', None)
         missing_saved_file = bool(saved_path and not Path(saved_path).is_file())
         if missing_saved_file and not self.session.dirty:
@@ -999,6 +1025,7 @@ class MainWindow(
         self.operation_input_history.flush()
         self.operation_stash.close()
         self._closing = True
+        self.scale_draft.close()
         self.stop_video_index()
         if hasattr(self,'seek_thumbnail'):
             self.seek_thumbnail.close()

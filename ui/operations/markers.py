@@ -162,7 +162,7 @@ class OperationsMarkersMixin:
         picking = self.picking_marker_key is not None
         self.marker_set_btn.setText(tr('Apply') if picking else tr('Set'))
         self.marker_set_btn.setChecked(picking)
-        self.marker_set_btn.setEnabled(self.selected_marker_column() >= 0)
+        self.marker_selection_changed()
         if hasattr(self, 'match_video_reference_edit'):
             self.match_video_reference_edit.refresh_display()
 
@@ -176,6 +176,17 @@ class OperationsMarkersMixin:
         if self.picking_marker_key and selected != self.picking_marker_key:
             self.clear_marker_draft()
         self.marker_set_btn.setEnabled(col >= 0)
+        self.marker_direction_button.setEnabled(self.direction_marker() is not None)
+
+    def direction_marker(self):
+        col = self.selected_marker_column()
+        if col < 0 or self.picking_marker_key is not None:
+            return None
+        key = self._marker_columns[col]
+        if key == 'origin' or not isinstance(marker_value(self.session, key), dict):
+            return None
+        return next((row for row in self.visible_markers()
+                     if row['key'] == key and row['kind'] == 'coordinate'), None)
 
     def marker_cell_clicked(self, row, column):
         if row == 1 and self.marker_table.item(row, column).isSelected():
@@ -303,32 +314,28 @@ class OperationsMarkersMixin:
 
     def edit_marker_direction(self):
         from PySide6.QtWidgets import QInputDialog
-        column = self.selected_marker_column()
-        if column < 0:
+        row = self.direction_marker()
+        if row is None:
             return
-        key = self._marker_columns[column]
-        row = next((r for r in self.visible_markers() if r['key'] == key), None)
-        value = marker_value(self.session, key)
-        if key == 'origin' or not row or row['kind'] != 'coordinate' or not isinstance(value, dict):
-            return
+        value = marker_value(self.session, row['key'])
+        frame = int(self.current_frame)
+        document = getattr(self, '_document_load_generation', 0)
         text, accepted = QInputDialog.getText(self, tr('Direction'),
             tr('Direction endpoint x, y on the current video frame. Leave empty to clear.'),
-            text=', '.join(map(str, value.get('direction_px', []))))
-        if not accepted:
+            text=', '.join(str(round(v)) for v in value.get('direction_px', [])))
+        if not accepted or getattr(self, '_document_load_generation', 0) != document or marker_value(self.session, row['key']) != value:
             return
         revised = dict(value)
         revised.pop('direction_px', None)
         revised.pop('direction_observation', None)
         if text.strip():
             try:
-                x, y = map(float, text.split(','))
-                if not math.isfinite(x+y):
-                    raise ValueError
+                x, y = map(int, text.split(','))
             except ValueError:
                 QMessageBox.warning(self, tr('Direction'), tr('Invalid marker'))
                 return
             revised['direction_px'] = [x, y]
-            revised['direction_observation'] = self.geometry_observation((x, y))
+            revised['direction_observation'] = self.geometry_observation((x, y), frame)
         self.apply_marker_value(row, revised)
 
     def pick_marker(self, x, y):

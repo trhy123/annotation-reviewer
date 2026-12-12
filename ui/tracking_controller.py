@@ -14,6 +14,7 @@ from PySide6.QtCore import QObject, QTimer, Qt
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QApplication
 
+from core.camera_geometry import FLOAT_CAMERA
 from core.reviewer_core import safe_float
 from tracking.tracking_models import TrackingBuffer, centered_box
 from tracking.tracking_worker import TrackingWorker
@@ -200,7 +201,7 @@ class TrackingController(QObject):
             if self.camera_anchor is not None:
                 from tracking.camera_tracking import CameraAnchorBuffer
                 self.buffer = CameraAnchorBuffer(self.camera_snapshot["camera_motion_keyframes"], self.camera_anchor,
-                                                 floating=self.camera_snapshot.get('camera_geometry_version') == 'reviewer-float-v2')
+                                                 floating=self.camera_snapshot.get('camera_geometry_version') == FLOAT_CAMERA)
                 self.buffer.video_path = window.session.video_path
             else:
                 self.buffer = TrackingBuffer(window.session, track_id, self.panel.class_name.currentText(), mode)

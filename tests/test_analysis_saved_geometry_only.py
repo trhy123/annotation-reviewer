@@ -72,22 +72,20 @@ def test_saved_scale_models_load_without_any_fit_constructor(tmp_path,monkeypatc
     assert source.read_bytes() == before
 
 
-def test_uncommitted_history_is_excluded_without_trying_to_fit(tmp_path,monkeypatch):
+def test_uncommitted_scale_stops_analysis_without_trying_to_fit(tmp_path,monkeypatch):
     old = dict(type='projective_1d',mean=8.,lines=[LINE])
     source,csv,_,_ = save_pair(tmp_path,old)
     prohibit_fitting(monkeypatch)
     for reader,path in ((read_sqlite,source),(read_csv,csv)):
-        out = reader(path)
-        assert out.attrs['metadata']['metric_coordinate_contract']['scale_status'] == 'needs_scale_upgrade'
-        assert out.analysis_admission.eq('excluded_needs_scale_upgrade').all()
-        assert not out.point_valid.any()
-        np.testing.assert_allclose(out.x_raw,ROWS.x)
-        assert out.attrs['metadata']['scale_calibration'] == old
+        original = path.read_bytes()
+        with pytest.raises(ValueError, match='Scale'):
+            reader(path)
+        assert path.read_bytes() == original
 
 
 @pytest.mark.parametrize('reader',[read_sqlite,read_csv])
 def test_readers_do_not_expose_upgrade_fitting_mode(tmp_path,reader):
-    with pytest.raises(ValueError,match='only load saved Scale results'):
+    with pytest.raises(TypeError, match='scale_mode'):
         reader(tmp_path/'absent',scale_mode='upgrade_candidate')
 
 
@@ -119,7 +117,7 @@ def test_missing_active_camera_solution_is_not_recomputed(tmp_path,monkeypatch):
     assert not out.registered_x_cm.notna().any()
 
 
-def test_unmarked_saved_1d_csv_keeps_history_but_does_not_compute_admitted_speeds(tmp_path,monkeypatch):
+def test_unmarked_saved_1d_csv_requires_explicit_dimension_intent(tmp_path,monkeypatch):
     model=calibration_to_json_value(ruler_line_calibration(LINE,positive_direction_px=[1.,0.]))
     metadata=dict(info_video=VIDEO,info_points={},scale_calibration=model)
     columns,contract=registered_annotation_rows(ROWS,metadata,scale_mode='saved')
@@ -127,12 +125,8 @@ def test_unmarked_saved_1d_csv_keeps_history_but_does_not_compute_admitted_speed
     ROWS.assign(**columns).to_csv(path,index=False)
     path.with_suffix('.metadata.json').write_text(json.dumps(dict(metadata,metric_coordinate_contract=contract)))
     prohibit_fitting(monkeypatch)
-    out=read_csv(path)
-    assert out.analysis_admission.eq('excluded_needs_scale_upgrade').all()
-    assert out.ruler_speed_cm_s.isna().all()
-    replay=read_csv(path,scale_mode='saved')
-    assert replay.point_valid.all()
-    np.testing.assert_allclose(out.registered_ruler_s_cm,replay.registered_ruler_s_cm)
+    with pytest.raises(ValueError, match='1D'):
+        read_csv(path)
 
 
 def test_v4_saved_camera_csv_contract_uses_reference_frame_without_refitting(tmp_path,monkeypatch):

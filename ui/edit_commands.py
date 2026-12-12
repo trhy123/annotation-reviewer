@@ -304,7 +304,6 @@ class Edit_CommandsMixin:
                 report = copy.deepcopy(state['report'])
                 self.session.geometry_revision = self.session.metadata['geometry_revision'] = report
                 self.session.geometry_revision_source = report.get('source')
-                self.geometry_revision_button.setEnabled(not self.scale_edit_active)
             self.update_marker_table()
             if not self.scale_edit_active:
                 self.set_scale_field_text(self.current_committed_scale_calibration())

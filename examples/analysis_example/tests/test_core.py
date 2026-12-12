@@ -107,7 +107,7 @@ def test_process_runner_keeps_order_and_isolates_failures():
 
 
 def test_compact_csv_metadata_and_integer_identity(tmp_path):
-    p = tmp_path / "legacy.csv"
+    p = tmp_path / "compact.csv"
     pd.DataFrame({"frame": [999, 1000, 1001], "track_id": ["1.0", "1", "1"],
                   "x": [20., 21., np.inf], "y": [30., 30., 30.],
                   "info_video": ['{"fps":25,"scale_calibration":20}', None, None],

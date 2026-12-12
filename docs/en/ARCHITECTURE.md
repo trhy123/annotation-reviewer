@@ -212,7 +212,7 @@ A semaphore bounds the total of active, queued, and decoding blocks to three. Al
 
 Canvas picking must invert display mappings to reach the correct original-image position. Tracking template matching uses original images; stabilized images must not be treated as another uncompensated input and compensated twice.
 
-Scale stores `source` or `camera_canvas` space and original constraints. Missing required Camera transforms must not silently change calibration space. Hive/Axis origins are separate from Scale measurement; representative scale_px_per_cm cannot replace complete variable calibration.
+Scale stores `source` or `camera_canvas` space and original constraints. Missing required Camera transforms must not silently change calibration space. Origin/Axis origins are separate from Scale measurement; representative scale_px_per_cm cannot replace complete variable calibration.
 
 ## 8. Cooperation Between Tracking, Trajectory, and Camera
 
@@ -272,7 +272,7 @@ ID statistics and selection highlights are cached separately: selection changes 
 
 Selected boxes counts sum track_index row counts for selected IDs and cache by navigation_revision and selection; do not fall back to current-frame counts. IDs x/y ranges use source-image centers of currently visible rows, ignoring nonfinite values and sharing the other statistics' content cache.
 
-Hive axis_preview_point is transient canvas state, not Session or settings data. Before the first click it follows source-image mouse coordinates; fixed candidates follow existing Hive/Camera coordinate space. Qt and GL static Overlays share the preview origin. Preview is forced visible without changing the Axis toggle and is cleared when selection ends.
+Origin axis_preview_point is transient canvas state, not Session or settings data. Before the first click it follows source-image mouse coordinates; fixed candidates follow existing Origin/Camera coordinate space. Qt and GL static Overlays share the preview origin. Preview is forced visible without changing the Axis toggle and is cleared when selection ends.
 
 The File panel updates on activation. Inference counts come from reviewed_detections in the selected disk file, excluding raw data and pending working rows; the cache depends on modification times and sizes of the file and active WAL. Unsaved edits must not invalidate disk statistics. Camera loading selects the first motion record and first keyframe record per frame rather than building complete small tables frame by frame. Qt raster preview does not start unused OpenGL retained-layer compilation; prepare snapshots when switching back to OpenGL. Trail compilation groups arrays first, and Catmull-Rom sampling uses fixed-size batches while preserving sample counts, breaks, and frame order.
 
@@ -285,6 +285,12 @@ The File panel updates on activation. Inference counts come from reviewed_detect
 Only completed thumbnail images for the same video, index version, and dimensions enter the bounded cache. Stale requests must not publish as the latest result, but their valid images can serve nearby previews. Nearby cached images still indicate approximate frame numbers and cannot change formal frame identity or navigation position.
 
 ## 12. UI Text, Tooltips, and Manual Maintenance
+
+- Show the resolved value of Auto in parentheses in both the control and its list. Identify a pending result or required choice explicitly. Keep display text separate from stored choices during refresh and language changes.
+- Group related commands in task order. Use names that identify their targets. Check spacing and overlap in both languages at supported display scales. Allow scrolling on narrow panels. Fixed command panels inherit the page background.
+- Use a highlighted pressed state for toggles and disable unavailable actions. Prefer colour together with text or symbols for status thresholds.
+- End each QLabel preceding an input or combo box with a colon. Align the first column left and the others right. Display and edit x and y as integer pixels and frame numbers as integers. Retain computational precision for transforms, tracking and unedited observations.
+- Write manuals around user tasks, current controls, defaults, outcomes and limits. Omit change summaries, version comparisons and layout history. Verify the terminology in both languages against the UI. Keep compatibility identifiers in the persistence protocol.
 
 General explanatory tooltips and dynamic message templates are centralized in `ui/help_text.py`; pages reference them through `help_message()` and `set_help()`. Preset-specific parameter descriptions remain in the `tips` dictionaries of `presets_inference/*.json`, read by `inference.inference_config.preset_tip()`. Missing, blank, invalid-type, or unreadable entries display `--` rather than built-in replacement explanations. Input-content tooltips may update directly inside widgets.
 

@@ -6,7 +6,8 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainterPath, QPen, QTransform
 
 from core.camera_geometry import projection_domain_mask, transform_points_homography
-from core.scale_calibration import (axis_ticks, calibration_local_scale, calibration_mean_scale,
+from core.scale_calibration import (PLANAR_SCALE, RULER_PLANE, UNIFORM_SCALE,
+                                    axis_ticks, calibration_local_scale, calibration_mean_scale,
                                     calibration_measurement_domain, clip_projection_branch, grid_display_polygon,
                                     grid_polylines, planar_calibration_matrix, _same_projection_branch)
 
@@ -136,7 +137,7 @@ def metric_axis_geometry(calibration, origin, transform, rect, choose_step, tick
     corners = np.asarray(_rect_corners(rect))
     if plane is not None:
         version = calibration.get('geometry_engine_version') if isinstance(calibration, dict) else None
-        y_sign = 1 if version in {'restricted-ruler-v2', 'plane-v2', 'uniform-v2'} else -1
+        y_sign = 1 if version in {RULER_PLANE, PLANAR_SCALE, UNIFORM_SCALE} else -1
         visible = grid_display_polygon(calibration, visible, origin, scope)
         if len(visible) < 3:
             return [], []

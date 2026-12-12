@@ -13,8 +13,7 @@ class UnifiedScaleReviewTests(unittest.TestCase):
     def make_draft(self):
         w = self.window
         w.session.width, w.session.height = 600, 500
-        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
-        w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+        w.show_calibration_page(w.scale_tab_widget)
         w.begin_scale_edit()
         w.scale_pending_bars = [dict(id='L1', role='metric_ruler', reference_frame=1,
             points=[[50.,50.],[250.,50.]], lengths_cm=[dict(segment=0,cm=10.)]),
@@ -36,6 +35,7 @@ class UnifiedScaleReviewTests(unittest.TestCase):
         self.assertEqual(dialog.model.currentData(),'uniform')
         # A changed length triggers a fresh candidate while the SAME dialog stays open.
         w.scale_pending_bars[0]['lengths_cm'][0]['cm']=12.
+        w.scale_evidence_changed()
         w.refresh_scale_bar_overlay()
         self.assertFalse(dialog.confirm_button.isEnabled())
         # Refreshes from playing/painting must not postpone the debounce forever.

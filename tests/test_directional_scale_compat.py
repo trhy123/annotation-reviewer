@@ -114,10 +114,9 @@ def test_readers_require_the_revision_result_to_be_explicitly_saved(tmp_path):
     csv = sqlite.with_suffix('.csv')
     ROWS.to_csv(csv, index=False)
     csv.with_suffix('.metadata.json').write_text(json.dumps(meta), encoding='utf-8')
-    a, b = read_sqlite(sqlite), read_csv(csv)
-    for out in (a,b):
-        assert out.attrs['metadata']['metric_coordinate_contract']['scale_status'] == 'needs_scale_upgrade'
-        assert out.analysis_admission.eq('excluded_needs_scale_upgrade').all()
+    for reader, path in ((read_sqlite, sqlite), (read_csv, csv)):
+        with pytest.raises(ValueError, match='Scale'):
+            reader(path)
     assert sqlite.read_bytes() == before
     report = inspect_revision(meta)
     assert report['status'] == 'review'
@@ -166,11 +165,8 @@ def test_reader_checks_saved_contract_and_flags_missing_committed_model(tmp_path
     ROWS.assign(**columns).to_csv(path,index=False)
     sidecar = path.with_suffix('.metadata.json')
     sidecar.write_text(json.dumps(dict(meta,metric_coordinate_contract=original)),encoding='utf-8')
-    replay = read_csv(path,scale_mode='saved')
-    checked = read_csv(path)
-    assert replay.point_valid.all()
-    assert checked.analysis_admission.eq('excluded_needs_scale_upgrade').all()
-    np.testing.assert_allclose(checked.registered_x_cm,replay.registered_x_cm)
+    with pytest.raises(ValueError, match='Scale'):
+        read_csv(path)
     changed = dict(meta,scale_calibration=dict(scale,mean=9.),metric_coordinate_contract=original)
     sidecar.write_text(json.dumps(changed),encoding='utf-8')
     with pytest.raises(ValueError,match='evidence has changed'):
@@ -212,6 +208,7 @@ def test_qt_scale_commit_and_reopen_distinguish_unmeasured_intervals_from_direct
     from PySide6.QtWidgets import QApplication, QMessageBox
     from core.annotation_store import ResultStore, metadata
     from ui.window import MainWindow
+    from test_geometry_audit import wait_for_scale_result
 
     app = QApplication.instance() or QApplication([])
     ini = tmp_path / 'settings.ini'
@@ -234,9 +231,9 @@ def test_qt_scale_commit_and_reopen_distinguish_unmeasured_intervals_from_direct
         w.load_annotation(source, metadata_override={}, auto_open_video=False)
         assert not errors, errors
         w.show_frame(1, frame_override=np.zeros((180,240,3), np.uint8))
-        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
-        w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+        w.show_calibration_page(w.scale_tab_widget)
         w.begin_scale_edit()
+        w.set_scale_option('click_sigma_px', 1.)
         w.scale_pending_bars = [dict(id='A', role='metric_ruler', points=[[20.,20.],[160.,20.]],
                                     reference_frame=1, lengths_cm=[dict(segment=0, cm=20.)])]
         assert w.scale_insert_middle_point(0, 0, (100.,20.), source_point=(100.,20.))
@@ -255,6 +252,7 @@ def test_qt_scale_commit_and_reopen_distinguish_unmeasured_intervals_from_direct
         w.commit_scale_segment_editor()
         assert w.scale_pending_bars[1]['role'] == 'direction_only'
         dialog = w.open_geometry_review('auto')
+        wait_for_scale_result(w)
         assert dialog.solve_mode() == 'restricted'
         assert dialog.cross_axis_assumption.isChecked()
         assert dialog.confirm_button.isEnabled(), dialog.diagnostics.toPlainText()

@@ -325,6 +325,20 @@ class GridOutputTests(unittest.TestCase):
         self.assertFalse(any(value == 0 for _, _, value, _ in ticks))
 
 
+def wait_for_scale_result(window):
+    from time import monotonic, sleep
+    from PySide6.QtWidgets import QApplication
+
+    window.scale_draft.request_now()
+    deadline = monotonic() + 18.
+    while monotonic() < deadline:
+        QApplication.processEvents()
+        if not window.scale_draft.pending:
+            return window.scale_draft.result
+        sleep(.01)
+    raise AssertionError('Scale validation did not finish')
+
+
 class GeometryGuiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -364,8 +378,7 @@ class GeometryGuiTests(unittest.TestCase):
                                      lengths_cm=[dict(segment=0, cm=15.), dict(segment=1, cm=5.)],
                                      reference_frame=1)]
         count = len(w.session.commands)
-        self.assertFalse(w.apply_scale_edit())
-        dialog = w._geometry_review_dialog
+        dialog = w.open_geometry_review('auto')
         self.assertEqual(dialog.model.currentData(), 'auto')
         self.assertEqual(dialog.solve_mode(), 'restricted')
         self.assertTrue(dialog.cross_axis_assumption.isChecked())
@@ -434,8 +447,7 @@ class GeometryGuiTests(unittest.TestCase):
         line = dict(id='L1', points=[[20., 20.], [60., 20.], [100., 20.], [140., 20.]],
                     lengths_cm=[dict(segment=0, cm=4.), dict(segment=2, cm=4.)])
         w.scale_pending_bars = [line]
-        self.assertFalse(w.apply_scale_edit())
-        dialog = w._geometry_review_dialog
+        dialog = w.open_geometry_review('auto')
         self.assertEqual(dialog.model.currentData(), 'auto')
         self.assertFalse(dialog.confirm_button.isEnabled())
         self.assertIsNone(dialog.preview)
@@ -462,6 +474,7 @@ class GeometryGuiTests(unittest.TestCase):
                     reference_frame=1, placement_frame=1)
         w.scale_pending_bars = [line]
         w.current_frame = 6
+        w.set_scale_option('click_sigma_px', 1.)
         self.assertTrue(w.move_scale_point_to(0, 1, 70., 30., source_point=(70., 30.)))
         self.assertEqual(line['points'][1], [70., 20.])
         self.assertEqual(line['raw_click_points'][1], [70., 30.])
@@ -471,10 +484,10 @@ class GeometryGuiTests(unittest.TestCase):
         self.assertIn('L1', dialog.diagnostics.toPlainText())
         self.assertIn('10.000', dialog.diagnostics.toPlainText())
         self.assertIsNone(dialog.preview)
-        with patch.object(w, 'show_frame', wraps=w.show_frame) as seek:
+        with patch.object(w, 'sync_video_to_frame') as seek:
             point_choice = next(i for i in range(dialog.locate.count()) if dialog.locate.itemData(i) == ('L1', 1))
             dialog.locate.activated.emit(point_choice)
-            seek.assert_called_with(6)
+            seek.assert_called_with(6, update_panels=True)
         self.assertEqual(w.scale_selected_point, (0, 1))
         self.assertTrue(w.move_scale_point_to(0, 1, 70., 20., source_point=(70., 20.)))
         dialog.recalculate()
@@ -505,46 +518,47 @@ class GeometryGuiTests(unittest.TestCase):
         np.testing.assert_allclose(registered['points'], line['points'])
         w.cancel_scale_edit()
 
-    def test_short_scale_controls_fit_four_rows_in_the_actual_edit_panel(self):
+    def test_calibrate_scale_has_six_full_width_rows_in_both_languages(self):
         from PySide6.QtCore import QPoint
-        from PySide6.QtWidgets import QGridLayout
+        from PySide6.QtTest import QTest
         from app import i18n
+        from ui.widgets import CompactTextButton
 
         w = self.window
-        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
-        w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+        w.show_calibration_page(w.scale_tab_widget)
         w.show()
+        self.assertIs(w.command_mode_tabs.currentWidget(), w.calibrate_tab_widget)
+        self.assertEqual(w.calibrate_tab_widget.count(), 2)
         self.addCleanup(i18n.install, self.app, 'en')
-        for lang in ('en', 'zh_CN'):
-            i18n.install(self.app, lang)
-            for width in (526, 789):
-                with self.subTest(lang=lang, width=width):
-                    w.command_mode_tabs.setFixedWidth(width)
-                    self.app.processEvents()
-                    page = w.scale_tab_widget
-                    field = w.point_scale_edit
-                    self.assertGreaterEqual(field.width(), field.fontMetrics().horizontalAdvance('[44.589, 49.875]') + 12)
-                    for index in range(w.edit_tabs.count()):
-                        layout = w.edit_tabs.widget(index).layout()
-                        if isinstance(layout, QGridLayout):
-                            self.assertLessEqual(layout.rowCount(), 4, w.edit_tabs.tabText(index))
-                    controls = (w.point_scale_edit, w.add_scale_bar_btn, w.pin_scale_bar_btn,
-                                w.apply_point_scale_btn, w.scale_model_combo, w.review_scale_btn,
-                                w.delete_scale_bar_btn, w.geometry_revision_button,
-                                w.scale_exclude_btn)
-                    bounds = []
-                    for control in controls:
-                        area = control.rect().translated(control.mapTo(page, QPoint()))
-                        self.assertTrue(page.rect().contains(area), (control, area, page.rect()))
-                        self.assertTrue(w.command_mode_tabs.rect().contains(
-                            control.rect().translated(control.mapTo(w.command_mode_tabs, QPoint()))))
-                        self.assertGreaterEqual(control.height(), control.sizeHint().height(), str(control))
-                        self.assertFalse(any(r.intersects(area) for r in bounds))
-                        bounds.append(area)
-                    for button in controls[1:4] + controls[5:]:
-                        self.assertFalse(button.text().endswith(('…', '...')), button.text())
-                        self.assertGreaterEqual(button.width(), button.fontMetrics().horizontalAdvance(button.text()) + 8)
-                        self.assertLessEqual(button.width(), button.sizeHint().width() + 2)
+        from app.settings import apply_ui_theme
+        self.addCleanup(apply_ui_theme, self.app, w.theme_combo.currentData())
+        for theme in ('dark', 'light'):
+            w.theme_combo.setCurrentIndex(w.theme_combo.findData(theme))
+            for lang in ('en', 'zh_CN'):
+                i18n.install(self.app, lang)
+                for width in (400, 526, 789):
+                    with self.subTest(theme=theme, lang=lang, width=width):
+                        w.command_mode_tabs.setFixedWidth(width)
+                        QTest.qWait(120)
+                        page = w.scale_panel
+                        self.assertEqual(page.body.count(), 6)
+                        occupied, ratios = [], []
+                        for index, widgets in enumerate(page.rows):
+                            row = page.body.itemAt(index).layout()
+                            areas = [widget.rect().translated(widget.mapTo(page.content, QPoint())) for widget in widgets]
+                            self.assertEqual(areas[0].left(), row.geometry().left())
+                            self.assertEqual(areas[-1].right(), row.geometry().right())
+                            for area in areas:
+                                self.assertTrue(page.content.rect().contains(area), (area, page.content.rect()))
+                                self.assertFalse(any(other.intersects(area) for other in occupied))
+                                occupied.append(area)
+                            for widget in widgets:
+                                if isinstance(widget, CompactTextButton):
+                                    ratios.append((widget.width(), page.button_width(widget)))
+                        self.assertEqual(page.horizontalScrollBar().isVisible(),
+                                         page.content.minimumWidth() > page.viewport().width())
+                        factor = max(actual / natural for actual, natural in ratios)
+                        self.assertTrue(all(-1e-6 <= factor * natural - actual <= 1.01 for actual, natural in ratios))
 
     def test_open_legacy_grid_review_uses_saved_ruler_and_protects_original(self):
         from app.i18n import tr
@@ -553,6 +567,7 @@ class GeometryGuiTests(unittest.TestCase):
 
         w = self.window
         src = self.project_folder / 'legacy.sqlite'
+        w.settings.setValue('display/metric_grid_enabled', 1)
         rows = pd.DataFrame({'frame':[1], 'track_id':[1], 'x':[15.], 'y':[25.], 'w':[5.], 'h':[5.],
                              'class':['bee'], 'detected':[True], 'confidence':[95.]})
         lines = [dict(id='L1', points=[[20., 30.], [20., 180.], [20., 245.]],
@@ -601,7 +616,6 @@ class GeometryGuiTests(unittest.TestCase):
         self.assertFalse(w.session.geometry_revision['activated'])
         self.assertTrue(w._redo_once())
         self.assertTrue(w.session.geometry_revision['activated'])
-        w.metric_grid_check.setChecked(True)
         self.assertEqual(w.export_metric_grid()['calibration']['geometry_engine_version'], 'restricted-ruler-v2')
         self.assertTrue(src.samefile(w.session.geometry_revision_source))
         with self.assertRaisesRegex(ValueError, 'new file'):
@@ -623,11 +637,10 @@ class GeometryGuiTests(unittest.TestCase):
         w.show()
         w.begin_scale_edit()
         w.scale_pending_bars = [dict(id='a', points=[[0., 30.], [120., 30.]], length_cm=12.)]
-        w.review_planar_scale(interactive=True)
-        dialog = w._geometry_review_dialog
+        dialog = w.open_geometry_review('auto')
         self.assertEqual(dialog.windowModality(), Qt.WindowModality.NonModal)
         dialog.select_model('affine')
-        dialog.recalculate()
+        wait_for_scale_result(w)
         self.assertFalse(dialog.confirm_button.isEnabled())
         self.assertIsNone(dialog.preview)
         self.assertIn('a', dialog.diagnostics.toPlainText())
@@ -635,7 +648,7 @@ class GeometryGuiTests(unittest.TestCase):
         self.assertEqual(w.session.scale_calibration, 10.)
         w.scale_pending_bars.append(dict(id='b', points=[[10., 10.], [10., 110.]], length_cm=10.))
         dialog.select_model('auto')
-        dialog.recalculate()
+        wait_for_scale_result(w)
         self.assertTrue(dialog.isVisible())
         self.assertTrue(dialog.confirm_button.isEnabled())
         before = len(w.session.commands)
@@ -694,21 +707,26 @@ class GeometryGuiTests(unittest.TestCase):
         self.assertTrue(w._redo_once())
         self.assertEqual(w.compact_camera_state()['review']['policy'], CAMERA_REVIEW_POLICY)
 
-    def test_camera_review_shares_status_row(self):
-        from PySide6.QtCore import QPoint
+    def test_camera_review_and_status_are_to_the_right_of_calibration_tabs(self):
+        from PySide6.QtCore import QPoint, Qt
         from app import i18n
         w = self.window
-        w.command_mode_tabs.setCurrentWidget(w.camera_tab_widget)
+        w.show_calibration_page(w.camera_tab_widget)
         w.command_mode_tabs.setFixedWidth(526)
         w.show()
         self.app.processEvents()
         button, label = w.camera_review_button, w.camera_motion_status_label
-        first = button.mapTo(w.camera_tab_widget, button.rect().center())
-        second = label.mapTo(w.camera_tab_widget, label.rect().center())
+        tabs = w.calibrate_tab_widget
+        self.assertIs(tabs.cornerWidget(Qt.Corner.TopRightCorner), w.camera_review_header)
+        bar = tabs.tabBar()
+        first = button.mapTo(tabs, button.rect().center())
+        second = label.mapTo(tabs, label.rect().center())
+        self.assertGreater(label.mapTo(tabs, QPoint()).x(), bar.geometry().right())
+        self.assertTrue(bar.geometry().top() <= first.y() <= bar.geometry().bottom())
         self.assertLessEqual(abs(first.y() - second.y()), 1)
         self.assertFalse(button.text().endswith(('…','...')))
         self.assertLessEqual(button.width(), button.sizeHint().width() + 2)
-        self.assertGreater(button.mapTo(w.camera_tab_widget, QPoint()).x(), second.x())
+        self.assertGreater(button.mapTo(tabs, QPoint()).x(), second.x())
         self.addCleanup(i18n.install, self.app, 'en')
         w.camera_motion_keyframes = {n: [(1., 2.)] * 6 for n in range(1234, 1433)}
         w.camera_anchor_count = 6
@@ -719,7 +737,9 @@ class GeometryGuiTests(unittest.TestCase):
             self.app.processEvents()
             self.assertIn('1234', label.text())
             self.assertIn(i18n.tr('Perspective'), label.text())
-            self.assertLessEqual(label.fontMetrics().horizontalAdvance(label.text()), label.width())
+            self.assertIn(label.text(), label.toolTip())
+        w.show_calibration_page(w.scale_tab_widget)
+        self.assertFalse(w.camera_review_header.isVisible())
 
     def test_open_equivalent_legacy_scale_updates_display_without_a_button(self):
         from core.annotation_store import ResultStore
@@ -732,7 +752,7 @@ class GeometryGuiTests(unittest.TestCase):
         with ResultStore(src) as store:
             store.save(rows, metadata_values=dict(scale_calibration=10., info_video=dict(size=[200, 300])))
         original = src.read_bytes()
-        w.metric_grid_check.setChecked(True)
+        w.settings.setValue('display/metric_grid_enabled', 1)
         with patch.object(w, 'show_geometry_revision') as prompt, patch.object(QMessageBox, 'critical') as load_error:
             w.load_annotation(src, metadata_override={}, auto_open_video=False)
             prompt.assert_not_called()
@@ -776,11 +796,14 @@ class GeometryGuiTests(unittest.TestCase):
             keyframes={'1': [[20.17, 10.2]], '5': [[21.05, 10.2]]}))
         window.update_camera_motion_table()
         table = window.camera_motion_table
+        self.assertEqual(table.item(0, 1).text(), '21, 10')
         table.item(0, 1).setText('21.25, 10.75')
-        np.testing.assert_allclose(window.camera_motion_keyframes[5][0], [21.25, 10.75])
-        table.item(1, 1).setText('0.37, -0.125')
-        np.testing.assert_allclose(window.camera_motion_keyframes[5][0], [20.54, 10.075])
-        np.testing.assert_allclose(window.compact_camera_state()['keyframes']['5'][0], [20.54, 10.075])
+        np.testing.assert_allclose(window.camera_motion_keyframes[5][0], [21.05, 10.2])
+        table.item(0, 1).setText('22, 10')
+        np.testing.assert_allclose(window.camera_motion_keyframes[5][0], [22., 10.2])
+        table.item(1, 1).setText('2, -1')
+        np.testing.assert_allclose(window.camera_motion_keyframes[5][0], [22., 9.2])
+        np.testing.assert_allclose(window.compact_camera_state()['keyframes']['5'][0], [22., 9.2])
 
     def test_new_project_review_is_used_by_canvas_and_roundtrips(self):
         window = self.window
@@ -818,8 +841,8 @@ class GeometryGuiTests(unittest.TestCase):
         window.scale_pending_bars = [dict(id='r', points=points, reference_frame=1,
             lengths_cm=[dict(segment=0, cm=15.), dict(segment=1, cm=5.)])]
         window.scale_model_combo.setCurrentIndex(window.scale_model_combo.findData('ruler_1d'))
-        self.assertFalse(window.apply_scale_edit())
-        self.assertTrue(window._geometry_review_dialog.apply_choice())
+        wait_for_scale_result(window)
+        self.assertTrue(window.apply_scale_edit())
         ruler = window.session.scale_calibration
         self.assertEqual(ruler['geometry_engine_version'], 'ruler-line-v2')
         np.testing.assert_allclose(ruler_axis_positions(ruler, points), [0, 15, 20], atol=1e-9)
@@ -961,24 +984,22 @@ class GeometryGuiTests(unittest.TestCase):
         line = dict(id='a', points=[[10., 10.], [110., 10.]], length_cm=10.)
         w.scale_pending_bars = [line]
         self.assertEqual(w.scale_model_combo.currentData(), 'auto')
-        self.assertFalse(w.apply_scale_edit())
         self.assertTrue(w.scale_edit_active)
-        dialog = w._geometry_review_dialog
+        dialog = w.open_geometry_review('auto')
         self.assertEqual(dialog.model.currentData(), 'auto')
         self.assertEqual(dialog.solve_mode(), 'uniform')
         self.assertTrue(dialog.confirm_button.isEnabled())
         self.assertIn('both directions', dialog.diagnostics.toPlainText())
         dialog.reject()
         w.scale_model_combo.setCurrentIndex(w.scale_model_combo.findData('ruler_1d'))
-        self.assertFalse(w.apply_scale_edit())
-        dialog = w._geometry_review_dialog
+        dialog = w.open_geometry_review()
         self.assertEqual(dialog.preview['calibration']['type'], 'ruler_1d')
         dialog.reject()
         w.scale_pending_bars += [dict(line, id='b', points=[[10., 10.], [10., 110.]]),
                                  dict(line, id='c', points=[[10., 10.], [70., 90.]])]
         w.scale_model_combo.setCurrentIndex(0)
-        self.assertFalse(w.apply_scale_edit())
-        dialog = w._geometry_review_dialog
+        dialog = w.open_geometry_review()
+        wait_for_scale_result(w)
         self.assertEqual(dialog.preview['calibration']['type'], 'uniform')
         dialog.reject()
         w.cancel_scale_edit()
@@ -991,7 +1012,8 @@ class GeometryGuiTests(unittest.TestCase):
         window.session.scale_calibration = derive_calibration([a, b])
         window.begin_scale_edit()
         self.assertNotIn('geometry_engine_version', window.scale_pending_calibration())
-        window.review_fixed_scale_field()
+        window.open_geometry_review('local_field')
+        wait_for_scale_result(window)
         revised = calibration_to_json_value(window.scale_pending_calibration())
         self.assertEqual(revised['geometry_engine_version'], 'fixed-local-field-v2')
         self.assertEqual(normalize_calibration(revised)['field_domain_review'], 'sampled_no_fold')

@@ -14,6 +14,7 @@ class ImperfectRulerReviewTests(unittest.TestCase):
         w = self.window
         w.session.width, w.session.height = 1200, 1100
         w.begin_scale_edit()
+        w.set_scale_option("click_sigma_px", 1.)
         w.scale_pending_bars = [dict(id='R', reference_frame=1,
             points=[[100., 50.], [100., 378.], [150. if bad_click else 100., 704.], [100., 1008.]],
             lengths_cm=[dict(segment=i, cm=15.) for i in range(3)])]
@@ -46,6 +47,27 @@ class ImperfectRulerReviewTests(unittest.TestCase):
             solve.assert_not_called()
         dialog.reject()
 
+    def test_single_bar_interval_warning_is_explained_before_and_after_apply(self):
+        w = self.window
+        w.session.width, w.session.height = 900, 900
+        w.show_calibration_page(w.scale_tab_widget)
+        w.begin_scale_edit()
+        w.scale_pending_bars = [dict(id='L1', reference_frame=1,
+            points=[[100., 0.], [100., 405.], [100., 700.]],
+            lengths_cm=[dict(segment=0, cm=20.), dict(segment=1, cm=15.)])]
+        w.scale_evidence_changed()
+        result = w.scale_draft.request_now()
+        self.assertEqual(result.state, 'accepted')
+        self.assertIn('L1:P1–P2', w.scale_need_label.text())
+        self.assertTrue(w.apply_scale_edit())
+        self.assertEqual(w.canvas.scale_bar_overlay[0]['review_severity'], 'warning')
+        self.assertIn('L1:P1–P2', w.scale_need_label.text())
+        self.assertIn('0.25 cm', w.scale_need_label.text())
+        dialog = w.open_geometry_review()
+        self.assertIn('within', dialog.diagnostics.toPlainText())
+        self.assertFalse(dialog.diagnostics.isHidden())
+        dialog.reject()
+
     def test_large_wrong_click_remains_red_and_blocked(self):
         w = self.ruler(bad_click=True)
         dialog = w.open_geometry_review('restricted')
@@ -58,7 +80,7 @@ class ImperfectRulerReviewTests(unittest.TestCase):
     def test_missing_tick_is_red_and_locatable(self):
         from core.scale_calibration import RulerPointError
         w = self.ruler()
-        with patch.object(w, 'solve_scale_review', side_effect=RulerPointError('R', [1, 2])):
+        with patch.object(w, 'capture_scale_fit', side_effect=RulerPointError('R', [1, 2])):
             dialog = w.open_geometry_review('restricted')
         self.assertFalse(dialog.confirm_button.isEnabled())
         self.assertEqual(dialog.review_highlights['R'], 'error')
@@ -73,7 +95,7 @@ class ImperfectRulerReviewTests(unittest.TestCase):
         w = self.ruler()
         w.scale_pending_bars.append(dict(id='D', role='direction_only', reference_frame=1,
                                          points=[[100., 50.], [700., 50.]]))
-        with patch.object(w, 'solve_scale_review', side_effect=RulerAngleConflict('R', 'D', 90., 80., .5)):
+        with patch.object(w, 'capture_scale_fit', side_effect=RulerAngleConflict('R', 'D', 90., 80., .5)):
             dialog = w.open_geometry_review('restricted')
         self.assertFalse(dialog.confirm_button.isEnabled())
         self.assertEqual(dialog.review_highlights, dict(R='error', D='error'))

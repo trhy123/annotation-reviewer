@@ -398,11 +398,7 @@ class InputMixin:
         if self.change_continuous_check.isChecked() and self.apply_change_btn.isChecked():
             self.submit_change_edit("right")
             return
-        on_camera_panel = (
-            hasattr(self, "camera_tab_widget")
-            and hasattr(self, "command_mode_tabs")
-            and self.command_mode_tabs.currentWidget() is self.camera_tab_widget
-        )
+        on_camera_panel = self.camera_page_active()
         keyframes = sorted(int(frame) for frame in self.camera_motion_keyframes)
         if on_camera_panel and int(self.current_frame) in keyframes:
             if len(keyframes) > 1:
@@ -467,6 +463,32 @@ class InputMixin:
             return
         key = event.key()
         mods = event.modifiers()
+        if self.scale_edit_active and self.scale_calibration_page_visible():
+            if key == Qt.Key.Key_Escape:
+                if self.scale_draw_btn.isChecked():
+                    self.scale_draw_btn.setChecked(False)
+                elif self.scale_angle_editor is not None:
+                    self.close_scale_angle_editor()
+                    self.refresh_scale_bar_overlay()
+                elif self.scale_segment_editor is not None:
+                    self.close_scale_segment_editor()
+                elif self.scale_selected_point is not None:
+                    self.scale_selected_point = None
+                    self.refresh_scale_bar_overlay()
+                elif self.scale_selected_lines:
+                    self.scale_selected_lines = []
+                    self.close_scale_angle_editor()
+                    self.refresh_scale_bar_overlay()
+                else:
+                    self.cancel_scale_edit()
+                return
+            if key == Qt.Key.Key_Delete:
+                if text_editor(QApplication.focusWidget()):
+                    super().keyPressEvent(event)
+                else:
+                    self.scale_delete_selection()
+                    event.accept()
+                return
         if key == Qt.Key.Key_Escape and (self.cancel_manual_tasks() or self.cancel_ids_selection()):
             return
         lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
@@ -491,42 +513,28 @@ class InputMixin:
             if key == Qt.Key.Key_Delete:
                 ctrl.delete_point()
                 return
-        if (key == Qt.Key.Key_Delete and self.scale_edit_active and self.scale_calibration_page_visible()
-                and self.scale_selected_point is not None):
-            if self.scale_delete_selected_point():
-                return
-        if (key == Qt.Key.Key_Delete and self.scale_edit_active and self.scale_calibration_page_visible()
-                and self.scale_selected_lines and self.scale_selected_point is None):
-            if self.scale_delete_selected_lines():
-                return
-        if key == Qt.Key.Key_Escape and self.scale_edit_active:
-            if self.scale_angle_editor is not None:
-                self.close_scale_angle_editor()
-                self.refresh_scale_bar_overlay()
-            elif self.scale_segment_editor is not None:
-                self.close_scale_segment_editor()
-            elif self.scale_selected_point is not None:
-                self.scale_selected_point = None
-                self.refresh_scale_bar_overlay()
-            elif self.scale_selected_lines:
-                self.scale_selected_lines = []
-                self.close_scale_angle_editor()
-                self.refresh_scale_bar_overlay()
-            else:
-                self.cancel_scale_edit()
-            return
         if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter} and self.scale_angle_editor is not None:
             self.commit_scale_angle_editor()
             return
         if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter} and self.scale_segment_editor is not None:
             self.commit_scale_segment_editor()
             return
-        if self.scale_edit_active and self.scale_selected_point is not None and key in {Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down} and not (mods & Qt.KeyboardModifier.ControlModifier):
+        if (key in {Qt.Key.Key_Return, Qt.Key.Key_Enter} and self.scale_edit_active
+                and self.scale_calibration_page_visible() and not text_editor(QApplication.focusWidget())):
+            if self.apply_point_scale_btn.isEnabled():
+                self.apply_scale_edit()
+            event.accept()
+            return
+        if (self.scale_edit_active and self.scale_calibration_page_visible() and self.scale_selected_point is not None
+                and key in {Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down}
+                and not (mods & Qt.KeyboardModifier.ControlModifier)):
             dx = -1 if key == Qt.Key.Key_Left else (1 if key == Qt.Key.Key_Right else 0)
             dy = -1 if key == Qt.Key.Key_Up else (1 if key == Qt.Key.Key_Down else 0)
             if self.nudge_selected_scale_point(dx, dy):
                 return
-        if self.selected_camera_anchor_index is not None and key in {Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down} and not (mods & Qt.KeyboardModifier.ControlModifier):
+        if (self.selected_camera_anchor_index is not None and self.camera_page_active()
+                and key in {Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down}
+                and not (mods & Qt.KeyboardModifier.ControlModifier)):
             frame = int(self.current_frame)
             points = (self.camera_point_slots(self.camera_motion_keyframes[frame]) if frame in self.camera_motion_keyframes
                       else self.interpolated_camera_anchor_slots(frame))

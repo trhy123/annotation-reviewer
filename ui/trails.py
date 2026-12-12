@@ -26,7 +26,7 @@ class TrailsMixin:
         if (not hasattr(self, 'camera_motion_enable_check') or not (include_inactive or self.camera_motion_enable_check.isChecked())
                 or not (self.camera_motion_keyframes or self.camera_motion_by_frame)):
             return None
-        from core.camera_geometry import CAMERA_ENGINE_V2, TrailCameraMotion
+        from core.camera_geometry import FLOAT_CAMERA, TrailCameraMotion
 
         key = self.camera_interpolator_signature()
         if not self.camera_motion_keyframes:
@@ -39,7 +39,7 @@ class TrailsMixin:
                 key, self._camera_anchor_samples_cache if self.camera_motion_keyframes else (),
                 self.camera_motion_by_frame if not self.camera_motion_keyframes else {},
                 self.camera_motion_threshold(), self.camera_motion_model_name(),
-                getattr(self, "_camera_fit_bounds", None), floating=self.camera_geometry_version() == CAMERA_ENGINE_V2,
+                getattr(self, "_camera_fit_bounds", None), floating=self.camera_geometry_version() == FLOAT_CAMERA,
                 review=self.camera_review_options(), reference_frame=self.camera_geometry_reference_frame())
         return cached
 

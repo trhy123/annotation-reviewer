@@ -20,6 +20,7 @@ from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
+from core.scale_calibration import calibration_to_json_value, declared_uniform_scale
 from matching.manual_track_matching import ManualAlignment
 from matching.manual_track_matching import ManualTrackBundle
 from matching.manual_track_matching import manual_points_by_frame
@@ -400,8 +401,10 @@ class OperationsMatchMixin:
         ):
             self.session.base_scale_px_per_cm = float(scale)
             self.session.scale_px_per_cm = float(scale)
-            self.session.base_scale_calibration = float(scale)
-            self.session.scale_calibration = float(scale)
+            calibration = calibration_to_json_value(declared_uniform_scale(scale))
+            self.session.base_scale_calibration = calibration
+            self.session.scale_calibration = calibration.copy()
+            self.session.metadata["scale_calibration"] = calibration
             self.session.metadata["scale_px_per_cm"] = float(scale)
             if hasattr(self, "point_scale_edit"):
                 self.set_scale_field_text(float(scale))

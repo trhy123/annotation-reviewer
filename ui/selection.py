@@ -1373,12 +1373,7 @@ class SelectionMixin:
         if self.setting_camera_motion_anchor:
             self.set_camera_motion_anchor_at(source_x, source_y)
             return
-        if (
-            self.selected_camera_anchor_index is not None
-            and hasattr(self, "camera_tab_widget")
-            and hasattr(self, "command_mode_tabs")
-            and self.command_mode_tabs.currentWidget() is self.camera_tab_widget
-        ):
+        if self.selected_camera_anchor_index is not None and self.camera_page_active():
             self.set_camera_motion_anchor_at(source_x, source_y)
             return
         change_keys = self.active_change_keys()

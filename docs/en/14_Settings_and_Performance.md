@@ -6,6 +6,8 @@
 
 Display settings primarily affect display, decoding, playback, and runtime resources. Some take effect immediately; use Save settings for persistent changes. The root-level `settings.ini` stores appearance, decoding and inference parameters, path preferences, field mappings, and encoding configuration. The current video's postprocessing test cache and start/end frames, video export time range and image crop, and target-only annotation-saving option are session state, not written to the INI, and are recreated when videos change.
 
+Project Save and Save as store the current overlay appearance, including box thickness, grid opacity, trails and HUD, in the annotation SQLite file. The project stores only ID colors set explicitly. Other IDs continue to use the automatic palette. Projects without saved styles open with the application defaults.
+
 Settings sections and keys retain the logical order defined by the platform template. New custom keys follow the known settings.
 
 Hover over a window label for a setting explanation, or over a field/drop-down for its full current content. Buttons and checkboxes describe their actions. Ordinary mouse-wheel movement should not accidentally change input values.

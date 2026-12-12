@@ -2260,9 +2260,17 @@ class _VideoCanvasMixin:
                     painter.setBrush(QColor(255, 255, 255, 128))
                     painter.drawEllipse(QRectF(point.x() - 10, point.y() - 10, 20, 20))
                     painter.restore()
-                painter.setPen(QPen(blue, 2.0))
+                severity = bar.get('point_severities', {}).get(index)
+                point_color = (QColor('#ef5350') if severity == 'error' else
+                               QColor('#facc15') if severity == 'warning' else blue)
+                painter.setPen(QPen(point_color, 2.0))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawEllipse(QRectF(point.x() - 6, point.y() - 6, 12, 12))
+                if bar.get('show_point_labels') or index == selected or severity:
+                    self.draw_outlined_text(painter,
+                        QPoint(int(round(point.x() - nx * 13)), int(round(point.y() - ny * 13))),
+                        f"{bar.get('line_id', '')}:P{index + 1}", point_color, size=9, weight=600,
+                        outline=QColor(0, 0, 0, 220), outline_width=1)
         for angle in self.scale_angle_overlay:
             severity = angle.get('review_severity')
             angle_color = QColor(239, 83, 80) if severity == 'error' else QColor(250, 204, 21) if severity == 'warning' else QColor(255, 255, 255, 220)

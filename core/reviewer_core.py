@@ -16,6 +16,7 @@ from typing import Any, Iterable
 import numpy as np
 import pandas as pd
 
+from core.display_settings import PROJECT_DISPLAY_STYLE_KEY
 from core.scale_calibration import (
     calibration_mean_scale,
     calibration_to_json_value,
@@ -2248,6 +2249,7 @@ class AnnotationSession:
         }}
         self.update_saved_marker_metadata(values)
         values.pop('track_labels', None)
+        values.pop(PROJECT_DISPLAY_STYLE_KEY, None)
         if registered:
             values.setdefault('info_video', self.video_info())
             values.setdefault('camera_anchor_keyframes', self.metadata.get('camera_anchor_keyframes') or {})

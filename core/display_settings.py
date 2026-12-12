@@ -1,5 +1,7 @@
 """Display setting conversions shared by UI, preview and export."""
 
+PROJECT_DISPLAY_STYLE_KEY = "display_styles"
+
 
 def opacity_percent_to_qt_alpha(value: object) -> int:
     """Convert user-facing opacity percent (0..100) to Qt alpha (0..255)."""

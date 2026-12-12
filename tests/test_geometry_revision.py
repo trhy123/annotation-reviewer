@@ -286,7 +286,10 @@ class ContractTests(unittest.TestCase):
         ruler = scale.ruler_line_calibration(line, positive_direction_px=[1, 0])
         ruler['dimension_intent'] = '1d_only'
         meta = dict(scale_calibration=scale.calibration_to_json_value(ruler), fps=25)
-        data, meta['metric_coordinate_contract'] = registered_annotation_rows(rows,meta)
+        data, meta['metric_coordinate_contract'] = registered_annotation_rows(rows, meta)
+        unverified = normalize_rows(rows.assign(**data), meta, 'test', Path('ruler.csv'))
+        self.assertTrue(unverified.ruler_velocity_cm_s.isna().all())
+        data, meta['metric_coordinate_contract'] = registered_annotation_rows(rows, meta, confirmed_cfr_fps=25)
         result = normalize_rows(rows.assign(**data),meta,'test',Path('ruler.csv')).set_index(['class','frame'])
         self.assertAlmostEqual(result.loc[('bee',2),'ruler_velocity_cm_s'],25.)
         self.assertAlmostEqual(result.loc[('hornet',2),'ruler_velocity_cm_s'],-25.)
@@ -311,7 +314,7 @@ class ContractTests(unittest.TestCase):
         ruler = scale.ruler_line_calibration(line, positive_direction_px=[1, 0])
         ruler['dimension_intent'] = '1d_only'
         meta['scale_calibration'] = scale.calibration_to_json_value(ruler)
-        data, meta['metric_coordinate_contract'] = registered_annotation_rows(rows, meta)
+        data, meta['metric_coordinate_contract'] = registered_annotation_rows(rows, meta, confirmed_cfr_fps=20)
         result = normalize_rows(rows.assign(**data), meta, 'test', Path('x'))
         np.testing.assert_allclose(result.ruler_s_cm, [1., 3., 4.])
         np.testing.assert_allclose(result.ruler_velocity_cm_s.iloc[1:], [40., 20.])
@@ -355,12 +358,12 @@ class MigrationTests(unittest.TestCase):
                                        info_video=dict(size=[150, 100], fps=25, total_frames=3)))
         self.assertEqual(report['status'], 'equivalent')
         self.assertEqual(report['candidate']['camera_anchor_keyframes'], camera)
-        scale_v2 = report['candidate']['scale_calibration']
-        self.assertEqual(scale_v2['uniform_basis'], 'inherited_legacy_uniform')
-        self.assertEqual(scale_v2['lines'], old['lines'])
+        converted = report['candidate']['scale_calibration']
+        self.assertEqual(converted['uniform_basis'], 'inherited_legacy_uniform')
+        self.assertEqual(converted['lines'], old['lines'])
         self.assertIn('camera_coordinates_changed', report['camera_review_issues'])
         pts = np.array([[0., 0.], [20., 80.], [140., 35.]])
-        np.testing.assert_allclose(scale.pixels_to_metric(old, pts), scale.pixels_to_metric(scale_v2, pts))
+        np.testing.assert_allclose(scale.pixels_to_metric(old, pts), scale.pixels_to_metric(converted, pts))
         variable = dict(old, type='projective_1d', lines=[dict(line, points=[[10,10], [60,10], [110,10]],
                        lengths_cm=[dict(segment=0, cm=3.), dict(segment=1, cm=7.)])])
         self.assertNotEqual(inspect_revision(dict(scale_calibration=variable, info_video=dict(size=[150, 100])))['status'], 'equivalent')
@@ -464,7 +467,7 @@ class DocumentationTests(unittest.TestCase):
         import json
         from pathlib import Path
         root = Path(__file__).resolve().parents[1]
-        for chapter, keys in [('09', ['Ruler 1D', 'Ruler-based 2D', 'Local field', 'Geometry revision']),
+        for chapter, keys in [('09', ['Ruler 1D', 'Ruler-based 2D', 'Local field', 'Review Scale']),
                               ('10', ['Camera review settings', 'bounded_hold', 'source_fallback', 'PTS']),
                               ('11', ['${origin}', 'direction_px']),
                               ('16', ['metric_quality', 'registered_origin', 'cm_along_ruler', 'geometry_time_us'])]:
@@ -473,7 +476,7 @@ class DocumentationTests(unittest.TestCase):
                 for key in keys:
                     self.assertIn(key, text, (chapter, lang, key))
         translations = json.loads((root / 'translations/zh_CN.json').read_text('utf8'))[1]
-        for label in ('Camera review settings', 'Geometry revision', 'Ruler 1D', 'Ruler-based 2D', 'Local field',
+        for label in ('Camera review settings', 'Review Scale', 'Ruler 1D', 'Ruler-based 2D', 'Local field',
                       'Review 2D fit', 'ROI model disagreement', 'Expanded Camera preview exceeds the pixel budget.'):
             self.assertTrue(translations.get(label), label)
 

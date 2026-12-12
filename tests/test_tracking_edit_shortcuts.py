@@ -68,8 +68,7 @@ class TrackingEditShortcutTests(unittest.TestCase):
     def test_scale_floating_editors_retain_selected_text_and_native_button_space(self):
         from PySide6.QtWidgets import QPushButton
         w=self.w;w.show();QTest.qWait(5)
-        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
-        w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+        w.show_calibration_page(w.scale_tab_widget)
         w.scale_edit_active=True
         w.scale_pending_bars=[dict(id='a',points=[[10,10],[80,10]],lengths_cm=[10.]),
                               dict(id='b',points=[[10,10],[10,80]],lengths_cm=[10.])]

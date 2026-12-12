@@ -159,6 +159,7 @@ class TrackingInteractiveTests(unittest.TestCase):
         self.window.idle_layer_cache_check.blockSignals(True)
         self.window.idle_layer_cache_check.setChecked(False)
         self.ctrl.cancel()
+        self.window.remember_project_display_styles()
         self.window.session.dirty = False
         self.window.close()
         self.app.processEvents()

@@ -809,7 +809,7 @@ class EditInteractionFollowupTests(unittest.TestCase):
         w.change_continuous_check.setChecked(True)
         w.apply_change_btn.setChecked(True)
         w.edit_tabs.setCurrentWidget(w.interpolate_tab_widget)
-        w.command_mode_tabs.setCurrentWidget(w.camera_tab_widget)
+        w.show_calibration_page(w.camera_tab_widget)
         w.selected_camera_anchor_index = 0
         with patch.object(w, 'submit_change_edit', return_value=True) as submit, \
              patch.object(w, 'add_camera_motion_keyframe') as camera:

@@ -655,6 +655,24 @@ class BoutlistMetadataTests(unittest.TestCase):
         fake.current_marker_boutlist_fields = lambda: OperationsFileMixin.current_marker_boutlist_fields(fake)
         return fake
 
+    def test_imported_scalar_becomes_a_saved_uniform_model(self):
+        from ui.operations.match import OperationsMatchMixin
+        from core.scale_calibration import UNIFORM_SCALE
+
+        fake = self.sync_engine({'scale_px_per_cm': 25}, 20.)
+        with patch('ui.operations.metadata.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes), \
+             patch('ui.operations.metadata.QMessageBox.critical') as failed:
+            OperationsMetadataMixin.sync_markers_from_boutlist(fake)
+        failed.assert_not_called()
+        self.assertEqual(fake.session.scale_calibration['geometry_engine_version'], UNIFORM_SCALE)
+        self.assertEqual(fake.session.scale_calibration['mean'], 25.)
+
+        manual = SimpleNamespace(session=V5AnnotationSession())
+        OperationsMatchMixin.apply_manual_spatial_metadata(manual, {'scale_px_per_cm': 32})
+        self.assertEqual(manual.session.scale_calibration['geometry_engine_version'], UNIFORM_SCALE)
+        self.assertEqual(manual.session.metadata['scale_calibration']['mean'], 32.)
+        self.assertTrue(manual.session.metadata['scale_calibration']['fit_result_version'])
+
     def test_sync_ignores_bare_scale_and_absent_disabled_fields(self):
         fake = self.sync_engine({'scale_px_per_cm': 99, 'capture_frame': 2}, spatial_scale())
         original = calibration_to_json_value(fake.session.scale_calibration)
@@ -790,6 +808,8 @@ class BoutlistMetadataTests(unittest.TestCase):
             self.assertEqual(w.session.working_analysis_end_frame, 6)
             self.assertEqual(w.session.working_capture_frame, 5)
             self.assertEqual(w.session.scale_px_per_cm, 12)
+            self.assertEqual(w.session.scale_calibration['type'], 'uniform')
+            self.assertTrue(w.session.scale_calibration['fit_result_version'])
             self.assertEqual((w.session.working_hive_x_px, w.session.working_hive_y_px), (42, 24))
             self.assertTrue(w.camera_motion_enable_check.isChecked())
             self.assertEqual(w.session.working_info_events, events)

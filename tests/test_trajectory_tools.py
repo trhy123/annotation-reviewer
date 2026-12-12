@@ -878,7 +878,7 @@ class TrajectoryGuiTests(unittest.TestCase):
     def test_camera_page_switch_retains_preview_and_alt_click_does_not_mark(self):
         self.start_camera()
         buffer=self.ctrl.buffer
-        self.window.command_mode_tabs.setCurrentWidget(self.window.camera_tab_widget)
+        self.window.show_calibration_page(self.window.camera_tab_widget)
         self.assertIs(self.ctrl.buffer,buffer)
         self.window.command_mode_tabs.setCurrentWidget(self.panel)
         self.mouse(QEvent.Type.MouseButtonPress,70,80,Qt.KeyboardModifier.AltModifier)

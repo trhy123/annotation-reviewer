@@ -533,6 +533,7 @@ class SettingsRoundtripTests(unittest.TestCase):
             try:
                 yield window
             finally:
+                window.remember_project_display_styles()
                 window.session.dirty = False
                 window.close()
                 window.deleteLater()

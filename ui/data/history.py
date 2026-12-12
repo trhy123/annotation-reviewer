@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QWidget
 from matching.manual_binding_model import ManualBindingModel
 from dataclasses import replace
 from pathlib import Path
+from core.camera_geometry import INTEGER_CAMERA
 from core.reviewer_core import EditCommand
 from core.reviewer_core import contiguous_ranges
 from core.reviewer_core import display_track_id
@@ -1118,7 +1119,7 @@ class DataHistoryMixin(PendingChangesMixin):
         self.camera_anchor_count = max(1, min(8, safe_int(snapshot.get("camera_anchor_count"), self.camera_anchor_count) or self.camera_anchor_count))
         self.camera_anchor_names = list(snapshot.get("camera_anchor_names", []))
         self.camera_motion_model = snapshot.get("camera_motion_model", "auto")
-        self._camera_geometry_version = snapshot.get('camera_geometry_version', 'reviewer-integer-v1')
+        self._camera_geometry_version = snapshot.get('camera_geometry_version', INTEGER_CAMERA)
         self._camera_review_settings = copy.deepcopy(snapshot.get('camera_review_settings'))
         self._camera_geometry_reference_frame = snapshot.get('camera_geometry_reference_frame')
         self.active_camera_anchor_index = max(0, min(int(snapshot.get("active_camera_anchor_index", 0) or 0), int(self.camera_anchor_count) - 1))
@@ -1221,6 +1222,8 @@ class DataHistoryMixin(PendingChangesMixin):
                 and entry["_default_rank"] <= rank]
 
     def _undo_once(self) -> bool:
+        if self.scale_edit_active and self.scale_calibration_page_visible():
+            return self.undo_scale_draft()
         candidates: list[tuple[str, int, int, str]] = []
         if self.session.commands:
             command = self.session.commands[-1]
@@ -1267,6 +1270,8 @@ class DataHistoryMixin(PendingChangesMixin):
         return False
 
     def _redo_once(self) -> bool:
+        if self.scale_edit_active and self.scale_calibration_page_visible():
+            return self.undo_scale_draft(redo=True)
         candidates: list[tuple[str, int, int, str]] = []
         if self.session.redo_commands:
             command = self.session.redo_commands[-1]

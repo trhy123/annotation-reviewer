@@ -1,4 +1,5 @@
 from __future__ import annotations
+from core.display_settings import PROJECT_DISPLAY_STYLE_KEY
 from app.i18n import tr, join_text
 from ui.file_picker import get_open_file_name
 from ui.help_text import help_message, set_help, input_value_tip
@@ -33,7 +34,7 @@ from core.reviewer_core import bout_identifier
 from core.reviewer_core import read_boutlist
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int, ranges_to_text
-from core.scale_calibration import calibration_mean_scale
+from core.scale_calibration import calibration_mean_scale, declared_uniform_scale
 from core.scale_calibration import calibration_to_json_value
 from core.scale_calibration import compact_json as compact_scale_json
 from typing import Any
@@ -1495,6 +1496,12 @@ class OperationsFileMixin:
             undo_state = loaded.loaded_undo_state
             loaded.loaded_undo_state = None
             opening_meta = dict(resolved_meta)
+            scale_saved = bool({'scale_calibration', 'scale_px_per_cm'} & annotation_meta.keys())
+            if not scale_saved:
+                # A Boutlist default belongs to the opening baseline, not an edit to the file.
+                ratio = opening_meta.get('scale_calibration', opening_meta.get('scale_px_per_cm'))
+                if type(ratio) in (int, float) and math.isfinite(ratio) and ratio > 0:
+                    opening_meta['scale_calibration'] = calibration_to_json_value(declared_uniform_scale(ratio))
             explicit_points = {}
             if undo_state is not None and metadata_override:
                 from app.config import boutlist_values_equal
@@ -1613,6 +1620,7 @@ class OperationsFileMixin:
                 self._camera_timeline_last = copy.deepcopy(self.camera_motion_keyframes)
             self._undo_focus_snapshots.update({widget: (record[0], self.undo_widget_text(widget), {})
                                                for widget, record in self._undo_focus_snapshots.items()})
+            self.restore_project_display_styles()
             loaded._saved_project_state = self.capture_project_state(frozen=True)
             self.update_history_table()
             self.cache_loaded_ids_summary(loaded)
@@ -1632,8 +1640,7 @@ class OperationsFileMixin:
             self.update_window_title()
             self.statusBar().showMessage(tr('Loaded annotations: {v0} | {v1} {v2}', v0=(path.name), v1=(self.metadata_summary()), v2=(video_note)))
             self.show_metadata_conflicts(resolved_meta, alternative_meta, annotation_meta, {**bout_record, **bout_meta})
-            self.inspect_geometry_revision(path, scale_saved=bool(
-                {'scale_calibration', 'scale_px_per_cm'} & annotation_meta.keys()))
+            self.inspect_geometry_revision(path, scale_saved=scale_saved)
             QTimer.singleShot(250, lambda: self.schedule_recovery_snapshot("csv-loaded") if isValid(self) else None)
         except InterruptedError:
             return
@@ -1659,29 +1666,27 @@ class OperationsFileMixin:
         # Keep the original snapshot as a reversible choice, and review new evidence afresh.
         if isinstance(saved, dict) and saved.get('previous'):
             report['previous'] = saved['previous']
-            report['activated'] = saved.get('activated', bool(saved.get('revision')))
+            report['activated'] = (saved.get('activated', bool(saved.get('revision')))
+                                   and report['status'] not in ('legacy', 'equivalent') and not report.get('issues'))
             report['source'] = saved.get('source')
             if report['status'] == 'current':
                 report['status'] = 'review'
         self.session.geometry_revision = report
         self.session.geometry_revision_source = report.get('source')
-        self.geometry_revision_button.setEnabled(report['status'] != 'current')
+        self._pending_geometry_review = None
         if report['status'] == 'equivalent' and not report.get('activated'):
-            if scale_saved:
-                self.activate_equivalent_geometry()
-        elif report['status'] != 'current' and not report.get('activated') and self.isVisible():
-            key = self.geometry_review_settings_key()
-            if not self.settings.value(key, False, type=bool):
-                self.show_geometry_revision()
+            self.activate_equivalent_geometry()
+        elif report['status'] != 'current' and not report.get('activated'):
+            self._pending_geometry_review = report
+            self.present_pending_geometry_review()
 
-    def geometry_review_settings_key(self):
-        from core.annotation_geometry import geometry_fingerprint
-
-        return 'geometry/review_later/' + geometry_fingerprint([
-            str(self.session.annotation_path), self.geometry_review_key()])
-
-    def remember_geometry_review_later(self):
-        self.settings.setValue(self.geometry_review_settings_key(), True)
+    def present_pending_geometry_review(self):
+        report = getattr(self, '_pending_geometry_review', None)
+        if report is None or not self.isVisible():
+            return
+        self._pending_geometry_review = None
+        if report is getattr(self.session, 'geometry_revision', None) and not report.get('activated'):
+            self.show_geometry_revision()
 
     def activate_equivalent_geometry(self):
         report = getattr(self.session, 'geometry_revision', None)
@@ -1693,7 +1698,15 @@ class OperationsFileMixin:
     def show_geometry_revision(self):
         report = getattr(self.session, 'geometry_revision', None)
         if report:
-            return self.open_geometry_review('saved', report=report)
+            mode = 'saved'
+            if not report.get('activated') and report.get('issues'):
+                from ui.scale_review_state import saved_scale_mode
+                candidate = (report.get('candidate') or {}).get('scale_calibration')
+                if candidate and candidate != report['previous'].get('scale_calibration'):
+                    mode = saved_scale_mode(candidate)
+                elif any(key in report['issues'] for key in ('confirm_local_field_domain', 'confirm_measurement_roi')):
+                    mode = saved_scale_mode(candidate)
+            return self.open_geometry_review(mode, report=report)
 
     def apply_geometry_revision(self, *, sync_boutlist=True):
         report = self.session.geometry_revision
@@ -1739,7 +1752,7 @@ class OperationsFileMixin:
         params = dict(scale_calibration=scale, scale_px_per_cm=mean if math.isfinite(mean) else None)
         if geometry_change:
             params['geometry_change'] = geometry_change
-        command = EditCommand('set_scale_calibration', params, note='Geometry revision' if report else 'Scale calibration')
+        command = EditCommand('set_scale_calibration', params, note='Scale calibration')
         applied = self.confirm_and_apply(command, confirm=False, sync_boutlist=sync_boutlist)
         if applied and self.scale_edit_active:
             self.finish_scale_edit_ui()
@@ -1958,8 +1971,7 @@ class OperationsFileMixin:
         self.clear_cross_file_undo_history()
         self.reset_project_camera_controls()
         self.session._saved_project_state = self.capture_project_state(frozen=True)
-        self.id_color_overrides.clear()
-        self.manual_id_color_overrides.clear()
+        self.restore_project_display_styles()
         self.persistent_trail_ids.clear()
         self.persistent_before_trail_ids.clear()
         self.persistent_after_trail_ids.clear()
@@ -2132,6 +2144,7 @@ class OperationsFileMixin:
     def confirm_save_if_dirty(self, action_text: str) -> bool:
         if not self.finish_tracking():
             return False
+        self.remember_project_display_styles()
         if self.session.dirty:
             answer = QMessageBox.question(
                 self,
@@ -2163,6 +2176,7 @@ class OperationsFileMixin:
         height = self.session.height
         boutlist_path = self.session.boutlist_path
         video_metadata = dict(self.session.metadata)
+        video_metadata.pop(PROJECT_DISPLAY_STYLE_KEY, None)
         session_metadata_fields = {
             "base_scale_px_per_cm": self.session.base_scale_px_per_cm,
             "scale_px_per_cm": self.session.scale_px_per_cm,
@@ -2210,6 +2224,7 @@ class OperationsFileMixin:
         self.set_manual_metadata_controls({})
         self.set_manual_alignment_controls(ManualAlignment())
         self.session._saved_project_state = self.capture_project_state(frozen=True)
+        self.restore_project_display_styles()
         self.manual_binding_model.clear()
         self.manual_match_df = pd.DataFrame()
         self.manual_match_overrides = {}
@@ -2542,7 +2557,7 @@ class OperationsFileMixin:
         elif Path(out_path).suffix.lower() not in {'.sqlite', '.sqlite3', '.db'}:
             out_path += '.sqlite'
         if self.session.is_geometry_revision_source(out_path):
-            QMessageBox.warning(self, tr('Geometry revision'), tr('Choose a new file for the geometry revision.'))
+            QMessageBox.warning(self, tr('Review Scale'), tr('Choose a separate file for the reviewed calibration.'))
             return
         if target_only and self.session.is_protected_segment_target(out_path):
             QMessageBox.warning(self, tr('Save failed'), tr('Save the selected ranges to a separate file.'))
@@ -2619,9 +2634,13 @@ class OperationsFileMixin:
                       and clock['video_sample_sha256'] != old_clock['video_sample_sha256']):
                     source_clock_fields['geometry_timeline'] = None
             match_fields = self.saved_match_metadata()
+            display_styles = self.remember_project_display_styles()
             saved_project_state = self.capture_project_state(frozen=True)
             saving_document = getattr(saving_session, '_document_generation', 0)
             save_source = copy.copy(saving_session)
+            if not csv_export:
+                saved_project_state[1][PROJECT_DISPLAY_STYLE_KEY] = display_styles
+                save_source.metadata = {**saving_session.metadata, PROJECT_DISPLAY_STYLE_KEY: display_styles}
             save_source._save_command_signatures = {}
             save_state = self.compact_save_check.checkState()
             compact_save = csv_export or save_state == Qt.CheckState.Checked
@@ -2859,6 +2878,10 @@ class OperationsFileMixin:
                 if raw_choice.get('raw_cache'):
                     saving_session.metadata.update(raw_cache=str(Path(result[0]).resolve()), raw_storage='embedded')
                 saving_session._saved_project_state = saved_project_state
+                self.update_saved_display_style_settings(display_styles['global'])
+                if self._current_project_display_styles == display_styles:
+                    saving_session.metadata[PROJECT_DISPLAY_STYLE_KEY] = display_styles
+                self.refresh_settings_dirty_state()
             self.update_window_title()
             finish_save_ui()
             thread.quit()

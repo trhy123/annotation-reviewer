@@ -31,18 +31,18 @@ Click the `【`, `】`, or `↑` timeline marker to navigate to an analysis boun
 | End | `analysis_end_frame` | Last included frame of the analysis interval. Choose it for the analysis objective and check its relation to Capture. With the first End unset, the range may use Capture or, if Capture is empty, the end of the video. |
 | Capture | `capture_frame` | First frame in the successful sequence when the capturing hornet makes actual contact with the honeybee and then restrains and removes it. Review the subsequent frames to distinguish this contact from unsuccessful approaches or earlier brief contact. Match can also use this frame for manual trajectory alignment. |
 | Origin | `origin` | Coordinate origin for Axis, recorded in source-image pixels with its placement frame. Its position is editable with Set or manual input. Its definition is fixed and the axes indicate its location. |
-| Hive | `hive` | Reference position of the hive entrance for review and comparison with experimental coordinates. It follows Origin and its placement frame by default. Set Hive separately when the positions differ. Its symbol is configurable in Types. |
+| Hive | `hive` | Location of the hive entrance. Set its symbol in Types. |
 | Captor | `captor_id_at_capture` | Box ID of the hornet that successfully makes the capture. Check its identity in frames around Capture, particularly where other hornets are nearby or IDs may have swapped. |
 | Victim | `victim_id_at_capture` | Box ID of the honeybee captured at Capture. Follow the contact, restraint, and removal sequence to confirm the same individual. |
 | Notes | `review_notes` | Facts that affect analysis or later review, such as an unobserved onset, uncertain identity after occlusion, a trajectory gap, or abnormal image quality. |
 
-Origin is the project's only coordinate origin and the origin of its only Axis. All target positions, trajectories, Grid geometry, spatial statistics and registered exports are Origin-relative. Hive and other fixed Reference Markers are not coordinate origins.
+Origin sets the zero point for the axes. Targets, trajectories, the grid and reference markers share these coordinates.
 
-Hive defaults to `${origin}` and follows Origin's position and observation frame. If the hive entrance is not at Origin, unlink it and place Hive independently in a clear frame. Enter `${origin}` in Hive's value to restore the default reference. Other fixed Reference Markers are peers of Hive: by default they record position only; they may use `${origin}` to coincide with Origin or be independently placed on a fixed scene feature. A reference marker never creates another Axis or coordinate system.
+Place a coordinate marker on a fixed feature. Enter `${origin}` as its value to follow the position and observation frame of Origin.
 
-If a bearing relative to a reference marker is needed, add an optional **Direction** line to that marker. Enter the direction-line endpoint in `direction_px`; leave it blank to record position only. The direction line is only a bearing reference for that marker. It does not change the global X/Y axes or target coordinates. Relative distance and bearing are calculated from the target and reference marker positions in the same Origin coordinate system.
+Select a placed coordinate marker such as a platform endpoint, click **Direction** and enter the endpoint as integer pixels `x, y` on the current picture. Leave the field blank to clear it. The record includes `direction_px` and the endpoint frame. The button is disabled for Origin, references, frame values and IDs. Analysis maps both points to the same plane and computes the reference bearing from the line joining them. This leaves the global axes unchanged. The Direction control in Scale assigns a bar to angle constraints.
 
-With Camera compensation enabled, Origin, Hive and other reference markers are registered from their own source observations into the project's common Camera reference space. After Camera changes, re-register from the original observations; do not treat a reference marker as a new coordinate origin.
+With Camera compensation enabled, Origin and other reference markers are registered from their own source observations into the project's common Camera reference space. After Camera changes, re-register from the original observations; do not treat a reference marker as a new coordinate origin.
 
 If the project uses the verification field `left_censored`, use false when the actual onset was fully observed and true when the interaction had already begun. Judge this from the video. The first detection, entry direction, and distance from the image edge do not establish onset. Assess whether the starting conditions qualify as an undisturbed baseline separately.
 
@@ -65,18 +65,18 @@ For a Coordinate or Box ID row with configurable style, click **Style** or doubl
 
 You can also enter characters and short labels such as `+`, `×`, `★`, `H`, or `Hive`. Those are drawn with the system font, so the available glyphs depend on the font. The analysis boundaries and Capture have fixed timeline symbols `【`, `】`, and `↑`, which also appear in the style preview.
 
-### 11.3.2 Use Origin, Hive and direction observations together
+### 11.3.2 Set the origin, a reference marker and its direction
 
 1. In **Edit → Markers**, set **Origin** at a stable point on the measurement plane. Enable **Axis** in Display. A point outside the measurement rectangle can still be (0, 0) on a valid projection branch.
-2. Leave **Hive** referencing Origin when they coincide. Otherwise set Hive to the actual entrance in a clear frame and verify that the axis stays at Origin.
-3. Add other fixed Reference Markers in **Types**, such as a platform edge. They record position by default. If a bearing relative to the platform edge is needed, add an optional direction line when its endpoint is clearly visible. The line is only a bearing reference and does not create another coordinate system. Step through the frames to check it and verify `direction_status` in the export.
-4. Move Origin, observe how all global target and marker coordinates change, then undo. Pair distances should remain stable under the same geometry. When changing Origin or the Camera reference frame in a historical project, create a new geometry revision and save a separate SQLite while retaining the original coordinate contract.
+2. In **Types**, add a coordinate marker for the left end of a platform. Place and confirm it in a clear frame.
+3. Select the marker and click **Direction**. If the platform runs from (100, 200) to (300, 200), enter `300, 200` to measure bearings relative to its left-to-right direction. Analysis uses both registered endpoints. Check `direction_status` in the export.
+4. Move Origin, observe the change in global coordinates, then undo. Pairwise distances in one frame should stay constant under the same calibration.
 
 ## 11.4 Standard Procedure
 
 1. **Correct key subjects' annotations.** Review the sequence, confirm the hornet and honeybee identities, and fix missing or duplicate boxes and ID switches before recording role IDs.
 2. **Record the interval and Capture.** On each relevant frame, select Start, Capture, or End, click Set, and confirm. Determine Capture frame by frame, then set End to the last frame included in the analysis. For separate intervals, use **Add range** in Types and fill both boundaries of each numbered pair.
-3. **Record subject IDs and spatial references.** At Capture, select Captor or Victim, click Set, select the correct box, click Apply, and confirm. Pick a frame with a recognizable background feature to place Origin. If the hive entrance is elsewhere, place Hive independently.
+3. **Record subject IDs and spatial references.** At Capture, select Captor or Victim, click Set, select the correct box, click Apply, and confirm. Pick a frame with a recognizable background feature to place Origin.
 4. **Verify the records.** Click the column headers to check navigation, subject identities, and positions. If the camera moves, check that the coordinate markers still align with the same background feature on distant frames. When further review is needed, check both key subjects' trajectories, missed boxes or drift for low, peripheral, or isolated honeybees, and the presence and behavior of other hornets.
 5. **Document, synchronize, and save.** Enter any uncertainties in Notes. Use **Verify** in Display → Others → Save for configured review questions. Confirm the Boutlist row, use **Sync → To** as needed, and save the annotation file. See [Basic Operations](01_Basic_Operations.md) for save modes and export ranges.
 

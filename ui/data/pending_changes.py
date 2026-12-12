@@ -7,6 +7,7 @@ from itertools import zip_longest
 from app.config import boutlist_field_text
 from app.i18n import tr
 from core.boutlist_fields import MATCH_ALIGNMENT_FIELDS
+from core.display_settings import PROJECT_DISPLAY_STYLE_KEY
 from core.markers import HIVE_REFERENCE, analysis_boundary, analysis_boundary_key, reference_key, validate_marker_reference
 from core.reviewer_core import EditCommand
 from ui.widgets import QMessageBox
@@ -167,6 +168,8 @@ class PendingChangesMixin:
         )
         if session.working_track_labels:
             metadata['track_labels'] = dict(session.working_track_labels)
+        if PROJECT_DISPLAY_STYLE_KEY in session.metadata:
+            metadata[PROJECT_DISPLAY_STYLE_KEY] = session.metadata[PROJECT_DISPLAY_STYLE_KEY]
         actions = {command_key(command): command for command in session.commands}
         actions.update({event_key(event): dict(event) if frozen else event
                         for event in self.manual_history_entries
@@ -187,7 +190,7 @@ class PendingChangesMixin:
         old_actions, before = saved
         actions, after = self.capture_project_state()
         fields = {key: (before.get(key), after.get(key)) for key in sorted(before.keys() | after.keys())
-                  if before.get(key) != after.get(key)}
+                  if key != PROJECT_DISPLAY_STYLE_KEY and before.get(key) != after.get(key)}
         # Working marker edits may materialize the legacy Origin/Hive defaults.
         old_markers, new_markers = marker_values(before), marker_values(after)
         marker_keys = (before.get("markers") or {}).keys() | (after.get("markers") or {}).keys()
@@ -214,6 +217,8 @@ class PendingChangesMixin:
             if scope is None or fields.keys() & scope:
                 pending_history[key] = action
         reason = "Continuous position edit in progress" if getattr(self, "_continuous_steps", ()) else ""
+        if not reason and before.get(PROJECT_DISPLAY_STYLE_KEY) != after.get(PROJECT_DISPLAY_STYLE_KEY):
+            reason = "Display styles changed"
         return pending_actions, pending_history, fields, reason
 
     def pending_restore_items(self, fields):

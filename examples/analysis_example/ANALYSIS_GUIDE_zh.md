@@ -309,7 +309,7 @@ python -m pytest -q
 | --- | --- |
 | `demo_pause.csv` 及配套 JSON | 停驻后移动，配套文件注明源时间列的合成证据。 |
 | `demo_gap.sqlite` | 第 5 帧短缺口修复并标记来源，第 9–11 帧的长缺口保持断链。 |
-| `demo_geometry.sqlite` | 保存的 Affine Scale、具有平移/旋转/缩放的 Camera、Origin、随 Origin 的 Hive 和独立参考点。逐画面 VFR PTS 优先于名义 50 FPS。8 个位置中纳入 6 个，3 个有效步长共 11 cm、0.20 s，均速 55 cm/s。 |
+| `demo_geometry.sqlite` | 保存的 Affine Scale、具有平移/旋转/缩放的 Camera、Origin 和独立参考点。逐画面 VFR PTS 优先于名义 50 FPS。8 个位置中纳入 6 个，3 个有效步长共 11 cm、0.20 s，均速 55 cm/s。 |
 | `demo_geometry.csv` 及配套 JSON | 同一几何案例的注册 CSV。可用 `python demo_geometry.py --input inputs/demo_geometry.csv` 验证。统计时只选该样本的一种文件格式。 |
 | `demo_ruler.sqlite` | 显式沿尺一维，路程 3 cm、反向一次。名义时钟无证据，时长和速度留空。 |
 
@@ -382,6 +382,6 @@ print(ruler.loc[ruler.point_valid, ["frame", "ruler_s_cm"]])
 - `metric_status=extrapolated` 表示模型能计算域外坐标。默认排除这些行。按研究计划进行敏感性分析时，可显式启用 `include_extrapolated` 并报告纳入分母。
 - `camera_unregistered`、`invalid_scale_projection` 等状态表示相应测量不可用。在这些观测处断开轨迹，计算速度时保留缺口。
 
-`metric_quality` 描述模型的证据和假设，例如 `conditional_plane`、`exploratory_local_field` 或 `legacy_local_field`。当保存模型的映射有效且指标维度适用时可继续分析，并在报告中保留质量标签和假设说明。
+`metric_quality` 描述模型的证据和假设，例如 `conditional_plane` 或 `exploratory_local_field`。当保存模型的映射有效且指标维度适用时可继续分析，并在报告中保留质量标签和假设说明。
 
-所有二维全局坐标共用一个 Origin。计算相对距离与方位时，在同一坐标系中用目标坐标减去 Hive 或其他参考点的坐标。
+所有二维全局坐标共用一个 Origin。计算相对距离与方位时，在同一坐标系中用目标坐标减去 参考点的坐标。

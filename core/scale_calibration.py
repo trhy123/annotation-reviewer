@@ -37,6 +37,9 @@ FIT_ANGLE_DEG_TOL = 0.5
 HOMOGRAPHY_IMPROVEMENT_RATIO = 0.80
 LM_MAX_ITER = 80
 _INPUT_TO_SCALE = "input_to_scale_px"
+UNIFORM_SCALE = 'uniform-v2'
+PLANAR_SCALE = 'plane-v2'
+RULER_PLANE = 'restricted-ruler-v2'
 FIXED_LOCAL_FIELD = 'fixed-local-field-v2'
 RULER_LINE = 'ruler-line-v2'
 SCALE_EVIDENCE = 'scale-evidence-v2'
@@ -46,7 +49,7 @@ ANALYSIS_CROSS_AXIS = 'analysis_compatibility_default_equal_cross_axis'  # histo
 UPGRADE_CROSS_AXIS = 'upgrade_default_equal_cross_axis'
 CONFIRMED_CROSS_AXIS = 'user_confirmed_equal_cross_axis'
 MEASURED_CROSS_AXIS = 'measured_cross_axis'
-SCALE_REVIEW_VERSIONS = {'uniform-v2', FIXED_LOCAL_FIELD, RULER_LINE, SCALE_EVIDENCE, 'plane-v2', 'restricted-ruler-v2'}
+SCALE_REVIEW_VERSIONS = {UNIFORM_SCALE, FIXED_LOCAL_FIELD, RULER_LINE, SCALE_EVIDENCE, PLANAR_SCALE, RULER_PLANE}
 
 
 class _DerivedCalibration(dict):
@@ -1552,7 +1555,7 @@ def load_saved_calibration(value, fallback_scale_px_per_cm=math.nan):
             matrix = np.asarray(out.get('matrix_px_to_cm', out.get('matrix')), dtype=float).reshape(3, 3)
             if not np.isfinite(matrix).all() or np.linalg.matrix_rank(matrix) != 3:
                 return None
-            if out.get('geometry_engine_version') in {'plane-v2', 'restricted-ruler-v2'}:
+            if out.get('geometry_engine_version') in {PLANAR_SCALE, RULER_PLANE}:
                 _measurement_polygon(out.get('measurement_roi_px'))
         except (TypeError, ValueError):
             return None
@@ -1624,6 +1627,11 @@ def _json_numbers(value):
     return copy.deepcopy(value)
 
 
+def declared_uniform_scale(value: float) -> dict[str, Any]:
+    return dict(type='uniform', mean=float(value), geometry_engine_version=UNIFORM_SCALE,
+                uniform_basis='user_declared_uniform')
+
+
 def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) -> float | dict[str, Any] | None:
     if isinstance(value, _DerivedCalibration):
         return value
@@ -1663,7 +1671,7 @@ def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) 
         space = str(value.get("space", DEFAULT_SPACE) or DEFAULT_SPACE)
         if space not in VALID_SPACES:
             space = DEFAULT_SPACE
-        if engine == 'uniform-v2':
+        if engine == UNIFORM_SCALE:
             mean = _finite_float(value.get('mean'))
             if not math.isfinite(mean) or mean <= 0:
                 return None
@@ -1692,7 +1700,7 @@ def normalize_calibration(value: Any, fallback_scale_px_per_cm: Any = math.nan) 
         # Preserve explicit matrix models as authoritative, while retaining all
         # raw lines/constraints used to create them.
         matrix = value.get("matrix_px_to_cm", value.get("matrix"))
-        if engine in {'plane-v2', 'restricted-ruler-v2'}:
+        if engine in {PLANAR_SCALE, RULER_PLANE}:
             try:
                 _measurement_polygon(value.get('measurement_roi_px'))
             except (TypeError, ValueError):
@@ -1880,8 +1888,8 @@ def calibration_metric_evidence(value):
     data = cal if isinstance(cal, dict) else {}
     version = data.get('geometry_engine_version', 'legacy-scale-v1')
     quality = {
-        'plane-v2': 'plane_constraints_compatible',
-        'restricted-ruler-v2': 'conditional_plane',
+        PLANAR_SCALE: 'plane_constraints_compatible',
+        RULER_PLANE: 'conditional_plane',
         FIXED_LOCAL_FIELD: 'exploratory_local_field',
         RULER_LINE: 'longitudinal_only',
         SCALE_EVIDENCE: 'observations_only',
@@ -2257,12 +2265,12 @@ def fit_planar_calibration(bars, constraints, *, pixel_corners, click_sigma_px=1
     diag.update({k: v for k, v in result.items() if k != 'calibration'}, fit_status=result['status'])
     if model == 'uniform':
         result['calibration'] = normalize_calibration(dict(type='uniform', lines=lines, constraints=cons,
-            mean=1. / candidates[model]['matrix_px_to_cm'][0][0], geometry_engine_version='uniform-v2',
+            mean=1. / candidates[model]['matrix_px_to_cm'][0][0], geometry_engine_version=UNIFORM_SCALE,
             fit_engine_version='plane-fit-7512-click-family-v1',
             uniform_basis='measured_multiple_directions', measurement_roi_px=roi.tolist(), diagnostics=diag))
         return result
     result['calibration'] = normalize_calibration(dict(type=model, lines=lines, constraints=cons,
-        matrix_px_to_cm=candidates[model]['matrix_px_to_cm'], geometry_engine_version='plane-v2',
+        matrix_px_to_cm=candidates[model]['matrix_px_to_cm'], geometry_engine_version=PLANAR_SCALE,
         fit_engine_version='plane-fit-7512-click-family-v1',
         measurement_roi_px=roi.tolist(), diagnostics=diag))
     return result
@@ -2575,7 +2583,7 @@ def restricted_ruler_calibration(ruler, *, cross_direction_px, cross_scale_px_pe
     if len(roi) < 3 or not _same_projection_branch(matrix, support, ruler['origin_px']).all():
         raise ValueError('Restricted ruler plane crosses a projective horizon in the requested domain')
     return normalize_calibration(dict(type='homography' if c else 'affine', lines=[ruler['line']],
-        matrix_px_to_cm=matrix.tolist(), geometry_engine_version='restricted-ruler-v2',
+        matrix_px_to_cm=matrix.tolist(), geometry_engine_version=RULER_PLANE,
         measurement_roi_px=roi.tolist(), positive_direction_px=ruler['positive_direction_px'],
         cross_direction_px=cross.tolist(), cross_scale_px_per_cm=cross_scale_px_per_cm,
         cross_scale_reference_px=reference.tolist(), diagnostics=dict(fit_status='assumed_cross_axis',
@@ -2614,7 +2622,7 @@ def fit_directional_scale(lines, measured, constraints, *, pixel_corners, reques
         if c or cross is not None:
             raise ValueError('Measured intervals do not support Uniform.')
         cal = normalize_calibration(dict(type='uniform', mean=ruler['mean'],
-            measurement_roi_px=_measurement_polygon(pixel_corners).tolist(), geometry_engine_version='uniform-v2',
+            measurement_roi_px=_measurement_polygon(pixel_corners).tolist(), geometry_engine_version=UNIFORM_SCALE,
             uniform_basis='confirmed_isotropic'))
     else:
         cal = restricted_ruler_calibration(ruler['ruler_fit'], pixel_corners=pixel_corners, **transverse)

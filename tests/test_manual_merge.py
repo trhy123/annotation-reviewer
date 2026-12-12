@@ -45,9 +45,9 @@ class ManualMergeTests(unittest.TestCase):
     def test_geometry_walkthrough_uses_translated_controls(self):
         _, strings = json.loads((ROOT/'translations/zh_CN.json').read_text(encoding='utf-8'))
         chapter_controls = {
-            '09': ('Add bar', 'Pin bar', 'Review', 'Delete bar', 'Apply selection',
-                   'Keep original', 'Grid coverage', 'Entire canvas'),
-            '10': ('Enable', 'Review', 'Fixed video', 'Fixed canvas'),
+            '09': ('Add bar', 'Review Scale', 'Delete', 'Apply selection',
+                   'Advanced', 'Grid coverage', 'Entire canvas'),
+            '10': ('Enable', 'Review Camera', 'Fixed video', 'Fixed canvas'),
         }
         for number, controls in chapter_controls.items():
             chapter = next((ROOT/'docs/zh').glob(f'{number}_*.md'))

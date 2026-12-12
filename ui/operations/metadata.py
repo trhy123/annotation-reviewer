@@ -30,7 +30,7 @@ from core.scale_calibration import calibration_mean_scale
 from core.scale_calibration import calibration_to_json_value
 from core.scale_calibration import calibration_type
 from core.scale_calibration import compact_json as compact_scale_json
-from core.scale_calibration import normalize_calibration
+from core.scale_calibration import declared_uniform_scale, normalize_calibration
 from typing import Any
 from typing import Iterable
 import json
@@ -196,6 +196,8 @@ class OperationsMetadataMixin:
             )
             incoming_scale = calibration_mean_scale(incoming_calibration, incoming.get("scale_px_per_cm"))
             if 'scale_calibration' in changes and math.isfinite(incoming_scale) and incoming_scale > 0:
+                if isinstance(incoming_calibration, (float, int)):
+                    incoming_calibration = declared_uniform_scale(incoming_scale)
                 self.session.add_command(
                     EditCommand(
                         "set_scale_calibration",

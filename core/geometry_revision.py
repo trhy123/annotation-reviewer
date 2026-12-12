@@ -12,11 +12,12 @@ from pathlib import Path
 
 import numpy as np
 
-from core.camera_geometry import (CAMERA_ENGINE_V2, CAMERA_REVIEW_POLICY, camera_geometry_fingerprint,
+from core.camera_geometry import (FLOAT_CAMERA, CAMERA_REVIEW_POLICY, camera_geometry_fingerprint,
                                   projection_domain_mask, saved_camera_motion, transform_points_homography)
+from core.scale_calibration import UNIFORM_SCALE, PLANAR_SCALE, SCALE_EVIDENCE, _matrix_scale_summary
 from core.scale_calibration import (needs_directional_scale_compatibility, calibration_to_json_value,
-                                    fit_planar_calibration, fixed_local_field, line_metric_fits,
-                                    normalize_calibration, resolve_effective_scale_calibration, ruler_line_calibration)
+                                    fit_planar_calibration, fixed_local_field, line_metric_fits, load_saved_calibration,
+                                    resolve_effective_scale_calibration, ruler_line_calibration)
 
 
 def _inherited_uniform_scale(scale):
@@ -42,7 +43,24 @@ def _inherited_uniform_scale(scale):
     matrix = stored.get('matrix_px_to_cm', stored.get('matrix'))
     if matrix is not None and not np.allclose(matrix, np.diag([1/mean, 1/mean, 1]), rtol=1e-9, atol=1e-12):
         return None
-    return dict(stored, type='uniform', geometry_engine_version='uniform-v2', uniform_basis=basis)
+    return dict(stored, type='uniform', geometry_engine_version=UNIFORM_SCALE, uniform_basis=basis)
+
+
+def saved_plane_with_domain(scale, corners):
+    """Validate the saved coefficients on a declared domain without fitting clicks."""
+    if scale.get('space', 'source') != 'source' or 'input_to_scale_px' in scale:
+        return None
+    plane = load_saved_calibration(dict(scale, geometry_engine_version=PLANAR_SCALE, measurement_roi_px=corners))
+    if plane is None or not projection_domain_mask([plane['matrix_px_to_cm']], corners)[0]:
+        return None
+    if not plane.get('mean'):
+        mean, bounds = _matrix_scale_summary(np.asarray(plane['matrix_px_to_cm']), plane['lines'])
+        if not np.isfinite(mean):
+            return None
+        plane['mean'] = mean
+        if not np.isclose(*bounds):
+            plane['range'] = list(bounds)
+    return calibration_to_json_value(plane)
 
 
 def compare_camera_revision(before, after, frames, corners):
@@ -80,14 +98,25 @@ def inspect_revision(metadata):
     upgrade = active and (camera.get('review') or {}).get('policy') != CAMERA_REVIEW_POLICY
     legacy = bool(scale) and not (isinstance(scale, dict) and scale.get('geometry_engine_version'))
     directional = needs_directional_scale_compatibility(scale)
-    complete_plane = (legacy and isinstance(scale, dict) and scale.get('type') in ('affine', 'homography', 'local_field')
-                      and isinstance(normalize_calibration(scale), dict))
-    legacy = legacy and not complete_plane
+    # Reuse a persisted matrix verbatim. A new domain or a fixed integration
+    # anchor changes the measurement contract and requires explicit review.
+    plane = None
+    if legacy and isinstance(scale, dict) and scale.get('type') in ('affine', 'homography'):
+        if scale.get('measurement_roi_px') is not None:
+            plane = saved_plane_with_domain(scale, scale['measurement_roi_px'])
+        if plane is not None:
+            candidate['scale_calibration'] = plane
+        elif scale.get('matrix_px_to_cm', scale.get('matrix')) is not None:
+            issues.append('confirm_measurement_roi')
+    local_field = (legacy and not directional and isinstance(scale, dict)
+                   and scale.get('type') == 'local_field' and bool(scale.get('lines') or scale.get('bars')))
+    if local_field:
+        issues.append('confirm_local_field_domain')
     if not (legacy or upgrade or directional):
         return report
     corners = [[0, 0], [width, 0], [width, height], [0, height]] if width and height else None
     uniform = _inherited_uniform_scale(scale)
-    if not corners and uniform is None and not directional:
+    if not corners and uniform is None and not directional and plane is None:
         return dict(report, status='legacy', issues=['missing_video_dimensions'])
     if upgrade and (not corners or not camera.get('keyframes')):
         issues.append('missing_video_dimensions' if not corners else 'missing_camera_anchors')
@@ -98,7 +127,7 @@ def inspect_revision(metadata):
                       max_disagreement_px=old_review.get('max_disagreement_px', 2.),
                       timeline=old_review.get('timeline') or metadata.get('geometry_timeline') or dict(fps=video.get('fps')))
         before = saved_camera_motion(camera)
-        revised = dict(camera, geometry_engine_version=CAMERA_ENGINE_V2, review=review,
+        revised = dict(camera, geometry_engine_version=FLOAT_CAMERA, review=review,
                        geometry_reference_frame=getattr(before, 'reference_frame', before.bounds[0]))
         after = saved_camera_motion(revised)
         frames = range(1, int(video.get('total_frames') or before.bounds[1]) + 1)
@@ -112,6 +141,14 @@ def inspect_revision(metadata):
         candidate['camera_anchor_keyframes'] = revised
         if scale and not legacy:
             issues.append('review_scale_binding')
+    if plane is not None or local_field or 'confirm_measurement_roi' in issues:
+        if upgrade:
+            report['camera_candidate'] = candidate['camera_anchor_keyframes']
+            candidate['camera_anchor_keyframes'] = old['camera_anchor_keyframes']
+            report['camera_review_issues'] = [i for i in issues if not i.startswith('confirm_')] or ['review_scale_binding']
+            issues[:] = [i for i in issues if i.startswith('confirm_')]
+        report['status'] = 'equivalent' if plane is not None else 'review'
+        return report
     if upgrade and scale and not legacy and not directional:
         # A complete saved Scale is not a request to replace the Camera too.
         # Expose Camera's support losses separately, so Scale-only review can
@@ -144,7 +181,7 @@ def inspect_revision(metadata):
             report.update(status='review', issues=['confirm_first_tick_cross_scale'])
         elif status == 'no_absolute_length' and not upgrade and not scale.get('lines'):
             report.update(status='legacy', issues=['missing_scale_observations'])
-        elif status == 'no_absolute_length' and not upgrade and scale.get('geometry_engine_version') == 'scale-evidence-v2':
+        elif status == 'no_absolute_length' and not upgrade and scale.get('geometry_engine_version') == SCALE_EVIDENCE:
             report.update(status='current', issues=[])
         else:
             report.update(status='legacy', issues=[status])

@@ -2,7 +2,7 @@ from __future__ import annotations
 from PySide6.QtCore import QObject
 from PySide6.QtCore import Signal
 from PySide6.QtCore import Slot
-from core.camera_geometry import CAMERA_ENGINE_V1, CAMERA_ENGINE_V2, camera_anchor_references, interpolate_available_camera_points, saved_camera_motion
+from core.camera_geometry import INTEGER_CAMERA, FLOAT_CAMERA, camera_anchor_references, interpolate_available_camera_points, saved_camera_motion
 from pathlib import Path
 from core.reviewer_core import V5AnnotationSession
 from typing import Any
@@ -17,13 +17,13 @@ def expand_camera_motion_for_save(
     frames: Iterable[int],
     keyframes: dict[int, list[tuple[int, int] | None]],
     anchor_count: int,
-    *, mode: str = "auto", threshold: float = 1.0, geometry_engine_version=CAMERA_ENGINE_V1, review=None,
+    *, mode: str = "auto", threshold: float = 1.0, geometry_engine_version=INTEGER_CAMERA, review=None,
     geometry_reference_frame=None,
 ) -> dict[int, tuple[float, float]]:
     """Expand compact Camera anchors off the GUI thread for CSV export."""
     count = max(1, int(anchor_count))
     ordered_frames = sorted({int(frame) for frame in frames})
-    if geometry_engine_version == CAMERA_ENGINE_V2 and keyframes:
+    if geometry_engine_version == FLOAT_CAMERA and keyframes:
         motion = saved_camera_motion(dict(keyframes=keyframes, anchor_count=count, model=mode,
                                           threshold=threshold, geometry_engine_version=geometry_engine_version,
                                           review=review, geometry_reference_frame=geometry_reference_frame))
@@ -167,8 +167,8 @@ class CsvSaveWorker(QObject):
         camera_enabled = bool(self.camera_payload.get("enabled", False))
         keyframes_text = str(self.camera_payload.get("keyframes_text", ""))
         if camera_enabled:
-            geometry_version = self.camera_payload.get('geometry_engine_version', CAMERA_ENGINE_V1)
-            floating = geometry_version == CAMERA_ENGINE_V2
+            geometry_version = self.camera_payload.get('geometry_engine_version', INTEGER_CAMERA)
+            floating = geometry_version == FLOAT_CAMERA
             precision = float if floating else int
             frames = pd.to_numeric(out.get("frame"), errors="coerce").round().astype("Int64")
             motion_by_frame = {

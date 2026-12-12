@@ -310,7 +310,7 @@ Each analysis prints a new `output/run_*/` directory. Statistics uses the latest
 | --- | --- |
 | `demo_pause.csv` and its sidecar | A stop followed by movement. The source time column has explicit synthetic timing evidence. |
 | `demo_gap.sqlite` | Frame 5 is repaired and labelled. The gap at frames 9–11 remains separate. |
-| `demo_geometry.sqlite` | Saved affine Scale, translating/rotating/rescaling Camera, Origin, Hive alias and an independent beacon. Variable picture PTS take precedence over the nominal 50 FPS. Six of eight positions are admitted and contribute three steps, 11 cm in 0.20 s at 55 cm/s. |
+| `demo_geometry.sqlite` | Saved affine Scale, translating/rotating/rescaling Camera, Origin and an independent beacon. Variable picture PTS take precedence over the nominal 50 FPS. Six of eight positions are admitted and contribute three steps, 11 cm in 0.20 s at 55 cm/s. |
 | `demo_geometry.csv` and its sidecar | A registered export of the same geometry case. Check it with `python demo_geometry.py --input inputs/demo_geometry.csv`. Include only one representation of this case in a statistical run. |
 | `demo_ruler.sqlite` | Explicit ruler-only coordinates give 3 cm travelled and one reversal. The nominal clock supplies no duration or speed. |
 
@@ -383,6 +383,6 @@ Check `coordinate_dimension`, `coordinate_unit`, `metric_status` and `metric_qua
 - `metric_status=extrapolated` means the mapping is mathematically valid outside the declared measurement domain. The default excludes these rows. Enable `include_extrapolated` for a planned sensitivity analysis and report its admission counts.
 - `camera_unregistered`, `invalid_scale_projection` and other invalid geometry states leave measurements unavailable. Break trajectories at these observations and preserve the resulting gaps in speed calculations.
 
-`metric_quality` describes the evidence and assumptions of a model, such as `conditional_plane`, `exploratory_local_field` or `legacy_local_field`. Replay saved models where the mapping is valid and the metric fits the dimension. Retain quality labels and assumptions in the report.
+`metric_quality` describes the evidence and assumptions of a model, such as `conditional_plane` or `exploratory_local_field`. Replay saved models where the mapping is valid and the metric fits the dimension. Retain quality labels and assumptions in the report.
 
-All global 2-D coordinates share one Origin. Compute relative distances and bearings by subtracting the Hive or other marker's position from the target position in that same coordinate system.
+All global 2-D coordinates share one Origin. Compute relative distances and bearings by subtracting the reference marker's position from the target position in that same coordinate system.

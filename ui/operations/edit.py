@@ -6,7 +6,6 @@ from PySide6.QtCore import QPoint, QEventLoop, QEvent, QSignalBlocker
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtGui import QDoubleValidator
 from PySide6.QtWidgets import QAbstractItemView
 from PySide6.QtWidgets import QApplication
 from ui.widgets import QCheckBox
@@ -46,7 +45,7 @@ import pandas as pd
 from ui.tables import ToggleSelectionTable
 from ui.type_settings import show_event_types
 from media.mpv import PlaybackState
-from ui.widgets import CompactTextButton, ContentSizedTabs, CyclicTriStateCheckBox, QComboBox, QLineEdit
+from ui.widgets import ContentSizedTabs, CyclicTriStateCheckBox, QComboBox, QLineEdit
 
 
 class EventTable(ToggleSelectionTable):
@@ -402,84 +401,6 @@ class OperationsEditMixin:
         self.trajectory_panel = self._build_trajectory_panel()
         self.edit_tabs.addTab(self.trajectory_panel, tr("Trajectory"))
         self.edit_tabs.optional_page = self.trajectory_panel
-
-        # Dedicated Scale page.  It is placed immediately to the left of
-        # Markers so calibration controls no longer compete with point-review
-        # controls for horizontal space.
-        scale_page = QWidget()
-        scl = QGridLayout(scale_page)
-        scl.setContentsMargins(4, 2, 4, 2)
-        scl.setHorizontalSpacing(5)
-        scl.setVerticalSpacing(2)
-        self.point_scale_edit = QLineEdit()
-        self.point_scale_edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.point_scale_edit.setValidator(QDoubleValidator(0.001, 1000000000.0, 12, self.point_scale_edit))
-        self.point_scale_edit.setReadOnly(True)
-        self.point_scale_edit.textEdited.connect(self.scale_text_edited)
-        self.add_scale_bar_btn = CompactTextButton(tr("Add bar"))
-        self.add_scale_bar_btn.setEnabled(False)
-        self.add_scale_bar_btn.clicked.connect(self.add_scale_bar)
-        self.pin_scale_bar_btn = CompactTextButton(tr("Pin bar"))
-        self.pin_scale_bar_btn.setEnabled(False)
-        self.pin_scale_bar_btn.clicked.connect(self.pin_scale_bar)
-        self.apply_point_scale_btn = CompactTextButton(tr("Edit"))
-        self.apply_point_scale_btn.setCheckable(True)
-        self.apply_point_scale_btn.clicked.connect(self.apply_point_scale)
-        self.scale_condition_label = QLabel(tr("Condition: —"))
-        self.scale_condition_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.scale_metric_status_label = QLabel(tr("Scale metric: —"))
-        self.scale_metric_status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.scale_need_label = QLabel(tr("Inputs: 0 lines · 0 lengths · 0 angles | Need: add an absolute length"))
-        self.scale_need_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.review_scale_btn = CompactTextButton(tr('Review'))
-        set_help(self.review_scale_btn, tr('Review the selected Scale model; edits update the preview automatically.'))
-        self.review_scale_btn.setEnabled(False)
-        self.review_scale_btn.clicked.connect(lambda: self.open_geometry_review())
-        self.delete_scale_bar_btn = CompactTextButton(tr('Delete bar'))
-        set_help(self.delete_scale_bar_btn, tr('Delete selected rulers and their angle constraints from the draft.'))
-        self.delete_scale_bar_btn.setEnabled(False)
-        self.delete_scale_bar_btn.clicked.connect(lambda: self.scale_delete_selected_lines())
-        self.scale_model_combo = QComboBox()
-        for key, label in [('auto', 'Auto'), ('uniform', 'Uniform'), ('ruler_1d', 'Ruler 1D'),
-                           ('restricted', 'Ruler-based 2D'), ('affine', 'Affine'),
-                           ('homography', 'Homography'), ('local_field', 'Local field')]:
-            self.scale_model_combo.addItem(tr(label), key)
-        self.scale_model_combo.setEnabled(False)
-        self.scale_model_combo.currentIndexChanged.connect(self.scale_model_changed)
-        self.scale_exclude_btn = CompactTextButton(tr('Exclude/restore'))
-        set_help(self.scale_exclude_btn, tr('Exclude or restore selected ruler'))
-        self.scale_exclude_btn.clicked.connect(self.toggle_scale_exclusion)
-        self.scale_exclude_btn.setEnabled(False)
-        self.scale_model_combo.setToolTip(tr('Auto checks measured intervals. Compatible one-direction rulers use equal cross scale at the first tick. Choose Ruler 1D for along-ruler coordinates or select Local field explicitly.'))
-        self.geometry_revision_button = CompactTextButton(tr('Update'))
-        set_help(self.geometry_revision_button, tr('Review and preview a newer geometry revision for this historical project. This is separate from ordinary ruler editing.'))
-        self.geometry_revision_button.setEnabled(False)
-        self.geometry_revision_button.clicked.connect(self.show_geometry_revision)
-        self.point_scale_edit.setFixedWidth(self.point_scale_edit.fontMetrics().horizontalAdvance('[000.000, 000.000]') + 16)
-        details = CompactTextButton(tr('Details'))
-        details.clicked.connect(lambda: QMessageBox.information(self, tr('Scale diagnostics'), self.scale_need_label.toolTip()))
-        for row, controls in enumerate((
-            (QLabel('px/cm'), self.point_scale_edit, self.apply_point_scale_btn, self.add_scale_bar_btn),
-            (self.scale_model_combo, self.review_scale_btn, self.delete_scale_bar_btn),
-            (self.pin_scale_bar_btn, self.scale_exclude_btn, self.geometry_revision_button, details),
-        )):
-            actions = QHBoxLayout()
-            actions.setSpacing(4)
-            for control in controls:
-                control.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-                actions.addWidget(control)
-            actions.addStretch(1)
-            scl.addLayout(actions, row, 0, 1, 3)
-        scl.addWidget(self.scale_metric_status_label, 3, 0)
-        scl.addWidget(self.scale_need_label, 3, 1)
-        scl.addWidget(self.scale_condition_label, 3, 2, alignment=Qt.AlignRight)
-        scl.setColumnStretch(1, 1)
-        self.scale_metric_status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.scale_need_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        scl.setColumnStretch(0, 1)
-        scl.setAlignment(Qt.AlignTop)
-        self.scale_tab_widget = scale_page
-        self.edit_tabs.addTab(scale_page, tr("Scale"))
 
         self.edit_tabs.addTab(self.build_markers_panel(), tr("Markers"))
 
@@ -2915,6 +2836,8 @@ class OperationsEditMixin:
     def apply_point_scale(self) -> None:
         if self.scale_edit_active:
             self.apply_scale_edit()
+            with QSignalBlocker(self.apply_point_scale_btn):
+                self.apply_point_scale_btn.setChecked(self.scale_edit_active)
         else:
             self.begin_scale_edit()
 

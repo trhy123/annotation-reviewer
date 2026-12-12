@@ -41,8 +41,7 @@ class SelectionHarness(SelectionMixin, TimelineMixin):
         self.merge_target_edit = SimpleNamespace(text=lambda: self.merge_target)
         self.merge_source_edit = SimpleNamespace(text=lambda: self.merge_source)
         self.slider = SimpleNamespace(set_marks=Mock())
-        self.camera_tab_widget = object()
-        self.command_mode_tabs = SimpleNamespace(currentWidget=lambda: self.camera_tab_widget)
+        self.camera_page_active = lambda: True
         self.camera_motion_keyframes = {1: {}}
         self.binding_slider_ranges = Mock(return_value=[])
         self.binding_review_slider_ranges = Mock(return_value=[])

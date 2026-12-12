@@ -81,7 +81,7 @@ class FilterGuiTests(unittest.TestCase):
     def test_tab_and_all_actual_columns_and_metrics_are_available(self):
         w = self.w
         labels = [w.command_mode_tabs.tabText(i) for i in range(w.command_mode_tabs.count())]
-        self.assertEqual(labels[labels.index('Tracking')-1],'Filter')
+        self.assertEqual(labels[:6], ['Edit', 'Calibrate', 'Tracking', 'Inference', 'Match', 'Filter'])
         self.assertEqual(w.command_mode_tabs.maximumHeight(),DEFAULT_COMMAND_PANEL_HEIGHT)
         self.assertIn('custom_note',w.filter_rows_editor.fields)
         self.assertTrue(set(MOTION_FIELDS)<=set(w.filter_rows_editor.fields))

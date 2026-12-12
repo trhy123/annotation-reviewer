@@ -428,14 +428,6 @@ class ResolvedComboBox(QComboBox):
     def _sync_content_tooltip(self, text):
         super()._sync_content_tooltip(self.displayText(text))
 
-    def paintEvent(self, event):
-        option = QStyleOptionComboBox()
-        self.initStyleOption(option)
-        option.currentText = self.displayText(option.currentText)
-        painter = QStylePainter(self)
-        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
-        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
-
 
 class _LocalizedHeaders:
     def __init__(self,*args,**kwargs):
@@ -497,8 +489,15 @@ class SimpleIntEdit(QLineEdit):
     def setRange(self, minimum: int, maximum: int) -> None:  # noqa: N802
         self._minimum = int(minimum)
         self._maximum = int(maximum)
-        self.setValidator(QIntValidator(self._minimum, self._maximum, self))
+        self._set_validator()
         self.setValue(self._value)
+
+    def _set_validator(self):
+        validator = self.validator()
+        if isinstance(validator, QIntValidator):
+            validator.setRange(self._minimum, self._maximum)
+        else:
+            self.setValidator(QIntValidator(self._minimum, self._maximum, self))
 
     def setSpecialValueText(self, _text: str) -> None:  # noqa: N802
         return
@@ -586,20 +585,19 @@ class FrameTimeEdit(SimpleIntEdit):
         super().__init__(parent)
 
     def _set_validator(self):
+        validator = self.validator()
         if self.time_mode:
-            self.setValidator(QRegularExpressionValidator(QRegularExpression(r'(?:\d+:)?\d+:[0-5]\d(?:\.\d{0,3})?'), self))
+            if not isinstance(validator, QRegularExpressionValidator):
+                self.setValidator(QRegularExpressionValidator(
+                    QRegularExpression(r'(?:\d+:)?\d+:[0-5]\d(?:\.\d{0,3})?'), self))
         else:
-            self.setValidator(QIntValidator(self._minimum, self._maximum, self))
+            super()._set_validator()
 
     def set_time_mode(self, enabled):
         value = self.value()
         self.time_mode = bool(enabled)
         self._set_validator()
         self.setValue(value)
-
-    def setRange(self, minimum, maximum):
-        super().setRange(minimum, maximum)
-        self._set_validator()
 
     def value(self):
         if not self.time_mode:

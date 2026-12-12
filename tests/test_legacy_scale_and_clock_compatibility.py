@@ -80,12 +80,9 @@ def test_csv_and_sqlite_old_field_require_an_explicit_saved_upgrade(tmp_path):
     sql = tmp_path / 'source.sqlite'
     with ResultStore(sql) as store:
         store.save(rows, metadata_values=meta)
-    result, reference = read_csv(path), read_sqlite(sql)
-    for out in (result, reference):
-        assert out.attrs['metadata']['metric_coordinate_contract']['scale_status'] == 'needs_scale_upgrade'
-        assert out.analysis_admission.eq('excluded_needs_scale_upgrade').all()
-        assert not out.point_valid.any()
-    np.testing.assert_allclose(result[['x_raw','y_raw']],reference[['x_raw','y_raw']])
+    for reader, source in ((read_csv, path), (read_sqlite, sql)):
+        with pytest.raises(ValueError, match='Scale'):
+            reader(source)
 
 
 def test_invalid_length_intent_survives_normalization():
@@ -158,10 +155,8 @@ def test_clock_correction_does_not_rebase_legacy_hive_relative_csv(tmp_path):
     path=tmp_path/'legacy.csv'
     rows.assign(**values).to_csv(path,index=False)
     path.with_suffix('.metadata.json').write_text(json.dumps(dict(meta,metric_coordinate_contract=basis)),encoding='utf-8')
-    out=read_csv(path,scale_mode='saved',assume_cfr=True,fps=25.)
-    assert out.attrs['metadata']['metric_coordinate_contract']['space']=='registered_hive'
-    np.testing.assert_allclose(out.x,[-5.,-4.])
-    np.testing.assert_allclose(out.time_s,[0.,.04])
+    with pytest.raises(ValueError, match='coordinate contract'):
+        read_csv(path, assume_cfr=True, fps=25.)
 
 
 @pytest.mark.parametrize('line,diagnostic', [
@@ -193,7 +188,7 @@ def test_exact_clock_rejects_invalid_picture_index(times):
         resolve_analysis_timeline(dict(geometry_timeline=dict(pts_us=times, decoded_picture_count=3)))
 
 
-def test_source_clock_binds_legacy_csv_without_changing_saved_coordinates(tmp_path):
+def test_source_clock_binds_registered_csv_without_changing_saved_coordinates(tmp_path):
     import json
     import pandas as pd
     from core.annotation_geometry import registered_annotation_rows, geometry_fingerprint
@@ -202,23 +197,22 @@ def test_source_clock_binds_legacy_csv_without_changing_saved_coordinates(tmp_pa
     meta = dict(info_video=dict(width=240,height=180,fps=50,total_frames=3),
                 info_points={},scale_calibration=10.)
     values,basis = registered_annotation_rows(rows,meta)
-    basis.update(version=2,space='registered_hive')
     basis['id'] = geometry_fingerprint({key: value for key,value in basis.items() if key != 'id'})
-    values.update(metric_contract_id=basis['id'],registered_x_cm=[-5.,-4.,-3.])
-    path=tmp_path/'legacy.csv'
+    values.update(metric_contract_id=basis['id'])
+    path=tmp_path/'registered.csv'
     rows.assign(**values).to_csv(path,index=False)
     meta['geometry_timeline']=dict(pts_us=[0,40000,120000],decoded_picture_count=3)
     sidecar=path.with_suffix('.metadata.json')
     sidecar.write_text(json.dumps(dict(meta,metric_coordinate_contract=basis)),encoding='utf-8')
-    out=read_csv(path,scale_mode='saved')
+    out=read_csv(path)
     assert out.attrs['time_basis']=='pts'
-    assert out.attrs['metadata']['metric_coordinate_contract']['space']=='registered_hive'
-    np.testing.assert_allclose(out.x,[-5.,-4.,-3.])
+    assert out.attrs['metadata']['metric_coordinate_contract']['space']=='registered_origin'
+    np.testing.assert_allclose(out.x,values['registered_x_cm'])
     np.testing.assert_allclose(out.time_s,[0.,.04,.12])
     conflicting = dict(meta, camera_anchor_keyframes=dict(review=dict(timeline=dict(pts_us=[0,40000,80000]))))
     sidecar.write_text(json.dumps(dict(conflicting,metric_coordinate_contract=basis)),encoding='utf-8')
     with pytest.raises(ValueError, match='conflict'):
-        read_csv(path,scale_mode='saved')
+        read_csv(path)
 
 
 def test_sqlite_registration_validates_raw_camera_pts_before_numeric_coercion():

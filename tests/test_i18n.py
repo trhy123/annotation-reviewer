@@ -295,7 +295,9 @@ class LanguageTests(unittest.TestCase):
             self.assertEqual(tr(source),chinese)
         with tempfile.TemporaryDirectory() as folder,fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
             w.update_scale_status_labels()
-            self.assertTrue(w.scale_metric_status_label.text().startswith('定标指标：'))
+            self.assertTrue(w.scale_rank_label.text().startswith('证据：绝对尺度'))
+            self.assertEqual(w.scale_direction_btn.text(), '方向尺')
+            self.assertEqual(w.marker_direction_button.text(), '方向')
 
     def test_verification_type_labels_and_all_header_tips_are_chinese(self):
         install(self.app,'zh_CN')

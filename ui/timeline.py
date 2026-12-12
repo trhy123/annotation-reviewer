@@ -83,7 +83,7 @@ class TimelineMixin:
         pending = self.video_index_pending()
         if force or pending != getattr(self, "_index_ui_pending", None):
             self._index_ui_pending = pending
-            for name in ("edit_tab_widget", "filter_tab_widget", "match_tab_widget", "camera_tab_widget"):
+            for name in ("edit_tab_widget", "filter_tab_widget", "match_tab_widget", "calibrate_tab_widget"):
                 widget = getattr(self, name, None)
                 if widget is not None:
                     widget.setEnabled(not pending)

@@ -238,12 +238,13 @@ class UnifiedGuiTests(unittest.TestCase):
         self.assertEqual(len(self.ctrl.engine.templates),1)
         self.assertEqual(len(self.ctrl.buffer.rows),9)
 
-    def test_public_trajectory_is_between_swap_and_scale_and_works_outside_track(self):
+    def test_public_trajectory_follows_swap_and_works_outside_track(self):
         panel=self.window.trajectory_panel
         tabs=panel.parentWidget().parentWidget()
         index=tabs.indexOf(panel)
         self.assertEqual(tabs.tabText(index-1),'Swap')
-        self.assertEqual(tabs.tabText(index+1),'Scale')
+        self.assertEqual(tabs.tabText(index+1),'Markers')
+        self.assertEqual(self.window.calibrate_tab_widget.indexOf(self.window.scale_tab_widget),0)
         self.populate()
         self.panel.pick_trail.setChecked(True)
         self.window.trail_before_check.setChecked(True)

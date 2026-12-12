@@ -155,12 +155,15 @@ class ReviewGuiTests(unittest.TestCase):
 
     def test_selected_model_residuals_have_angle_actions_without_wrong_blame(self):
         from test_scale_click_noise_review import synthetic_plane
+        from test_geometry_audit import wait_for_scale_result
         w = self.window
         w.session.width, w.session.height = 2000, 1200
         w.begin_scale_edit()
+        w.set_scale_option('click_sigma_px', 1.)
         lines, angles, _ = synthetic_plane(4.)
         w.scale_pending_bars, w.scale_pending_constraints = lines, angles
         dialog = w.open_geometry_review('homography')
+        wait_for_scale_result(w)
         self.assertTrue(dialog.confirm_button.isEnabled(), dialog.diagnostics.toPlainText())
         self.assertEqual(dialog.preview['calibration']['type'], 'homography')
         self.assertIn('warning', dialog.review_highlights.values())
@@ -180,6 +183,7 @@ class ReviewGuiTests(unittest.TestCase):
         from core.reviewer_core import V5AnnotationSession
         from core.annotation_geometry import registered_annotation_rows
         from test_scale_click_noise_review import synthetic_plane
+        from test_geometry_audit import wait_for_scale_result
         w = self.window
         path = self.project_folder / 'input.sqlite'
         rows = pd.DataFrame(dict(frame=[1], track_id=[1], x=[1100.], y=[650.], w=[5.], h=[5.],
@@ -191,8 +195,11 @@ class ReviewGuiTests(unittest.TestCase):
         w.begin_scale_edit()
         w.scale_pending_bars, w.scale_pending_constraints, _ = synthetic_plane(4.)
         dialog = w.open_geometry_review('homography')
+        wait_for_scale_result(w)
         matrix = np.asarray(dialog.preview['calibration']['matrix_px_to_cm']).copy()
-        self.assertTrue(dialog.apply_choice())
+        from PySide6.QtWidgets import QMessageBox
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            self.assertTrue(dialog.apply_choice())
         out = self.project_folder / 'fitted.sqlite'
         w.session.save_edited_as(out)
         with ExitStack() as stack:

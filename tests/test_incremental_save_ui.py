@@ -242,6 +242,89 @@ class SaveButtonsTests(unittest.TestCase):
         self.app.processEvents()
         self.assertIsNone(window.annotation_save_thread)
 
+    def test_sqlite_display_styles_follow_the_saved_project(self):
+        from PySide6.QtGui import QColor
+        from core.display_settings import PROJECT_DISPLAY_STYLE_KEY
+        from test_settings_roundtrip import SettingsRoundtripTests
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, legacy, copy = (root / name for name in ('style.sqlite', 'legacy.sqlite', 'copy.sqlite'))
+            detections = rows()
+            detections.loc[0, 'track_id'] = 2
+            for path in (source, legacy):
+                with ResultStore(path) as store:
+                    store.save(detections)
+            with SettingsRoundtripTests.window(self, root / 'settings.ini') as window, \
+                 patch.object(window, 'configured_boutlist_path', return_value=None), \
+                 patch.object(window, 'prompt_update_boutlist_fields'), \
+                 patch.object(window, 'schedule_recovery_snapshot'), \
+                 patch('ui.operations.file.QMessageBox.information'), \
+                 patch('ui.operations.file.QMessageBox.critical') as failed:
+                window.verify_before_save_check.setChecked(False)
+                initial_box = window.box_thickness_spin.value()
+                initial_grid = window.metric_grid_opacity_spin.value()
+                window.load_annotation(source, auto_open_video=False)
+                failed.assert_not_called()
+
+                window.box_thickness_spin.setValue(2.5)
+                window.refresh_settings_dirty_state()
+                self.assertTrue(window.session.dirty)
+                window.box_thickness_spin.setValue(initial_box)
+                window.refresh_settings_dirty_state()
+                self.assertFalse(window.session.dirty)
+
+                window.box_thickness_spin.setValue(2.5)
+                window.metric_grid_opacity_spin.setValue(43)
+                window.before_start_width_spin.setValue(7.5)
+                window.hud_checks['camera'].setChecked(False)
+                window.selected_track_ids = {1}
+                with patch('ui.data.display.QColorDialog.getColor', return_value=QColor(35, 83, 171)):
+                    window.change_selected_id_color()
+                window.refresh_settings_dirty_state()
+                self.assertTrue(window.session.dirty)
+                self.assertNotIn(PROJECT_DISPLAY_STYLE_KEY, load_annotations(source)[1])
+                window.save_current_annotations()
+                self.wait_for_save(window)
+                failed.assert_not_called()
+                saved_rows, meta = load_annotations(source)
+                self.assertFalse(window.session.dirty)
+                self.assertNotIn('Camera canvas', window.unsaved_settings_groups)
+                styles = meta[PROJECT_DISPLAY_STYLE_KEY]
+                self.assertEqual(styles['id_colors'], {'1': [35, 83, 171]})
+                self.assertEqual(styles['manual_id_colors'], {})
+                self.assertEqual(float(styles['global']['display/box_line']), 2.5)
+                self.assertEqual(styles['global']['display/metric_grid_opacity_percent'], 43)
+                self.assertEqual(float(styles['global']['display/trail_before_start_width']), 7.5)
+                self.assertNotIn('decoder/ffmpeg_path', styles['global'])
+                columns = ['frame', 'track_id', 'x', 'y', 'w', 'h']
+                self.assertEqual(saved_rows[columns].to_dict('records'), detections[columns].to_dict('records'))
+
+                with patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(copy), '')):
+                    window.save_annotations_as()
+                self.wait_for_save(window)
+                failed.assert_not_called()
+                self.assertEqual(load_annotations(copy)[1][PROJECT_DISPLAY_STYLE_KEY], styles)
+
+                window.playback_no_drop_check.click()
+                window.load_annotation(legacy, auto_open_video=False)
+                self.assertEqual(window.box_thickness_spin.value(), initial_box)
+                self.assertEqual(window.metric_grid_opacity_spin.value(), initial_grid)
+                self.assertTrue(window.hud_checks['camera'].isChecked())
+                self.assertEqual(window.id_color_overrides, {})
+                self.assertFalse(window.session.dirty)
+
+                window.load_annotation(copy, auto_open_video=False)
+                failed.assert_not_called()
+                self.assertEqual(window.box_thickness_spin.value(), 2.5)
+                self.assertEqual(window.metric_grid_opacity_spin.value(), 43)
+                self.assertEqual(window.before_start_width_spin.value(), 7.5)
+                self.assertFalse(window.hud_checks['camera'].isChecked())
+                self.assertFalse(window.camera_motion_hud_check.isChecked())
+                self.assertEqual(window.id_color_overrides, {1: (35, 83, 171)})
+                self.assertEqual(window.playback_frame_policy(), 'complete')
+                self.assertFalse(window.session.dirty)
+
     def test_file_name_only_edit_saves_and_reopens(self):
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QMessageBox
@@ -373,6 +456,7 @@ class SaveButtonsTests(unittest.TestCase):
                 window.begin_scale_edit()
                 window.point_scale_edit.setText('16.25')
                 window.scale_text_edited('16.25')
+                window.scale_draft.request_now()
                 self.assertTrue(window.apply_scale_edit())
                 with patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(revision), '')) as choose:
                     window.save_current_annotations()

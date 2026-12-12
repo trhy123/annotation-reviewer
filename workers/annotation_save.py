@@ -7,7 +7,7 @@ import pandas as pd
 from PySide6.QtCore import Signal, Slot
 
 from core.annotation_store import COMPACT_COLUMNS
-from core.camera_geometry import CAMERA_ENGINE_V1, CAMERA_ENGINE_V2
+from core.camera_geometry import INTEGER_CAMERA, FLOAT_CAMERA
 from workers.csv_save import CsvSaveWorker, expand_camera_motion_for_save
 
 
@@ -81,8 +81,8 @@ class AnnotationSaveWorker(CsvSaveWorker):
             if getattr(snapshot, 'save_mode', 'full') == 'delta':
                 out = snapshot.working_df.drop(columns=list(COMPACT_COLUMNS & set(snapshot.working_df.columns)))
                 if self.camera_payload.get('enabled') and not out.empty:
-                    geometry_version = self.camera_payload.get('geometry_engine_version', CAMERA_ENGINE_V1)
-                    floating = geometry_version == CAMERA_ENGINE_V2
+                    geometry_version = self.camera_payload.get('geometry_engine_version', INTEGER_CAMERA)
+                    floating = geometry_version == FLOAT_CAMERA
                     frames = pd.to_numeric(out['frame'], errors='coerce').round().astype('Int64')
                     motion = dict(self.camera_payload.get('motion_by_frame', {}))
                     if not motion:

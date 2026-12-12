@@ -124,20 +124,41 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             w.session.scale_px_per_cm=20
             w.camera_motion_keyframes={1:[(30,40)],9:[(42,40)]}
             w.overlay_gl_disabled_for_session=True;w.refresh_bounds()
-            w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
-            w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+            w.show_calibration_page(w.scale_tab_widget)
             w.show_frame(6,update_panels=False,frame_override=image)
-            w.begin_scale_edit();w.move_scale_point_to(0,1,60,20)
-            self.assertFalse(w.apply_scale_edit())
-            self.assertTrue(w._geometry_review_dialog.apply_choice())
+            w.begin_scale_edit();w.move_scale_point_to(0,1,53,20)
+            from test_geometry_audit import wait_for_scale_result
+            wait_for_scale_result(w)
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+                self.assertTrue(w.apply_scale_edit())
             line=w.session.scale_calibration['lines'][0]
             self.assertEqual(line['placement_frame'],6);self.assertEqual(line['reference_frame'],1)
             self.assertEqual(line['points'][0],[10.,20.]);self.assertEqual(line['points'][-1],[90.,20.])
             w.show_frame(8,update_panels=False,frame_override=image)
             w.begin_scale_edit();w.move_scale_point_to(0,0,5,20)
-            self.assertFalse(w.apply_scale_edit())
-            self.assertTrue(w._geometry_review_dialog.apply_choice())
+            from test_geometry_audit import wait_for_scale_result
+            wait_for_scale_result(w)
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+                self.assertTrue(w.apply_scale_edit())
             self.assertEqual(w.session.scale_calibration['lines'][0]['placement_frame'],8)
+
+    def test_playback_frame_policy_uses_exclusive_radio_buttons(self):
+        from PySide6.QtWidgets import QRadioButton
+
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder) / 'settings.ini') as w:
+            speed, complete = w.playback_correct_speed_check, w.playback_no_drop_check
+            self.assertIsInstance(speed, QRadioButton)
+            self.assertIsInstance(complete, QRadioButton)
+            self.assertTrue(speed.isChecked())
+            complete.click()
+            self.assertTrue(complete.isChecked())
+            self.assertFalse(speed.isChecked())
+            self.assertEqual(w.playback_frame_policy(), 'complete')
+            complete.click()
+            self.assertEqual(w.playback_frame_policy(), 'complete')
+            speed.click()
+            self.assertFalse(complete.isChecked())
+            self.assertEqual(w.playback_frame_policy(), 'speed')
 
     def test_camera_hud_alias_and_scoped_save_roundtrip(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -175,7 +196,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                     w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
                     self.assertEqual(w.slider.camera_keyframes, [1, 8] if state == Qt.CheckState.Checked else [])
                     self.assertEqual(bool(w.canvas.overlay_camera_markers), state != Qt.CheckState.Unchecked)
-                    w.command_mode_tabs.setCurrentWidget(w.camera_tab_widget)
+                    w.show_calibration_page(w.camera_tab_widget)
                     self.assertEqual(w.slider.camera_keyframes, [1, 8])
                     self.assertEqual(bool(w.canvas.overlay_camera_markers), state != Qt.CheckState.Unchecked)
                     w.save_display_settings(scope='Camera canvas')
@@ -192,12 +213,13 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             w.session.scale_calibration = {
                 'type': 'uniform', 'lines': [{'points': [[10, 20], [90, 20]], 'length_cm': 4}],
             }
-            w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
-            w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+            w.show_calibration_page(w.scale_tab_widget)
             self.assertTrue(w.canvas.scale_bar_overlay_visible)
-            w.command_mode_tabs.setCurrentWidget(w.camera_tab_widget)
+            w.show_calibration_page(w.camera_tab_widget)
             self.assertFalse(w.canvas.scale_bar_overlay_visible)
             w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+            self.assertFalse(w.canvas.scale_bar_overlay_visible)
+            w.show_calibration_page(w.scale_tab_widget)
             self.assertTrue(w.canvas.scale_bar_overlay_visible)
 
     def test_pin_single_scale_bar_preserves_canvas_position_and_length(self):
@@ -211,24 +233,24 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             w.set_widget_value_quietly(w.camera_canvas_expand_check, True)
             w.overlay_gl_disabled_for_session = True
             w.refresh_bounds()
-            w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
-            w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+            w.show_calibration_page(w.scale_tab_widget)
             image = np.zeros((100, 200, 3), np.uint8)
             w.show_frame(4, update_panels=False, frame_override=image)
             reference = w.canvas.scale_bar_overlay[0]['points']
             self.assertFalse(w.pin_scale_bar_btn.isEnabled())
             w.begin_scale_edit()
             self.assertTrue(w.pin_scale_bar_btn.isEnabled())
-            w.pin_scale_bar_btn.click()
+            w.pin_scale_bar_btn.trigger()
             self.assertFalse(w.pin_scale_bar_btn.isEnabled())
             self.assertEqual(w.scale_pending_space, 'source')
             self.assertEqual(w.canvas.scale_bar_overlay[0]['points'], reference)
             w.cancel_scale_edit()
             self.assertNotIn('space', w.session.scale_calibration)
             w.begin_scale_edit()
-            w.pin_scale_bar_btn.click()
-            self.assertFalse(w.apply_scale_edit())
-            self.assertTrue(w._geometry_review_dialog.apply_choice())
+            w.pin_scale_bar_btn.trigger()
+            from test_geometry_audit import wait_for_scale_result
+            wait_for_scale_result(w)
+            self.assertTrue(w.apply_scale_edit())
             self.assertEqual(w.session.scale_calibration.get('space', 'source'), 'source')
             self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 1)
             self.assertEqual(w.session.scale_calibration['lines'][0]['placement_frame'], 4)
@@ -250,8 +272,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 w.session.set_video_info('sample.mp4', fps=25, total_frames=9, width=200, height=100)
                 w.overlay_gl_disabled_for_session = True
                 w.refresh_bounds()
-                w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
-                w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+                w.show_calibration_page(w.scale_tab_widget)
                 w.show_frame(2, update_panels=False, frame_override=image)
                 w.begin_scale_edit()
                 w.add_scale_bar()
@@ -261,10 +282,10 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 w.move_scale_point_to(0, 1, 90, 20)
                 w.show_frame(7, update_panels=False, frame_override=image)
                 w.write_scale_length_map(w.scale_pending_bars[0], {0: 4})
-                self.assertFalse(w.apply_scale_edit())
-                self.assertEqual(w._geometry_review_dialog.model.currentData(), 'auto')
-                self.assertEqual(w._geometry_review_dialog.preview['calibration']['type'], 'uniform')
-                self.assertTrue(w._geometry_review_dialog.apply_choice())
+                from test_geometry_audit import wait_for_scale_result
+                self.assertEqual(w.scale_model_combo.currentData(), 'auto')
+                self.assertEqual(wait_for_scale_result(w).calibration['type'], 'uniform')
+                self.assertTrue(w.apply_scale_edit())
                 from core.reviewer_core import EditCommand
                 w.session.add_command(EditCommand('set_hive', {'x': 50, 'y': 30, 'frame': 3}))
                 w.session.save_edited_as(annotation)
@@ -279,18 +300,16 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 w.set_widget_value_quietly(w.camera_canvas_expand_check, True)
                 w.overlay_gl_disabled_for_session = True
                 w.refresh_bounds()
-                w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
-                w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+                w.show_calibration_page(w.scale_tab_widget)
                 w.show_frame(9, update_panels=False, frame_override=image)
                 before = w.canvas.scale_bar_overlay[0]['points']
                 expected = [list(w.source_point_to_camera_canvas(x, 20, 4)) for x in (10, 90)]
                 self.assertEqual(before, expected)
                 w.begin_scale_edit()
-                w.pin_scale_bar_btn.click()
-                self.assertFalse(w.apply_scale_edit())
-                revision = w._geometry_review_dialog
-                self.assertTrue(revision.confirm_button.isEnabled(), revision.diagnostics.toPlainText())
-                self.assertTrue(revision.apply_choice())
+                w.pin_scale_bar_btn.trigger()
+                from test_geometry_audit import wait_for_scale_result
+                wait_for_scale_result(w)
+                self.assertTrue(w.apply_scale_edit())
                 self.assertEqual(w.current_frame, 9)
                 self.assertEqual(w.canvas.scale_bar_overlay[0]['points'], expected)
                 self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 1)
@@ -313,8 +332,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             w.set_widget_value_quietly(w.camera_motion_enable_check, True)
             w.overlay_gl_disabled_for_session = True
             w.refresh_bounds()
-            w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
-            w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+            w.show_calibration_page(w.scale_tab_widget)
             w.show_frame(3, update_panels=False, frame_override=image)
             np.testing.assert_allclose(w.canvas.axis_origin_point, (50, 30))
             w.set_widget_value_quietly(w.camera_canvas_expand_check, True)
@@ -330,8 +348,8 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             expected_metric = metric @ [50., 30., 1.]
             np.testing.assert_allclose(measured / measured[2], expected_metric / expected_metric[2])
             w.update_scale_status_labels()
-            self.assertIn('L1 placed at Frame=3', w.scale_condition_label.toolTip())
-            self.assertIn('L2 placed at Frame=1', w.scale_condition_label.toolTip())
+            self.assertIn('L1 placed at Frame=3', w.scale_need_label.toolTip())
+            self.assertIn('L2 placed at Frame=1', w.scale_need_label.toolTip())
             w.update_marker_table()
             self.assertEqual(w.marker_table.item(0, w._marker_columns.index('hive')).toolTip(), '50, 30 (Frame=3)')
             w.set_widget_value_quietly(w.camera_canvas_expand_check, False)
@@ -379,8 +397,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 if anchors_first:
                     add_anchors()
                 w.refresh_bounds()
-                w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
-                w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+                w.show_calibration_page(w.scale_tab_widget)
                 w.show_frame(3, update_panels=False, frame_override=image)
                 w.begin_scale_edit()
                 w.add_scale_bar()
@@ -388,10 +405,10 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                     point = w.scale_space_point_from_source(x,30)
                     w.move_scale_point_to(0,i,*point,source_point=(x,30))
                 w.write_scale_length_map(w.scale_pending_bars[0], {0: 3})
-                self.assertFalse(w.apply_scale_edit())
-                self.assertEqual(w._geometry_review_dialog.model.currentData(), 'auto')
-                self.assertEqual(w._geometry_review_dialog.preview['calibration']['type'], 'uniform')
-                self.assertTrue(w._geometry_review_dialog.apply_choice())
+                from test_geometry_audit import wait_for_scale_result
+                self.assertEqual(w.scale_model_combo.currentData(), 'auto')
+                self.assertEqual(wait_for_scale_result(w).calibration['type'], 'uniform')
+                self.assertTrue(w.apply_scale_edit())
                 w.show_frame(4, update_panels=False, frame_override=image)
                 w.edit_tabs.setCurrentWidget(w.markers_tab_widget)
                 w.marker_table.setCurrentCell(0, w._marker_columns.index('origin'))
@@ -403,7 +420,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 1)
                 if not anchors_first:
                     add_anchors()
-                w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+                w.show_calibration_page(w.scale_tab_widget)
                 w.show_frame(9, update_panels=False, frame_override=image)
                 expected = w.source_point_to_camera_canvas(70, -15, 4)
                 np.testing.assert_allclose(w.canvas.axis_origin_point, expected)

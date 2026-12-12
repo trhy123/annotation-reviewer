@@ -34,6 +34,16 @@ def demos(tmp_path):
     return path
 
 
+def test_geometry_uses_saved_plane_and_reviewed_camera(demos):
+    rows = read_sqlite(demos / 'demo_geometry.sqlite')
+    meta = rows.attrs['metadata']
+    camera = meta['camera_anchor_keyframes']
+    assert camera['review']['policy'] == backend_module('core.camera_geometry').CAMERA_REVIEW_POLICY
+    assert camera['review']['timeline']['pts_us'] == meta['geometry_timeline']['pts_us']
+    assert meta['scale_calibration']['geometry_engine_version'] == backend_module('core.scale_calibration').PLANAR_SCALE
+    assert set(meta['info_points']['markers']) == {'origin', 'beacon'}
+
+
 def test_saved_geometry_and_csv_use_no_fit(demos, monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("Analysis tried to solve instead of applying a saved transform")

@@ -59,8 +59,7 @@ def analyze_sample(task):
     points = load_trajectory(annotation, sidecar, assume_cfr=config.get("assume_cfr", False),
                              fps=config.get("fps"), frame_origin=config.get("frame_origin"),
                              time_evidence=config.get("time_evidence"),
-                             include_extrapolated=config.get("include_extrapolated", False),
-                             scale_mode=config.get("scale_mode", "analysis_compatibility"))
+                             include_extrapolated=config.get("include_extrapolated", False))
     points["sample_id"] = sample
     if start is not None:
         points = points[points["frame"] >= start]

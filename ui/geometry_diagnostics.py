@@ -9,11 +9,50 @@ from app.i18n import TranslatedText, display_text, tr
 
 def geometry_issue_text(code):
     code = str(code)
+    if code == 'camera_coordinates_changed':
+        return tr('The proposed Camera changes registered coordinates.')
+    if code == 'review_scale_binding':
+        return tr('Check the Scale registration before applying the proposed Camera.')
+    if code == 'camera_review_changes_frame_quality':
+        return tr('Review frame availability for the proposed Camera.')
+    if code == 'confirm_measurement_roi':
+        return tr('Check the measurement area before applying the saved matrix.')
+    if code == 'assumed_cross_axis':
+        return tr('Using the declared cross-axis assumption.')
+    if code == 'confirm_local_field_domain':
+        return tr('Check the Local field measurement area and integration anchor before applying.')
+    if code == 'exploratory_local_field':
+        return tr('Exploratory local field. Independent planar measurements are needed to validate it.')
     if match := re.fullmatch(r'unregistered_frame_(\d+)', code):
         return tr('The proposed Camera revision cannot register frame {frame}. This is a Camera support issue, not a ruler-length conflict.', frame=match[1])
     if match := re.fullmatch(r'missing_observation_(.+)_(\d+)', code):
         return tr('{ruler} point {point}: source observation is missing.', ruler=match[1], point=match[2])
     return tr(code)
+
+
+def ruler_warning(calibration):
+    """Report the first highlighted residual of the active fit on the Scale panel."""
+    if not isinstance(calibration, dict):
+        return None
+    diag = calibration.get('diagnostics') or {}
+    selected = diag.get('selected_model') or calibration.get('type')
+    fit = (diag.get('candidates') or {}).get(selected) or diag
+    for review in diag.get('ruler_observation_reviews', ()):
+        for point in review.get('points', ()):
+            if point.get('severity') == 'warning':
+                return tr('{ruler}:P{point} · residual {error:.3g} px · limit {limit:.3g} px',
+                          ruler=point['ruler_id'], point=point['point_index'] + 1,
+                          error=point['total_px'], limit=point['limit_px'])
+    for row in fit.get('length_residuals', ()):
+        if row.get('severity') == 'warning' and row.get('limit_cm') is not None:
+            i = row['segment'] + 1
+            return tr('{ruler}:P{a}–P{b} · residual {error:+.3g} cm · limit {limit:.3g} cm',
+                      ruler=row['line'], a=i, b=i + 1, error=row['error_cm'], limit=row['limit_cm'])
+    for row in fit.get('angle_residuals', ()):
+        if row.get('severity') == 'warning' and row.get('limit_deg') is not None:
+            return tr('{a} ∠ {b} · residual {error:+.3g}° · limit {limit:.3g}°',
+                      a=row['line_a'], b=row['line_b'], error=row['error_deg'], limit=row['limit_deg'])
+    return None
 
 
 def diagnostic_html(entries):

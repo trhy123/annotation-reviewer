@@ -16,6 +16,7 @@ from collections import deque
 from matching.manual_binding_model import ManualBindingModel
 from matching.manual_track_matching import ManualAlignment
 from pathlib import Path
+from core.camera_geometry import INTEGER_CAMERA
 from core.reviewer_core import V5AnnotationSession
 from core.reviewer_core import bout_identifier
 from core.reviewer_core import safe_int
@@ -637,13 +638,14 @@ class RecoveryMixin:
             self.camera_anchor_count = max(1, min(8, int(payload.get("camera_anchor_count", 1))))
             self.camera_anchor_names = list(payload.get("camera_anchor_names", []))
             self.camera_motion_model = payload.get("camera_motion_model", "auto")
-            self._camera_geometry_version = payload.get('camera_geometry_version', 'reviewer-integer-v1')
+            self._camera_geometry_version = payload.get('camera_geometry_version', INTEGER_CAMERA)
             self._camera_review_settings = copy.deepcopy(payload.get('camera_review_settings'))
             self._camera_geometry_reference_frame = payload.get('camera_geometry_reference_frame')
             self.active_camera_anchor_index = max(0, min(self.camera_anchor_count - 1, int(payload.get("active_camera_anchor_index", 0))))
             self.selected_camera_anchor_index = payload.get("selected_camera_anchor_index")
             self.id_color_overrides = copy.deepcopy(payload.get("id_color_overrides", {}))
             self.manual_id_color_overrides = copy.deepcopy(payload.get("manual_id_color_overrides", {}))
+            self.restore_project_display_styles(keep_recovered_colors=True)
             self.persistent_trail_ids = set(payload.get("persistent_trail_ids", set()))
             self.active_manual_track_name = payload.get("active_manual_track_name")
             self.active_manual_frame = payload.get("active_manual_frame")

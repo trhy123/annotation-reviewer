@@ -32,8 +32,11 @@ def combo_content_tips(combo):
             # PySide can return a stale layout-item wrapper when a window is reopened.
             view = QListView()
             combo.setView(view)
+        viewport = view.viewport()
+        if not isinstance(viewport, QWidget):
+            return
         combo._content_tip_filter = ComboContentTips(combo)
-        view.viewport().installEventFilter(combo._content_tip_filter)
+        viewport.installEventFilter(combo._content_tip_filter)
 
 
 def input_value_tip(widget):
@@ -151,7 +154,7 @@ WINDOW_HELP = {
     'merge_target_label_btn': 'Select the identity entered in the merge target field.',
     'merge_source_label_btn': 'Select the identity entered in the merge source field.',
     'clear_change_id_btn': 'Clear the requested replacement identity.',
-    'marker_direction_button': 'Set or revise the direction attached to the selected coordinate marker.',
+    'marker_direction_button': 'Select a placed coordinate marker other than Origin to set its direction endpoint.',
     'index_retry_btn': 'Retry building the source picture timestamp index after an indexing error.',
     'seg_first_btn': 'Seek to the first frame of the selected continuous ID segment. Shortcut: [.',
     'seg_last_btn': 'Seek to the last frame of the selected continuous ID segment. Shortcut: ].',
@@ -239,7 +242,7 @@ WINDOW_HELP = {
     'clear_layer_cache_btn': 'Remove disposable cached display layers; annotation rows are retained.',
     'default_boutlist_browse_btn': 'Select the default bout-list CSV.',
     'sync_ui_geometry_btn': 'Copy the current window and panel dimensions into the geometry fields.',
-    'save_display_settings_btn': 'Persist display and interface preferences in settings.ini.',
+    'save_display_settings_btn': 'Save application defaults in settings.ini. Use Save or Save as to keep display styles in the annotation database.',
     'history_undo_btn': 'Undo the selected History action or the most recent committed operation.',
     'history_redo_btn': 'Redo an undone History operation.',
     'id_edit': 'IDs affected by the Edit operation. Separate IDs with commas; All IDs overrides this field.',
@@ -284,6 +287,18 @@ WINDOW_HELP = {
     'use_swap_a_btn': 'Store the current frame and any available IDs as the beginning boundary. Missing fields may be completed later; Swap validates the completed interval.',
     'use_swap_b_btn': 'Store the current frame and any available IDs as the ending boundary. Missing fields may be completed later; Swap validates the completed interval.',
     'swap_btn': 'Exchange the two specified IDs, or apply the high-confidence result identity corrections from Position preview. Uncertain frames remain unchanged.',
+    'scale_cancel_btn': 'Cancel all uncommitted Scale edits.',
+    'scale_draw_btn': 'Draw a custom measurement rectangle on the video.',
+    'scale_metric_btn': 'Use the selected bar as measured length evidence.',
+    'scale_direction_btn': 'Use the selected bar as direction evidence for angle constraints.',
+    'scale_enable_btn': 'Include the selected bars in fitting.',
+    'scale_disable_btn': 'Exclude the selected bars from fitting and keep their observations.',
+    'scale_locate_btn': 'Jump to the selected tick’s known source or reference frame.',
+    'scale_add_point_btn': 'Insert a tick into the selected bar.',
+    'scale_intervals_btn': 'Set the spacing between ticks on the selected bar to a common measured length.',
+    'scale_add_angle_btn': 'Add a measured angle between two bars.',
+    'scale_clear_constraint_btn': 'Clear the selected length or angle constraint.',
+    'review_scale_btn': 'Review the active Scale, preview a candidate and locate its evidence.',
     'point_scale_edit': 'Spatial scale specification. Use a known physical distance to calibrate image pixels.',
     'add_scale_bar_btn': 'Draw a scale bar between two image points with a known physical separation.',
     'pin_scale_bar_btn': 'Fix the single scale bar to the expanded canvas using its reference frame. '
