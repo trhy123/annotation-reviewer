@@ -107,6 +107,7 @@ class UnifiedGuiTests(unittest.TestCase):
         canvas=self.window.canvas
         spy=QSignalSpy(canvas.mouseVideoClicked)
         QTest.mouseClick(canvas,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.ControlModifier,self.window.tracking_input.point(50,60))
+        QTest.keyRelease(canvas, Qt.Key.Key_Control)
         self.assertEqual(spy.count(),0)
         self.assertFalse(self.ctrl.buffer.rows)
 

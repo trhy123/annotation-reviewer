@@ -1944,6 +1944,22 @@ class _VideoCanvasMixin:
         painter.setOpacity(1.0)
         self.draw_selection_arrow(painter)
 
+    @staticmethod
+    def paint_box_outline(painter, rect, quad, fill=None, padding=0):
+        if fill is not None:
+            painter.setBrush(fill)
+        if quad is None:
+            painter.drawRect(rect.adjusted(-padding, -padding, padding, padding))
+        else:
+            if padding:
+                transform = QTransform()
+                source = QPolygonF([rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()])
+                if QTransform.quadToQuad(source, quad, transform):
+                    quad = transform.map(QPolygonF(rect.adjusted(-padding, -padding, padding, padding)))
+            painter.drawPolygon(quad)
+        if fill is not None:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
     def draw_vector_boxes(self, painter: QPainter) -> None:
         # The current frame's boxes/text are unchanged by pending-box movement.
         # Keep trails and transient markers outside this single-frame cache.
@@ -1965,13 +1981,14 @@ class _VideoCanvasMixin:
                     self.draw_marker_symbol(painter, item, rect, selected)
                 self.draw_box_text(painter, item, rect, color)
                 continue
+            corners = item.get('projected_corners_px')
+            quad = QPolygonF([QPointF(self.video_to_widget_float(*p)) for p in corners]) if corners else None
             if self.overlay_marker_mode == "none":
                 if selected:
                     selected_fill = QColor(color)
                     selected_fill.setAlpha(SELECTED_BOX_FILL_ALPHA)
-                    painter.fillRect(rect, selected_fill)
                     painter.setPen(QPen(color, 3))
-                    painter.drawRect(rect)
+                    self.paint_box_outline(painter, rect, quad, selected_fill)
                 self.draw_box_text(painter, item, rect, color)
                 continue
             merge_original = (safe_int(item.get("merge_original_preview"), 0) == 1)
@@ -1985,7 +2002,7 @@ class _VideoCanvasMixin:
                 if not self.overlay_geometry_rasterized:
                     painter.setBrush(Qt.BrushStyle.NoBrush)
                     painter.setPen(QPen(QColor(0, 0, 0), max(1.0, self.overlay_box_thickness)))
-                    painter.drawRect(rect)
+                    self.paint_box_outline(painter, rect, quad)
                 self.draw_box_text(painter, item, rect, color)
                 continue
             rgb, width = self.box_marker_styles.get(safe_int(item.get('track_id'), None), (None, None))
@@ -1995,19 +2012,18 @@ class _VideoCanvasMixin:
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 selected_fill = QColor(box_color)
                 selected_fill.setAlpha(SELECTED_BOX_FILL_ALPHA)
-                painter.fillRect(rect, selected_fill)
                 painter.setPen(QPen(box_color, 3))
-                painter.drawRect(rect)
+                self.paint_box_outline(painter, rect, quad, selected_fill)
             if self.overlay_geometry_rasterized:
                 self.draw_box_text(painter, item, rect, color)
                 continue
             painter.setBrush(Qt.BrushStyle.NoBrush)
             if self.overlay_text_style.show_track_ends and box_width > 0 and safe_int(item.get("is_first_frame"), 0):
                 painter.setPen(QPen(QColor(0, 240, 240), 2))
-                painter.drawRect(rect.adjusted(-2, -2, 2, 2))
+                self.paint_box_outline(painter, rect, quad, padding=2)
             if self.overlay_text_style.show_track_ends and box_width > 0 and safe_int(item.get("is_last_frame"), 0):
                 painter.setPen(QPen(QColor(0, 0, 0), max(3.0, box_width + 2.0)))
-                painter.drawRect(rect.adjusted(2, 2, -2, -2))
+                self.paint_box_outline(painter, rect, quad, padding=-2)
             if box_width > 0:
                 manual_status = str(item.get("manual_match_status", "")).strip().lower()
                 manual_matched = bool(
@@ -2018,7 +2034,7 @@ class _VideoCanvasMixin:
                 )
                 display_thickness = box_width * (2.0 if manual_matched else 1.0)
                 painter.setPen(QPen(box_color, display_thickness))
-                painter.drawRect(rect)
+                self.paint_box_outline(painter, rect, quad)
                 if manual_matched:
                     diagonal_color = color if merge_final else self.manual_identity_color(item, color)
                     diagonal_thickness = (
@@ -2027,8 +2043,12 @@ class _VideoCanvasMixin:
                         else max(1.0, self.overlay_box_thickness * 2.0)
                     )
                     painter.setPen(QPen(diagonal_color, diagonal_thickness))
-                    painter.drawLine(rect.topLeft(), rect.bottomRight())
-                    painter.drawLine(rect.bottomLeft(), rect.topRight())
+                    if quad is not None:
+                        painter.drawLine(quad[0], quad[2])
+                        painter.drawLine(quad[3], quad[1])
+                    else:
+                        painter.drawLine(rect.topLeft(), rect.bottomRight())
+                        painter.drawLine(rect.bottomLeft(), rect.topRight())
             self.draw_box_text(painter, item, rect, color)
         painter.setOpacity(1.0)
 

@@ -174,6 +174,9 @@ class OperationsCameraMixin:
         self.camera_track_anchor_btn.clicked.connect(self.start_camera_anchor_tracking)
         layout.addWidget(self.camera_track_anchor_btn, 2, 4)
         layout.addWidget(self.camera_motion_auto_btn, 2, 5)
+        # Allow the short buttons to share space with the translated slot label.
+        for button in (self.camera_motion_add_frame_btn, self.camera_track_anchor_btn, self.camera_motion_clear_all_btn):
+            button.setMinimumWidth(48)
 
         self.camera_motion_table = HorizontalScrollTable(0, 0)
         self.camera_motion_table.scroll_vertically_with_alt = True
@@ -2039,6 +2042,8 @@ class OperationsCameraMixin:
             if not projection_domain_mask([matrix], corners)[0]:
                 return dict(out, x=math.nan, y=math.nan)
             pixels = transform_points_homography(corners, matrix)
+            if self.canvas_rotation():
+                out['projected_corners_px'] = pixels.tolist()
             left, top = pixels.min(axis=0)
             right, bottom = pixels.max(axis=0)
             return dict(out, x=(left + right) / 2, y=(top + bottom) / 2, w=right - left, h=bottom - top)

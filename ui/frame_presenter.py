@@ -340,7 +340,7 @@ class Frame_PresenterMixin:
             # trails in the picture when switching to an OpenGL overlay.
             profile_mark("trail")
             geometry_rasterized = False
-            if not gl_path and not expanded_gl_video and frame is not None:
+            if not gl_path and not expanded_gl_video and frame is not None and not self.canvas_rotation():
                 try:
                     frame, geometry_rasterized = self.preview_rasterize_geometry(
                         frame,

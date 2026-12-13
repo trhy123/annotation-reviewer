@@ -245,6 +245,30 @@ class ScaleContinuityTests(unittest.TestCase):
         np.testing.assert_allclose(w.camera_reference_matrix(1, expanded=False), np.eye(3))
         np.testing.assert_allclose(w.camera_reference_matrix(1), matrix)
         self.assertEqual(w.project_display_styles()['global']['display/canvas_angle'], 30)
+        box = dict(x=150., y=120., w=100., h=40., track_id=1)
+        projected = w.camera_canvas_transform_box(box, matrix)
+        corners = np.array([[100,100], [200,100], [200,140], [100,140]])
+        expected = corners @ matrix[:2,:2].T + matrix[:2,2]
+        np.testing.assert_allclose(projected['projected_corners_px'], expected)
+        self.assertNotIn('projected_corners_px', box)
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtGui import QImage, QPainter
+        canvas = w.canvas
+        canvas.overlay_items = [projected]
+        canvas.overlay_marker_mode = 'box'
+        canvas.overlay_box_thickness = 3
+        canvas.overlay_geometry_rasterized = False
+        image = QImage(800, 800, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.transparent)
+        with patch.object(canvas, 'video_to_widget_float', lambda x,y: QPoint(round(x), round(y))), \
+                patch.object(canvas, 'draw_box_text'), QPainter(image) as painter:
+            canvas.draw_vector_boxes(painter)
+            from PySide6.QtGui import QPolygonF
+            from PySide6.QtCore import QPointF
+            canvas.paint_box_outline(painter, canvas.item_rect(projected),
+                QPolygonF([QPointF(*p) for p in expected]), padding=2)
+        self.assertTrue(image.pixelColor(*np.rint(expected[0]).astype(int).tolist()).alpha())
+        self.assertFalse(image.pixelColor(*np.rint(expected.min(axis=0)).astype(int).tolist()).alpha())
         w.canvas_rotate_check.setChecked(False)
         self.assertFalse(w.camera_expanded_canvas_enabled())
 

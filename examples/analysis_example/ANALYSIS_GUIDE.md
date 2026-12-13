@@ -32,7 +32,7 @@ Use `info_video` for dimensions and FPS, `info_points` for analysis windows and 
 
 ### 16.2.2 Read and analyze the data in Python
 
-This Python standard-library example reads an annotation file and computes path length in pixels, observed duration, and mean speed for each trajectory. Choose a reviewed file and confirm the analysis window and timing. It uses box centers and accumulates intervals only between consecutive frames with valid positions at both ends. Review duplicate frame numbers before choosing a record to include. The example reads one file, so that file identifies the project. This introductory example is for raw pixels in a fixed-camera, verified-CFR clip. It respects explicit `analysis_keep` exclusions. For registered geometry, identity/repair constraints, or VFR, use the shared Reader in §16.5 instead of extending this minimal reader.
+This Python standard-library example reads an annotation file and computes path length in pixels, observed duration, and mean speed for each trajectory. Choose a reviewed file and confirm the analysis window and timing. It uses box centers and accumulates intervals only between consecutive frames with valid positions at both ends. Review duplicate frame numbers before choosing a record to include. The example reads one file, so that file identifies the project. This introductory example is for raw pixels in a fixed-camera clip with verified original speed and constant frame rate. It respects explicit `analysis_keep` exclusions. For registered geometry, identity/repair constraints, or VFR, use the shared Reader in §16.5 instead of extending this minimal reader.
 
 ```python
 import csv
@@ -115,7 +115,7 @@ def keep_observation(row):
 
 def summarize_motion(rows, confirmed_fps, first_frame, last_frame):
     if not math.isfinite(confirmed_fps) or confirmed_fps <= 0:
-        raise ValueError("Verify the constant frame rate first")
+        raise ValueError("Verify the original speed and constant frame rate first")
     tracks = defaultdict(dict)
     for row in rows:
         frame = float(row["frame"])
