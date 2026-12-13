@@ -243,8 +243,7 @@ class Frame_PresenterMixin:
                 if trails_in_reference:
                     expanded_info = self.camera_canvas_geometry(frame_id=frame_id)
                     if expanded_info is not None:
-                        reference_to_canvas = np.eye(3)
-                        reference_to_canvas[:2, 2] = expanded_info["offset"]
+                        reference_to_canvas = expanded_info["reference_to_canvas"]
                 trail_ribbons = self.trail_overlay_store.preview_ribbons(
                     frame_id, replace(self.current_trail_render_config(), shader=True), trail_motion)
                 if reference_to_canvas is not None:

@@ -64,14 +64,14 @@ def _metadata_sqlite(path: Path, *, metadata_only=False):
     return df, meta
 
 
-def _register(df, metadata, *, confirmed_cfr_fps=None):
+def _register(df, metadata):
     geometry = backend_module('core.annotation_geometry')
     columns, metadata['metric_coordinate_contract'] = geometry.registered_annotation_rows(
-        df, metadata, confirmed_cfr_fps=confirmed_cfr_fps)
+        df, metadata)
     return df.assign(**columns)
 
 
-def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None, time_evidence=None, registered=True,
+def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None, time_evidence=None, fps_override_reason=None, registered=True,
                 include_extrapolated=False):
     """Read saved model parameters using a read-only connection; never fit Scale."""
     path = Path(path)
@@ -79,13 +79,13 @@ def read_sqlite(path, *, assume_cfr=False, fps=None, frame_origin=None, time_evi
     if registered and (meta.get('scale_calibration') is not None or meta.get('scale_px_per_cm') is not None
                        or meta.get('camera_anchor_keyframes') or meta.get('geometry_timeline')
                        or (meta.get('info_video') or {}).get('geometry_timeline')):
-        df = _register(df, meta, confirmed_cfr_fps=fps if assume_cfr else None)
+        df = _register(df, meta)
     return normalize_rows(df, meta, source_format="annotation_reviewer_sqlite", source_path=path,
-                          assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin, time_evidence=time_evidence,
+                          assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin, time_evidence=time_evidence, fps_override_reason=fps_override_reason,
                           include_extrapolated=include_extrapolated)
 
 
-def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_origin=None, time_evidence=None,
+def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_origin=None, time_evidence=None, fps_override_reason=None,
              include_extrapolated=False):
     """Read Reviewer CSV and optional sidecar without fitting Scale evidence."""
     path = Path(path)
@@ -125,35 +125,11 @@ def read_csv(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_orig
     saved = meta.get('scale_calibration')
     if bound:
         _registered_coordinates(df, basis, meta)
-        media_clock = backend_module('media.analysis_clock')
-        saved_clock = basis.get('timeline') or {}
-        timeline = media_clock.resolve_analysis_timeline(
-            meta, (meta.get('camera_anchor_keyframes') or {}).get('review'),
-            confirmed_cfr_fps=fps if assume_cfr else None, registered_timeline=saved_clock,
-        )
-        meta['analysis_timeline'] = timeline
-        clock_change = (timeline['timestamp_source'] in ('pts', 'user_confirmed_cfr')
-                        and timeline != saved_clock)
-        if clock_change:
-            frames = pd.to_numeric(df['frame'], errors='coerce').to_numpy(float)
-            good = np.isfinite(frames) & (frames >= 1) & (frames == np.floor(frames))
-            clock = np.full(len(df), np.nan)
-            times = timeline.get('pts_us') or []
-            if times:
-                good &= frames <= len(times)
-                clock[good] = np.asarray(times)[frames[good].astype(int) - 1]
-            else:
-                clock[good] = np.rint((frames[good] - 1) * 1e6 / timeline['fps'])
-            revised = dict(basis, timeline=timeline)
-            revised['id'] = backend_module('core.annotation_geometry').geometry_fingerprint(
-                {key: value for key, value in revised.items() if key != 'id'})
-            meta['metric_coordinate_contract'] = revised
-            df = df.assign(geometry_time_us=clock, metric_contract_id=revised['id'])
     elif (saved is not None or meta.get('scale_px_per_cm') is not None or meta.get('camera_anchor_keyframes')
           or meta.get('geometry_timeline') or (video or {}).get('geometry_timeline')):
-        df = _register(df, meta, confirmed_cfr_fps=fps if assume_cfr else None)
+        df = _register(df, meta)
     return normalize_rows(df, meta, source_format="annotation_reviewer_csv", source_path=path,
-                          assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin, time_evidence=time_evidence,
+                          assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin, time_evidence=time_evidence, fps_override_reason=fps_override_reason,
                           include_extrapolated=include_extrapolated)
 
 
@@ -195,7 +171,7 @@ def _registered_coordinates(rows, basis, metadata):
 
 
 def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False, fps=None, frame_origin=None,
-                   time_evidence=None,
+                   time_evidence=None, fps_override_reason=None,
                    include_extrapolated=False):
     """Return a canonical point table; retain original columns and metadata."""
     out = df.copy()
@@ -233,42 +209,57 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
         out[['x', 'y']] = np.nan
     elif registered and not physical:
         out[['x', 'y']] = out[['origin_relative_x_px', 'origin_relative_y_px']].to_numpy()
-    if fps is None:
-        fps = metadata.get("fps") or (video.get("fps") if isinstance(video, dict) else None)
-    if frame_origin is None:
-        frame_origin = metadata.get("frame_origin")
-    if frame_origin is None and metadata.get("frame_numbering") == "decoded_order_1_based":
-        frame_origin = 1
-    rate = pd.to_numeric(fps, errors="coerce") if fps is not None else np.nan
-    origin = pd.to_numeric(frame_origin, errors="coerce") if frame_origin is not None else np.nan
-    declared_evidence = time_evidence or metadata.get("time_evidence")
-    evidence = declared_evidence.strip() if isinstance(declared_evidence, str) else ""
-    time_verified = False
-    if registered and 'geometry_time_us' in out and out.geometry_time_us.notna().any():
-        out['time_s'] = out.geometry_time_us / 1e6
-        timeline = metadata.get('analysis_timeline', basis['timeline'])
-        time_basis = timeline['timestamp_source']
-        time_verified = (timeline.get('rate_verified') is True
-                         and time_basis in ('pts', 'user_confirmed_cfr'))
-        evidence = (timeline.get('cfr_confirmation') or {}).get('evidence') or (
-            'Saved decoded-picture PTS' if time_basis == 'pts' else
-            'Caller-confirmed decoded-picture cadence' if time_verified else '')
-    elif "time_s" in out:
-        out["time_s"] = pd.to_numeric(out["time_s"], errors="coerce")
-        time_basis = "time_s_column"
-        time_verified = bool(evidence)
-    elif "timestamp_s" in out:
-        out["time_s"] = pd.to_numeric(out["timestamp_s"], errors="coerce")
-        time_basis = "timestamp_s_column"
-        time_verified = bool(evidence)
-    elif (assume_cfr or metadata.get("constant_frame_rate") is True) and math.isfinite(rate) and rate > 0 and math.isfinite(origin):
-        out["time_s"] = (out["frame"] - origin) / rate
-        time_basis = f"frame/fps ({rate} fps; frame_origin={origin})"
-        time_verified = bool(assume_cfr)
-        evidence = (evidence or 'Caller-confirmed decoded-picture cadence') if time_verified else ''
+    clock = backend_module('media.analysis_clock')
+    metadata.update(clock.analysis_window(metadata))
+    evidence = (time_evidence or metadata.get('time_evidence') or '').strip()
+    external = next((key for key in ('time_s', 'timestamp_s') if key in out), None)
+    if registered:
+        saved = basis.get('timeline') or {}
     else:
-        out["time_s"] = np.nan
-        time_basis = "unconfirmed_frame_rate_or_origin"
+        saved = {}
+    reviewer = registered or metadata.get('frame_numbering') == 'decoded_order_1_based' or 'sqlite' in source_format
+    if reviewer and frame_origin is not None and float(frame_origin) != 1:
+        raise ValueError('Reviewer frame_origin must be 1.')
+    rate = fps if fps is not None else (video.get('fps') or metadata.get('fps') or saved.get('fps'))
+    if assume_cfr and rate is None and not external and not saved.get('pts_us'):
+        raise ValueError('CFR confirmation needs an explicit FPS.')
+    timeline = clock.resolve_analysis_timeline(
+        metadata, (metadata.get('camera_anchor_keyframes') or {}).get('review'),
+        registered_timeline=saved, confirmed_cfr_fps=rate if assume_cfr and (registered or not external) else None,
+        time_evidence=evidence, fps_override_reason=fps_override_reason)
+    metadata['analysis_timeline'] = timeline
+    time_basis = timeline['timestamp_source']
+    time_verified = timeline['experiment_verified']
+    diagnostics = timeline['time_diagnostics']
+    if not registered and external and not timeline.get('pts_us') and not timeline.get('decoded_fps'):
+        out['time_s'] = pd.to_numeric(out[external], errors='coerce')
+        out['playback_time_s'] = out['time_s']
+        time_basis = external + '_column'
+        diagnostics['effective_basis'] = time_basis
+        if assume_cfr:
+            diagnostics['ignored_override'] = 'explicit_timestamp_column'
+        time_verified = bool(evidence)
+    else:
+        origin = 1 if reviewer else frame_origin if frame_origin is not None else metadata.get('frame_origin')
+        if assume_cfr and origin is None:
+            raise ValueError('CFR requires a declared frame_origin.')
+        if origin is not None and float(origin) not in (0, 1):
+            raise ValueError('frame_origin must be 0 or 1.')
+        frames = out['frame'].to_numpy(float, na_value=np.nan)
+        if origin is not None and float(origin) == 0:
+            frames = frames + 1
+        playback, elapsed = clock.experiment_seconds(timeline, frames)
+        out['playback_time_s'] = playback
+        out['time_s'] = elapsed if time_verified else playback if registered else np.nan
+        evidence = timeline['experiment_time'].get('evidence')
+        if registered and (assume_cfr or timeline.get('pts_us') or timeline.get('decoded_fps')):
+            revised = dict(basis, timeline=timeline)
+            revised['id'] = backend_module('core.annotation_geometry').geometry_fingerprint(
+                {key: value for key, value in revised.items() if key != 'id'})
+            metadata['metric_coordinate_contract'] = revised
+            out['geometry_time_us'] = np.rint(playback*1e6)
+            out['metric_contract_id'] = revised['id']
+    out.attrs['time_diagnostics'] = diagnostics
     out['analysis_time_s'] = out['time_s'] if time_verified else np.nan
     out["sample_id"] = str(metadata.get("sample_id", source_path.stem))
     out["source_format"] = source_format
@@ -327,15 +318,15 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
     return out.sort_values(["track_id", "frame"], kind="stable").reset_index(drop=True)
 
 
-def load_trajectory(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_origin=None, time_evidence=None,
+def load_trajectory(path, metadata_path=None, *, assume_cfr=False, fps=None, frame_origin=None, time_evidence=None, fps_override_reason=None,
                     include_extrapolated=False):
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix in {".sqlite", ".sqlite3", ".db"}:
-        return read_sqlite(path, assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin, time_evidence=time_evidence,
+        return read_sqlite(path, assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin, time_evidence=time_evidence, fps_override_reason=fps_override_reason,
                            include_extrapolated=include_extrapolated)
     if suffix == ".csv":
         return read_csv(path, metadata_path, assume_cfr=assume_cfr, fps=fps, frame_origin=frame_origin,
-                        time_evidence=time_evidence,
+                        time_evidence=time_evidence, fps_override_reason=fps_override_reason,
                         include_extrapolated=include_extrapolated)
     raise ValueError(f"Unsupported trajectory format: {suffix}")

@@ -89,7 +89,9 @@ Repeat Add bar, placement and true interval entry. For parallel measured rulers,
 
 Direction bars legitimately lack length: they provide angular rather than absolute-scale evidence.
 
-1. Add a bar and place its points. Select the bar and choose either **Metric** or **Direction**. Direction bars supply angle constraints. Check all interval lengths when switching back to Metric.
+1. Add a bar and place its points. Select the bar and use the role dropdown to choose **Metric** or **Direction**. Direction bars supply angle constraints. Check all interval lengths when switching back to Metric.
+
+For three or more ticks, moving the mouse reveals a dashed alignment guide with hollow circles. The line minimizes perpendicular distances. When selecting a tick, the remaining points define the line. Use **Align selected tick** or **Align entire bar** in Settings. Each action can be undone. Alignment alone cannot establish correct intervals or lengths.
 2. Use Add angle to select two bars and enter their real angle, or use the canvas Ctrl-selection shortcut. Reverse the appropriate ray (↔) to distinguish an angle from its supplement.
 3. Enter a physical angle strictly between 0° and 180°, e.g. 90° for genuinely perpendicular edges. The image angle is not a measurement of the real angle. Clear removes the angle constraint.
 4. An independent real length or valid numeric scale is required for centimetres. Direction-only evidence without an absolute scale remains an incomplete/pixel model, not a missing-length metric ruler.

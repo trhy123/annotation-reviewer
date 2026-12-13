@@ -109,10 +109,14 @@ class OperationsFileMixin:
                 close_btn = QPushButton(tr("Close"))
                 close_btn.clicked.connect(close_callback)
                 layout.addWidget(close_btn, row, 3)
-            layout.addWidget(info, row + 1, 1, 1, 3)
+            layout.addWidget(info, row + 1, 1, 1, 2 if row == 0 else 3)
             return edit, info
 
         self.file_video_edit, self.file_video_info_label = add_file_row(0, "Video:", self.open_video_dialog, self.close_current_video)
+        from ui.time_review import show_time_review
+        self.time_review_btn = QPushButton(tr('Time and review'))
+        self.time_review_btn.clicked.connect(lambda: show_time_review(self))
+        layout.addWidget(self.time_review_btn, 1, 3)
         self.file_annotation_edit, self.file_annotation_info_label = add_file_row(2, "Annotation:", self.select_annotation_source, self.close_selected_annotation_source)
         self.file_annotation_combo.currentIndexChanged.connect(lambda _index: self.update_file_panel())
         self.file_manual_edit, self.file_manual_info_label = add_file_row(4, "Manual:", self.open_trk_dialog, self.close_current_manual_track)
@@ -2620,19 +2624,10 @@ class OperationsFileMixin:
             scale_calibration_text = compact_scale_json(scale_payload) if scale_payload is not None else ""
             camera_payload = self.camera_save_payload()
             saving_session = self.session
-            source_clock_fields = {}
-            if saving_session.video_path:
-                clock = self.geometry_timeline()
-                old_clock = saving_session.metadata.get('geometry_timeline') or {}
-                if clock.get('pts_us') and clock.get('video_sample_sha256'):
-                    pts = clock['pts_us']
-                    source_clock_fields['geometry_timeline'] = dict(
-                        clock, decoded_picture_count=len(pts),
-                        fps=(len(pts) - 1) * 1e6 / pts[-1] if len(pts) > 1 else clock['fps'],
-                    )
-                elif (clock.get('video_sample_sha256') and old_clock.get('video_sample_sha256')
-                      and clock['video_sample_sha256'] != old_clock['video_sample_sha256']):
-                    source_clock_fields['geometry_timeline'] = None
+            from ui.time_review import timeline_for_save, review_states, track_warnings
+            source_clock_fields = dict(geometry_timeline=timeline_for_save(self),
+                                       geometry_review_states=review_states(self))
+            window_warning = track_warnings(saving_session, self.selected_track_ids)
             match_fields = self.saved_match_metadata()
             display_styles = self.remember_project_display_styles()
             saved_project_state = self.capture_project_state(frozen=True)
@@ -2761,6 +2756,8 @@ class OperationsFileMixin:
                 return
             csv_out, log_out, metadata_out = result
             msg = f"Saved:\n{csv_out}" + (f"\n{log_out}" if log_out else "")
+            if window_warning:
+                msg += '\n' + window_warning
             if (not target_only and review_submission and getattr(self.session, 'review_queue_target', None) is review_target
                     and self._annotation_revision == save_revision == review_submission[5]):
                 self.prompt_update_boutlist_fields(review_submission[4], reason="Saved verification",

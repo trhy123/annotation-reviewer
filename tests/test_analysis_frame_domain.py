@@ -28,7 +28,7 @@ def test_explicit_decoded_count_limits_confirmed_cfr(source):
     meta = dict(scale_calibration=10., info_video=dict(fps=25.))
     meta.setdefault('geometry_timeline' if source == 'timeline' else 'info_video', {})['decoded_picture_count'] = 3
     values, _ = registered_annotation_rows(pd.DataFrame(dict(frame=[3, 4], x=[10., 20.], y=[20., 20.])),
-                                            meta, confirmed_cfr_fps=25.)
+                                            meta, confirmed_cfr_fps=25., time_evidence='synthetic native cadence')
     assert list(values['metric_status']) == ['valid', 'invalid_source_frame']
     assert np.isnan(values['geometry_time_us'][1])
 

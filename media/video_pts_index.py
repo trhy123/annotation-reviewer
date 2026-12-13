@@ -294,6 +294,7 @@ class VideoPtsIndex:
     raw_pts: tuple[float | None, ...] = ()
     keyframes: tuple[int, ...] = ()
     estimated_frames: int = 0
+    stream_clock: dict | None = None
 
     @cached_property
     def seekable(self) -> bool:
@@ -361,6 +362,22 @@ class VideoPtsIndex:
         return cls(str(video_path), (), fps, False, estimated_frames=max(0, int(frame_count)))
 
 
+_STREAM_ENTRIES = 'stream=avg_frame_rate,r_frame_rate,time_base,start_pts,duration_ts'
+
+def _stream_clock(path, ffprobe, stream_index, job):
+    """Read stream descriptors alongside the background picture scan."""
+    if not ffprobe:
+        return {}
+    try:
+        result = _run_probe([str(ffprobe), '-v', 'error', '-select_streams', f'v:{stream_index}',
+            '-show_entries', _STREAM_ENTRIES,
+            '-of', 'json', str(path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            encoding='utf-8', timeout=8, job=job, **_hidden_subprocess_kwargs())
+        return json.loads(result.stdout)['streams'][0]
+    except (KeyError, ValueError, IndexError, OSError, subprocess.SubprocessError):
+        return {}
+
+
 def _load_or_build_video_pts_index(
     video_path: str | Path,
     *,
@@ -387,12 +404,14 @@ def _load_or_build_video_pts_index(
             pts = tuple(float(value) for value in cached.get("pts", ()))
             if pts:
                 return VideoPtsIndex(str(path), pts, float(nominal_fps), True,
-                                     tuple(cached.get("raw_pts", ())), tuple(cached.get("keyframes", ())))
+                                     tuple(cached.get("raw_pts", ())), tuple(cached.get("keyframes", ())),
+                                     stream_clock=cached.get('stream_clock') or {})
     except Exception:
         pass
 
     sibling = Path(ffprobe_path).with_name("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
     ffmpeg = Path(ffmpeg_path) if ffmpeg_path else sibling
+    stream_clock = None
     if ffmpeg.is_file():
         try:
             raw, keyframes = _scan_parallel_index(path, ffmpeg, ffprobe_path=ffprobe_path,
@@ -406,16 +425,18 @@ def _load_or_build_video_pts_index(
                 raw, keyframes = _scan_picture_index(path, ffmpeg, stream_index=stream_index,
                     hwaccel="none", threads=threads, progress=progress, job=job)
             except RuntimeError:
-                raw, keyframes = _scan_probe_index(path, ffprobe_path, stream_index, job=job)
+                raw, keyframes, stream_clock = _scan_probe_index(path, ffprobe_path, stream_index, job=job)
     else:
-        raw, keyframes = _scan_probe_index(path, ffprobe_path, stream_index, job=job)
+        raw, keyframes, stream_clock = _scan_probe_index(path, ffprobe_path, stream_index, job=job)
 
     if progress:
         progress("finalizing", len(raw), raw[0] if raw else None)
     pts = _normalise_pts(raw, nominal_fps=float(nominal_fps), expected_frames=int(expected_frames))
     if not pts:
         raise RuntimeError("ffprobe returned no video-frame timestamps")
-    payload = {"signature": signature, "pts": pts, "raw_pts": raw, "keyframes": keyframes,
+    if stream_clock is None:
+        stream_clock = _stream_clock(path, ffprobe_path, stream_index, job)
+    payload = {"signature": signature, "stream_clock": stream_clock, "pts": pts, "raw_pts": raw, "keyframes": keyframes,
                "verified_decoded": True}
     temporary = cache_path.with_suffix(f".{uuid4().hex}.tmp")
     try:
@@ -424,7 +445,8 @@ def _load_or_build_video_pts_index(
         os.replace(temporary, cache_path)
     except OSError:
         temporary.unlink(missing_ok=True)
-    return VideoPtsIndex(str(path), pts, float(nominal_fps), True, tuple(raw), tuple(keyframes))
+    return VideoPtsIndex(str(path), pts, float(nominal_fps), True, tuple(raw), tuple(keyframes),
+                         stream_clock=stream_clock)
 
 
 def _scan_parallel_index(path, ffmpeg, *, ffprobe_path, stream_index=0, hwaccel="auto",
@@ -624,7 +646,7 @@ def _scan_probe_index(path, ffprobe_path, stream_index, *, job=None):
         "-select_streams",
         f"v:{int(stream_index)}",
         "-show_entries",
-        "frame=best_effort_timestamp_time,key_frame",
+        "frame=best_effort_timestamp_time,key_frame:" + _STREAM_ENTRIES,
         "-of",
         "json",
         str(path),
@@ -645,7 +667,9 @@ def _scan_probe_index(path, ffprobe_path, stream_index, *, job=None):
         detail = completed.stderr.strip() or f"ffprobe exited with {completed.returncode}"
         raise RuntimeError(detail)
     if completed.stdout.lstrip().startswith('{'):
-        records = json.loads(completed.stdout).get('frames', [])
+        payload = json.loads(completed.stdout)
+        records = payload.get('frames', [])
+        stream = (payload.get('streams') or [{}])[0]
         raw = []
         keyframes = []
         for i, record in enumerate(records):
@@ -659,4 +683,5 @@ def _scan_probe_index(path, ffprobe_path, stream_index, *, job=None):
     else:
         raw = _parse_ffprobe_pts(completed.stdout)
         keyframes = []
-    return raw, keyframes
+        stream = {}
+    return raw, keyframes, stream

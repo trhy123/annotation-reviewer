@@ -78,7 +78,7 @@ class VideoPtsIndexTests(unittest.TestCase):
         )
 
     def test_mp4_counts_decoded_pictures_instead_of_estimated_or_packet_frames(self):
-        payload = {'frames': [{'best_effort_timestamp_time': '2.000', 'key_frame': 1},
+        payload = {'streams': [{'time_base': '1/25'}], 'frames': [{'best_effort_timestamp_time': '2.000', 'key_frame': 1},
                               {'best_effort_timestamp_time': '2.040'},
                               {'best_effort_timestamp_time': '2.080'}]}
         with tempfile.TemporaryDirectory() as folder:
@@ -91,7 +91,10 @@ class VideoPtsIndexTests(unittest.TestCase):
                 self.assertEqual(index.raw_pts, (2., 2.04, 2.08))
                 self.assertEqual(run.call_count, 1)
                 command = run.call_args.args[0]
-                self.assertEqual(command[command.index('-show_entries')+1], 'frame=best_effort_timestamp_time,key_frame')
+                self.assertEqual(command[command.index('-show_entries')+1], 'frame=best_effort_timestamp_time,key_frame:' + video_pts_index._STREAM_ENTRIES)
+                cached = video_pts_index._load_or_build_video_pts_index(path, ffprobe_path='ffprobe', nominal_fps=25, expected_frames=4)
+                self.assertEqual(cached.stream_clock, {'time_base': '1/25'})
+                run.assert_called_once()
 
     def test_old_mp4_family_caches_are_revalidated_by_decoding(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(video_pts_index, '_cache_root', return_value=Path(folder)):
@@ -233,7 +236,7 @@ class VideoPtsIndexTests(unittest.TestCase):
             ffmpeg.touch()
             with patch.object(video_pts_index, "_cache_root", return_value=Path(folder)), \
                  patch.object(video_pts_index, "_scan_picture_index", side_effect=RuntimeError("missing null muxer")), \
-                 patch.object(video_pts_index, "_scan_probe_index", return_value=([1.44, 1.48], [1])) as probe:
+                 patch.object(video_pts_index, "_scan_probe_index", return_value=([1.44, 1.48], [1], {})) as probe:
                 index = video_pts_index._load_or_build_video_pts_index(path,
                     ffprobe_path="ffprobe", ffmpeg_path=ffmpeg, nominal_fps=25, expected_frames=2)
             self.assertTrue(index.exact)

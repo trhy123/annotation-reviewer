@@ -289,7 +289,7 @@ class ContractTests(unittest.TestCase):
         data, meta['metric_coordinate_contract'] = registered_annotation_rows(rows, meta)
         unverified = normalize_rows(rows.assign(**data), meta, 'test', Path('ruler.csv'))
         self.assertTrue(unverified.ruler_velocity_cm_s.isna().all())
-        data, meta['metric_coordinate_contract'] = registered_annotation_rows(rows, meta, confirmed_cfr_fps=25)
+        data, meta['metric_coordinate_contract'] = registered_annotation_rows(rows, meta, confirmed_cfr_fps=25, time_evidence='synthetic native cadence')
         result = normalize_rows(rows.assign(**data),meta,'test',Path('ruler.csv')).set_index(['class','frame'])
         self.assertAlmostEqual(result.loc[('bee',2),'ruler_velocity_cm_s'],25.)
         self.assertAlmostEqual(result.loc[('hornet',2),'ruler_velocity_cm_s'],-25.)
@@ -314,7 +314,7 @@ class ContractTests(unittest.TestCase):
         ruler = scale.ruler_line_calibration(line, positive_direction_px=[1, 0])
         ruler['dimension_intent'] = '1d_only'
         meta['scale_calibration'] = scale.calibration_to_json_value(ruler)
-        data, meta['metric_coordinate_contract'] = registered_annotation_rows(rows, meta, confirmed_cfr_fps=20)
+        data, meta['metric_coordinate_contract'] = registered_annotation_rows(rows, meta, confirmed_cfr_fps=20, time_evidence='synthetic native cadence')
         result = normalize_rows(rows.assign(**data), meta, 'test', Path('x'))
         np.testing.assert_allclose(result.ruler_s_cm, [1., 3., 4.])
         np.testing.assert_allclose(result.ruler_velocity_cm_s.iloc[1:], [40., 20.])

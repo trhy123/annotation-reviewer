@@ -280,6 +280,7 @@ class TrackingEditShortcutTests(unittest.TestCase):
         now = [10.]
         with (patch('ui.tracking_controller.QApplication.keyboardModifiers', return_value=required),
               patch('ui.tracking_controller.time.perf_counter', side_effect=lambda: now[0]),
+              patch('ui.tracking_controller.QCursor.pos', return_value=self.w.canvas.mapToGlobal(self.w.canvas.rect().center())),
               patch.object(self.w.tracking_input, 'source_point', return_value=(60, 40)),
               patch.object(ctrl, 'request') as request, patch.object(ctrl, 'submit_assist')):
             self.assertTrue(ctrl.start_rapid_manual())
@@ -303,6 +304,7 @@ class TrackingEditShortcutTests(unittest.TestCase):
         self.w.set_widget_value_quietly(ctrl.panel.reverse, True)
         ctrl.alt_state = dict(new=True, running=True, manual=False, steps=0, engine=None, overwrite=False)
         with (patch('ui.tracking_controller.QApplication.keyboardModifiers', return_value=Qt.ControlModifier | Qt.AltModifier),
+              patch('ui.tracking_controller.QCursor.pos', return_value=self.w.canvas.mapToGlobal(self.w.canvas.rect().center())),
               patch.object(self.w.tracking_input, 'source_point', return_value=(60, 40)),
               patch.object(ctrl, 'request') as request, patch.object(ctrl, 'submit_assist')):
             ctrl.start_rapid_manual()

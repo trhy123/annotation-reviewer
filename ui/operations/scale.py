@@ -1878,6 +1878,9 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
                 reference_to_motion = inverse_camera_matrices([self.camera_motion_matrix_for_frame(reference)], strict=True)[0]
                 transform = self.camera_motion_matrix_for_frame(frame) @ reference_to_motion
 
+        elif expanded:
+            transform = self.camera_reference_matrix(reference, expanded=True)
+
         if (point is not None or (moving and not legacy_canvas)) and origin is None:
             transform, reference_to_motion = np.full((3, 3), np.nan), None
         if not reviewed and self.scale_revision_stale(calibration):
@@ -2055,7 +2058,14 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             identity = str(line.get('id', f'L{line_index+1}'))
             if self.scale_edit_active and line.get('role') == 'metric_ruler' and len(self.scale_length_map(line)) < len(raw_points) - 1:
                 highlights[identity] = 'error'
+            guide = None
+            if self.scale_edit_active and (line_index in selected_lines or (selected_point and selected_point[0] == line_index)):
+                tick = selected_point[1] if selected_point and selected_point[0] == line_index else None
+                proposal = self.ruler_guide(line, tick)
+                if proposal:
+                    guide = [map_point(*point) for point in proposal]
             overlays.append({
+                "guide": guide if guide and all(guide) else None,
                 "points": display_points,
                 "ticks": ticks,
                 "dimensions": dimensions,

@@ -159,21 +159,21 @@ class OperationsCameraMixin:
         layout.addWidget(self.camera_motion_clear_frame_btn, 1, 5)
         layout.addWidget(self.camera_motion_clear_all_btn, 1, 6)
 
-        layout.addWidget(QLabel(tr("Enabled slots:")), 2, 0, 1, 2, alignment=Qt.AlignCenter)
+        layout.addWidget(QLabel(tr("Enabled slots:")), 2, 0, 1, 1)
         set_help(self.camera_anchor_count_combo, tr('Enabled anchor slots. Extra stored observations can be re-enabled.'))
-        layout.addWidget(self.camera_anchor_count_combo, 2, 2)
+        layout.addWidget(self.camera_anchor_count_combo, 2, 1)
         self.camera_motion_model_combo = ResolvedComboBox()
         for model in ("auto", *CAMERA_MODE_MIN_POINTS):
             self.camera_motion_model_combo.addItem(model.capitalize(), model)
             self.camera_motion_model_combo.setItemData(
                 self.camera_motion_model_combo.count() - 1, CAMERA_MODEL_TIPS[model], Qt.ItemDataRole.ToolTipRole)
         self.camera_motion_model_combo.currentIndexChanged.connect(self.set_camera_motion_model_from_ui)
-        layout.addWidget(self.camera_motion_model_combo, 2, 3, 1, 2)
+        layout.addWidget(self.camera_motion_model_combo, 2, 2, 1, 2)
         self.camera_track_anchor_btn = QPushButton(tr("Track"))
         set_help(self.camera_track_anchor_btn, help_message('operations.camera.camera_track_anchor_btn'))
         self.camera_track_anchor_btn.clicked.connect(self.start_camera_anchor_tracking)
-        layout.addWidget(self.camera_track_anchor_btn, 2, 5)
-        layout.addWidget(self.camera_motion_auto_btn, 2, 6)
+        layout.addWidget(self.camera_track_anchor_btn, 2, 4)
+        layout.addWidget(self.camera_motion_auto_btn, 2, 5)
 
         self.camera_motion_table = HorizontalScrollTable(0, 0)
         self.camera_motion_table.scroll_vertically_with_alt = True
@@ -184,7 +184,7 @@ class OperationsCameraMixin:
         self.camera_motion_table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         row_header = self.camera_motion_table.verticalHeader()
         column_header = self.camera_motion_table.horizontalHeader()
-        column_header.setFixedHeight(column_header.fontMetrics().height() + 3)
+        column_header.setFixedHeight(column_header.fontMetrics().height() + 6)
         row_height = self.camera_motion_table.fontMetrics().height() + 2
         row_header.setMinimumSectionSize(row_height)
         row_header.setDefaultSectionSize(row_height)
@@ -514,7 +514,7 @@ class OperationsCameraMixin:
         key = (id(index), self.session.video_path, width, height, fps)
         if getattr(self, '_geometry_time_key', None) != key:
             from pathlib import Path
-            from media.analysis_clock import source_video_fingerprint
+            from media.analysis_clock import decoded_clock, source_video_fingerprint
             video_path = self.session.video_path
             same_source = index and video_path and Path(index.video_path).resolve() == Path(video_path).resolve()
             times = [round(t * 1e6) for t in index.pts] if same_source and index.exact and index.seekable else []
@@ -523,7 +523,11 @@ class OperationsCameraMixin:
             timeline = dict(pts_us=times, fps=fps if math.isfinite(fps) and fps > 0 else 0.,
                             timestamp_source='pts' if times else 'fps_derived' if fps > 0 else 'frame_index',
                             width=width, height=height)
+            if times:
+                timeline.update(decoded_clock(times, getattr(index, 'stream_clock', None) or {},
+                                              fps, index.raw_pts[0]))
             if video_path and Path(video_path).is_file():
+                timeline['fingerprint_algorithm'] = 'sha256-size-and-three-64KiB-samples'
                 timeline['video_sample_sha256'] = source_video_fingerprint(video_path)
             self._geometry_time_key, self._geometry_time = key, timeline
         return self._geometry_time
@@ -1866,7 +1870,21 @@ class OperationsCameraMixin:
             return bool(review['camera'] and review['camera'].get('enabled', True))
         return bool(hasattr(self, 'camera_motion_enable_check') and self.camera_motion_enable_check.isChecked())
 
+    def canvas_rotation(self):
+        control = getattr(self, 'canvas_rotate_check', None)
+        if control is not None and control.isChecked() and self.camera_canvas_mode() == 'fixed_canvas':
+            return self.canvas_angle_spin.value()
+        return 0.
+
+    def canvas_rotation_matrix(self, width, height):
+        angle = math.radians(self.canvas_rotation())
+        c, s = math.cos(angle), math.sin(angle)
+        return np.array([[c, -s, (width*(1-c)+height*s)/2],
+                         [s, c, (height*(1-c)-width*s)/2], [0., 0., 1.]])
+
     def camera_expanded_canvas_enabled(self) -> bool:
+        if self.canvas_rotation():
+            return True
         review = getattr(self, '_display_geometry_review', None)
         motion = None if review is None else review.get('motion')
         return bool(
@@ -1905,6 +1923,7 @@ class OperationsCameraMixin:
             *size,
             self.camera_interpolator_signature(),
             legacy_motion,
+            self.canvas_rotation(), self.camera_enabled_for_display(),
             motion,
         )
 
@@ -1925,7 +1944,9 @@ class OperationsCameraMixin:
             self.compile_camera_motion_interpolator()
             samples = [(keys, points) for keys, points in self._camera_anchor_samples_cache if keys]
         preview_motion = signature[-1]
-        if preview_motion is not None:
+        if self.canvas_rotation() and not self.camera_enabled_for_display():
+            inverses = np.repeat(np.eye(3)[None], max_frame, axis=0)
+        elif preview_motion is not None:
             inverses = inverse_camera_matrices(preview_motion.matrices(frames), strict=True)
         elif len(samples) == 1 and self.camera_review_options() is None:
             keys, points = samples[0]
@@ -1937,6 +1958,9 @@ class OperationsCameraMixin:
         valid = projection_domain_mask(inverses, [[0, 0], [width, 0], [width, height], [0, height]])
         fallback = {frame for frame, ok in zip(frames, valid) if not ok}
         inverses[~valid] = np.eye(3)
+        rotation = self.canvas_rotation_matrix(width, height)
+        if self.canvas_rotation():
+            inverses = rotation @ inverses
         try:
             min_x, min_y, max_x, max_y = expanded_motion_bounds(inverses, width, height,
                                                                max_pixels=max(64 * 1024 * 1024, width * height))
@@ -1949,6 +1973,7 @@ class OperationsCameraMixin:
             "width": max(width, max_x - min_x),
             "height": max(height, max_y - min_y),
             "offset": (float(-min_x), float(-min_y)),
+            "reference_to_canvas": offset @ rotation,
             "matrices": dict(zip(frames, offset @ inverses)),
             "source_fallback_frames": sorted(fallback),
         }
@@ -1961,7 +1986,8 @@ class OperationsCameraMixin:
         if preview and preview["signature"] == signature and frame_id in preview["matrices"]:
             return preview
         _, width, height = signature[:3]
-        inverse = inverse_camera_matrices([self.camera_motion_matrix_for_frame(frame_id)], strict=True)
+        rotation = self.canvas_rotation_matrix(width, height)
+        inverse = rotation @ inverse_camera_matrices([self.camera_motion_matrix_for_frame(frame_id)], strict=True)
         try:
             min_x, min_y, max_x, max_y = expanded_motion_bounds(inverse, width, height,
                                                                max_pixels=max(64 * 1024 * 1024, width * height))
@@ -1981,6 +2007,7 @@ class OperationsCameraMixin:
         preview = {
             "signature": signature, "width": max_x - min_x, "height": max_y - min_y,
             "offset": (float(-min_x), float(-min_y)),
+            "reference_to_canvas": offset @ rotation,
             "matrices": {frame_id: offset @ inverse[0]},
         }
         self._camera_canvas_preview = preview
@@ -2037,9 +2064,12 @@ class OperationsCameraMixin:
     def camera_reference_matrix(self, reference_frame, frame_id=None, *, expanded=None):
         frame = int(self.current_frame if frame_id is None else frame_id)
         reference = int(reference_frame or 1)
-        if not self.camera_enabled_for_display():
-            return np.eye(3)
         expanded = self.camera_expanded_canvas_enabled() if expanded is None else expanded
+        if not self.camera_enabled_for_display():
+            if expanded and self.canvas_rotation():
+                canvas = self.camera_canvas_geometry(frame_id=frame)
+                return canvas['reference_to_canvas']
+            return np.eye(3)
         canvas = self.camera_canvas_geometry(frame_id=frame, include_inactive=True) if expanded else None
         key = (self.camera_interpolator_signature(), reference, frame, bool(expanded),
                self.camera_canvas_signature(),
@@ -2053,7 +2083,7 @@ class OperationsCameraMixin:
         if matrix is None:
             to_reference = inverse_camera_matrices([self.camera_motion_matrix_for_frame(reference)], strict=True)[0]
             # The preview canvas may have a warp only for the displayed frame.
-            to_display = (translation_matrices([canvas['offset']])[0] if canvas is not None
+            to_display = (canvas['reference_to_canvas'] if canvas is not None
                           else self.camera_motion_matrix_for_frame(frame))
             matrix = to_display @ to_reference
         self._camera_reference_matrix_cache = (key, matrix)
@@ -2101,7 +2131,7 @@ class OperationsCameraMixin:
         if frame is not None and warp_frame:
             out_frame = self.warp_camera_canvas_frame(frame, matrix, canvas_size)
         mapped_items = [self.camera_canvas_transform_box(item, matrix) for item in overlay_items]
-        trail_matrix = translation_matrices([info["offset"]])[0] if trails_in_reference and trails else matrix
+        trail_matrix = info["reference_to_canvas"] if trails_in_reference and trails else matrix
         if trails_in_reference and frame_id in info.get('source_fallback_frames', ()):
             trails = []
         mapped_trails = transform_trail_polylines(trails, trail_matrix)

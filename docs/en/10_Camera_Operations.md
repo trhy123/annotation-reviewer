@@ -26,7 +26,7 @@ Open **Calibrate → Camera** on the command tab bar, next to Scale. Review Came
 | Add | Add the current keyframe, possibly initialized from interpolated positions that still require visual verification |
 | Delete | Act on the selected observation, keyframe column, Anchor row or displacement |
 | Clear | Clear the entire set of Camera motion evidence |
-| Enabled slots | Enable the first 1–8 slots; observations beyond this count remain stored and greyed out and can be re-enabled |
+| Enabled slots | Enable the first 1–8 anchor slots; observations beyond this count remain stored and greyed out and can be re-enabled |
 | Model | Auto or maximum permitted complexity; see 10.4 |
 | Track | Track the currently selected individual background Anchor |
 | Estimate | Prefill keyframes from adjacent-image displacement |
@@ -153,6 +153,8 @@ In Display → Camera canvas choose one:
 
 - **Fixed video** keeps the original video fixed in the viewer; Axis, Grid and references follow the background. Useful for inspecting original imagery.
 - **Fixed canvas** uses a common expanded canvas to stabilize the background while video moves. Useful for arena-relative motion.
+
+Select Fixed canvas in Display → Camera canvas, then enable **Rotate**. Positive angles rotate clockwise. The image and overlays share a display transform, inverted for picking. Rotation uses `cpu_frames` and preserves source boxes, keypoints and measurement axes.
 
 Both use the same source coordinates and registration. View zoom/panning changes display; dragging Anchors changes registration. Padding outside the source image adds no captured imagery. With Render set to mpv_gl, selecting Fixed canvas prompts a switch to cpu_frames so video pictures can be transformed. This does not prohibit OpenGL overlay rendering.
 

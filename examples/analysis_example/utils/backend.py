@@ -19,7 +19,7 @@ def backend_provenance():
         spec = tomllib.loads((_ROOT / _BUILD).read_text(encoding="utf-8"))
         files = {name: hashlib.sha256((_ROOT / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
                  for name in spec["tool"]["ar-analysis-geometry"]["modules"]}
-        return {"version": spec["project"]["version"], "api_version": 1, "layout": "source_checkout",
+        return {"version": spec["project"]["version"], "api_version": 2, "layout": "source_checkout",
                 "files": files, "sha256": hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()}
     try:
         package = resources.files("ar_analysis_geometry")
@@ -28,8 +28,8 @@ def backend_provenance():
             "Install ar-analysis-geometry from the example's backend directory before running analysis."
         ) from None
     result = json.loads(package.joinpath("_release.json").read_text(encoding="utf-8"))
-    if result["api_version"] != 1 or version("ar-analysis-geometry") != result["version"]:
-        raise ValueError("This example requires a matching installation of analysis geometry API version 1.")
+    if result["api_version"] != 2 or version("ar-analysis-geometry") != result["version"]:
+        raise ValueError("This example requires a matching installation of analysis geometry API version 2.")
     for path, expected in result["files"].items():
         content = package.joinpath(*path.split("/")).read_bytes()
         if hashlib.sha256(content).hexdigest() != expected:

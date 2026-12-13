@@ -39,12 +39,14 @@ def analysis_keep_mask(rows):
     return numeric.ne(0).fillna(True) & ~text.isin(('false', 'no'))
 
 
-def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibility', confirmed_cfr_fps=None):
+def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibility', confirmed_cfr_fps=None,
+                               time_evidence=None, fps_override_reason=None):
     """Map source centres once. Raw observations are authoritative in both file formats."""
     from core.scale_calibration import ruler_axis_positions
 
     camera = metadata.get('camera_anchor_keyframes') or {}
-    timeline = resolve_analysis_timeline(metadata, camera.get('review'), confirmed_cfr_fps=confirmed_cfr_fps)
+    timeline = resolve_analysis_timeline(metadata, camera.get('review'), confirmed_cfr_fps=confirmed_cfr_fps,
+                                        time_evidence=time_evidence, fps_override_reason=fps_override_reason)
     motion = analysis_camera_motion(camera)
     video = metadata.get('info_video') or {}
     original_scale = metadata.get('scale_calibration')

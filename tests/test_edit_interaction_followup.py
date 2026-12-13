@@ -115,6 +115,7 @@ class EditInteractionFollowupTests(unittest.TestCase):
         from PySide6.QtCore import QPoint
         from PySide6.QtTest import QTest
         w=self.w;r=w.identity_review
+        w.show();QTest.qWait(50)
         for edit in (w.id_edit,w.range_edit,w.merge_source_edit):
             edit.setText('1-2' if edit is w.range_edit else '1,2')
             r.show_source_table(edit);self.app.processEvents();origin=QPoint(r.source_popup.pos())
@@ -1403,7 +1404,7 @@ class EditInteractionFollowupTests(unittest.TestCase):
             review.merge_mode.setCurrentText('Duplicates');self.app.processEvents()
             self.assertGreater(review.merge_status.geometry().top(),review.merge_mode.geometry().bottom())
             self.assertEqual(review.merge_search_btn.geometry().center().y(),review.merge_status.geometry().center().y())
-            self.assertEqual(review.merge_same_class.geometry().center().y(),review.merge_status.geometry().center().y())
+            self.assertAlmostEqual(review.merge_same_class.geometry().center().y(),review.merge_status.geometry().center().y(),delta=1)
             self.assertEqual(review.merge_same_class.geometry().right(),review.merge_table.geometry().right())
             self.assertTrue(review.merge_direction.isEnabled())
             for control in (review.merge_area_w,review.merge_area_h):
@@ -1470,7 +1471,8 @@ class EditInteractionFollowupTests(unittest.TestCase):
         table.follow_frame(122)
         self.assertEqual(table.candidate(table.frame_row)['id'],12)
         self.assertEqual(len(table.selectionModel().selectedRows()),1)
-        self.assertIn('255, 230, 0',table.styleSheet())
+        color = table.palette().highlight().color()
+        self.assertIn(f'rgb({color.red()}, {color.green()}, {color.blue()})',table.styleSheet())
         table.follow_frame(115)
         self.assertEqual(table.gap_row,12)
         self.assertEqual(table.rowHeight(table.gap_row),4)

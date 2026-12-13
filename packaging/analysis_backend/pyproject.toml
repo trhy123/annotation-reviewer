@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ar-analysis-geometry"
-version = "1.0.0"
+version = "2.0.0"
 description = "Annotation Reviewer saved geometry and source-clock analysis backend"
 requires-python = ">=3.11"
 dependencies = [

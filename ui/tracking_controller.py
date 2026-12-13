@@ -376,8 +376,9 @@ class TrackingController(QObject):
         step = self.direction
         row=self.buffer.merged_rows().get(current)
         max_lag = RECENT_TRACKING_SEED_FRAMES if self.camera_anchor is None else 1
-        target = current if row is None and 0 < (current - self.engine.predictor.frame) * step <= max_lag else current + step
-        if self.engine.predictor.frame!=current and row is not None:
+        resume = (current not in self.buffer.rows and 0 < (current - self.engine.predictor.frame) * step <= max_lag)
+        target = current if resume else current + step
+        if not resume and self.engine.predictor.frame!=current and row is not None:
             if (current-self.engine.predictor.frame)*step<0:
                 for sample in self.engine.templates: sample['template']=sample['original'].copy()
             self.engine.correct_position(row['x'],row['y'],current)
@@ -1489,7 +1490,7 @@ class TrackingController(QObject):
 
     def apply_curve(self):
         window = self.window
-        if self.curve_committing:
+        if self.curve_committing or window.annotation_commit_busy():
             return False
         if getattr(window, 'filter_edit_rows', None) is not None and window.filter_edit_guard():
             return False
@@ -1524,7 +1525,7 @@ class TrackingController(QObject):
                 edit = buffer
             else:
                 self.curve_preview = None
-                if not self.finish():
+                if not self._finish_pending():
                     self.curve_preview = preview
                     window.update_trajectory_controls()
                     return
@@ -1595,6 +1596,10 @@ class TrackingController(QObject):
     def finish(self):
         if self.buffer is not None and self.window.annotation_commit_busy():
             return False
+        return self._finish_pending()
+
+    def _finish_pending(self):
+        # Applying a curve already owns the processing guard.
         if self.curve_preview is not None:
             self.status(tr("Apply or discard the curve preview before finishing/saving."))
             return False

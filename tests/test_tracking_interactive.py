@@ -139,6 +139,9 @@ class TrackingInteractiveTests(unittest.TestCase):
     def setUp(self):
         from tracking_test_support import accept_tracking_setup
         accept_tracking_setup(self)
+        settings = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'settings.ini'
+        self.enterContext(patch('app.config.SETTINGS_INI_PATH', settings))
+        self.enterContext(patch('ui.window.SETTINGS_INI_PATH', settings))
         self.window = MainWindow()
         self.window._recovery_enabled = False
         self.window.session.set_video_info('synthetic.avi', fps=25, total_frames=100, width=180, height=140)
@@ -162,6 +165,9 @@ class TrackingInteractiveTests(unittest.TestCase):
         self.window.remember_project_display_styles()
         self.window.session.dirty = False
         self.window.close()
+        self.window.deleteLater()
+        from PySide6.QtCore import QCoreApplication
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         self.app.processEvents()
 
     def mouse(self, kind, x, y, modifiers=Qt.KeyboardModifier.NoModifier):

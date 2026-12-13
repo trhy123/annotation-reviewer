@@ -42,6 +42,7 @@ def write_sample_manifest(folder, sample, annotation, sidecar, start, end, confi
     time_verified = points.attrs.get("time_verified", points.attrs["time_basis"] == "pts")
     write_manifest(folder / "sample_manifest.json", inputs=inputs, config=config,
                    extra=dict(sample_id=sample, time_basis=points.attrs["time_basis"],
+                              time_diagnostics=points.attrs.get("time_diagnostics"),
                               time_verified=time_verified, time_evidence=points.attrs.get("time_evidence"),
                               timeline={key: timeline[key] for key in ("decoded_picture_count", "end_us", "fps",
                                         "timestamp_source", "cfr_confirmation") if key in timeline},
@@ -58,8 +59,11 @@ def analyze_sample(task):
     sample, annotation, sidecar, start, end, run_dir, config = task
     points = load_trajectory(annotation, sidecar, assume_cfr=config.get("assume_cfr", False),
                              fps=config.get("fps"), frame_origin=config.get("frame_origin"),
-                             time_evidence=config.get("time_evidence"),
+                             time_evidence=config.get("time_evidence"), fps_override_reason=config.get("fps_override_reason"),
                              include_extrapolated=config.get("include_extrapolated", False))
+    metadata = points.attrs.get("metadata", {})
+    start = metadata.get("analysis_start_frame") if start is None else int(start)
+    end = metadata.get("analysis_end_frame") if end is None else int(end)
     points["sample_id"] = sample
     if start is not None:
         points = points[points["frame"] >= start]
@@ -228,12 +232,14 @@ def main(argv=None):
     tasks = []
     for sample, row in zip(samples, rows.to_dict("records")):
         directory = args.manifest.resolve().parent
-        start = int(row["first_frame"]) if row.get("first_frame") else None
-        end = int(row["last_frame"]) if row.get("last_frame") else None
-        if start is not None and end is not None and start > end:
-            parser.error(f"{sample}: first_frame is after last_frame.")
         sidecar = _resolve(row["metadata_file"], directory) if row.get("metadata_file") else None
-        tasks.append((sample, _resolve(row["annotation_file"], directory), sidecar, start, end, run_dir, config))
+        settings = config.copy()
+        if any(key in row for key in ("confirmed_fps", "time_evidence", "frame_origin", "fps_override_reason")):
+            settings.update(assume_cfr=bool(row.get("confirmed_fps")), fps=row.get("confirmed_fps") or None,
+                            frame_origin=row.get("frame_origin") or None, time_evidence=row.get("time_evidence") or None,
+                            fps_override_reason=row.get("fps_override_reason") or None)
+        tasks.append((sample, _resolve(row["annotation_file"], directory), sidecar,
+                      row.get("first_frame") or None, row.get("last_frame") or None, run_dir, settings))
     results = run_process_tasks(analyze_sample, tasks, max_workers=min(workers, len(tasks)), inner_threads=1)
     statuses = [{"sample_id": task[0], "rows": result.get("result"), "error": result.get("error", "")}
                 for task, result in zip(tasks, results)]

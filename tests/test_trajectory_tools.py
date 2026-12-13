@@ -516,6 +516,7 @@ class TrajectoryGuiTests(unittest.TestCase):
         preview=self.ctrl.curve_preview
         self.assertIsNotNone(preview)
         QTest.mouseDClick(tp.whole_curve,Qt.MouseButton.LeftButton)
+        QTest.mouseRelease(tp.whole_curve,Qt.MouseButton.LeftButton)
         self.assertTrue(tp.whole_curve.editor.isVisible())
         tp.whole_curve.editor.setText('2')
         QTest.keyClick(tp.whole_curve.editor,Qt.Key.Key_Return)
@@ -812,13 +813,13 @@ class TrajectoryGuiTests(unittest.TestCase):
         self.window.after_trail_simple_check.setChecked(True)
         self.assertIsNotNone(self.window.tracking_input.nearest_trail_point(pos,visible_only=True))
 
-    def test_curve_paint_cache_and_edge_clipping_match_written_centers(self):
+    def test_curve_paint_cache_preserves_outside_centers(self):
         curve=self.setup_curve();curve.move(1,'point',(-30,-40))
         image=QImage(720,560,QImage.Format.Format_RGB32);painter=QPainter(image)
         try:
             interaction=self.window.tracking_input
             interaction.paint_curve(painter);cached=interaction.curve_paths
-            point=interaction.point(4.5,5.5)
+            point=interaction.point(-30,-40)
             self.assertAlmostEqual(interaction.curve_dots[0].x(),point.x(),delta=1)
             self.assertAlmostEqual(interaction.curve_dots[0].y(),point.y(),delta=1)
             interaction.paint_curve(painter)

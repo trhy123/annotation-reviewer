@@ -20,7 +20,7 @@ def test_csv_reader_sidecar(tmp_path):
     pd.DataFrame({"frame":[1,2],"track_id":[7,7],"x":[10,11],"y":[20,21],"w":[3,3],"h":[4,4]}).to_csv(p,index=False,encoding="utf-8-sig")
     p.with_suffix(".metadata.json").write_text(json.dumps({"fps":10,"frame_numbering":"decoded_order_1_based","coordinate_format":"xywh_center_pixels"}))
     assert load_trajectory(p).time_s.isna().all()
-    d=load_trajectory(p, assume_cfr=True)
+    d=load_trajectory(p, assume_cfr=True, time_evidence='native synthetic rate')
     assert d.time_s.tolist()==[0.,.1]
     assert d.coordinate_unit.iloc[0]=="pixel"
     assert d.x_raw.tolist()==[10,11]
@@ -112,7 +112,7 @@ def test_compact_csv_metadata_and_integer_identity(tmp_path):
                   "x": [20., 21., np.inf], "y": [30., 30., 30.],
                   "info_video": ['{"fps":25,"scale_calibration":20}', None, None],
                   "info_points": ['{"analysis_start_frame":999}', None, None]}).to_csv(p, index=False)
-    d = load_trajectory(p, assume_cfr=True)
+    d = load_trajectory(p, assume_cfr=True, time_evidence='native synthetic rate')
     assert d.track_id.tolist() == ["1"] * 3
     assert d.point_valid.tolist() == [True, True, False]
     assert d.attrs["calibration"] == 20

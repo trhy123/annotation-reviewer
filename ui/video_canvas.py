@@ -172,6 +172,9 @@ class _VideoCanvasMixin:
         self.overlay_axis_label_outline_width = 1
         self.scale_bar_overlay: list[dict[str, Any]] = []
         self.scale_bar_overlay_visible = False
+        self._guide_timer = QTimer(self)
+        self._guide_timer.setSingleShot(True)
+        self._guide_timer.timeout.connect(self.update)
         self.scale_angle_overlay: list[dict[str, Any]] = []
         self.metric_plane = None
         self._metric_axis_signature = None
@@ -2161,6 +2164,15 @@ class _VideoCanvasMixin:
             ux, uy = dx / length, dy / length
             nx, ny = -uy, ux
 
+            if bar.get('guide') and self._guide_timer.isActive():
+                guide = [self.video_to_widget_float(*p) for p in bar['guide']]
+                painter.save()
+                painter.setPen(QPen(blue, 1.5, Qt.PenStyle.DashLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawLine(guide[0], guide[-1])
+                for point in guide:
+                    painter.drawEllipse(point, 7., 7.)
+                painter.restore()
             if bool(bar.get("selected_line", False)):
                 # White semi-transparent capsule outline: rectangle sides plus
                 # semicircular ends.  Its width is deliberately smaller than
@@ -2638,6 +2650,10 @@ class _VideoCanvasMixin:
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         pos = event.position().toPoint()
+        if self.scale_bar_edit_enabled and self.scale_bar_overlay_visible:
+            if not self._guide_timer.isActive():
+                self.update()
+            self._guide_timer.start(650)
         if self._middle_drag:
             delta = pos - self._last_mouse
             self.pan += delta

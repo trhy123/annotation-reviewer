@@ -5,7 +5,7 @@ import math
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QRect, QSignalBlocker, QTimer, Qt
 from PySide6.QtGui import QDoubleValidator, QIntValidator
-from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QRubberBand, QScrollArea,
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QRubberBand, QScrollArea,
                                QSizePolicy, QStyle, QVBoxLayout, QWidget)
 
 from app.i18n import tr
@@ -13,7 +13,7 @@ from ui.help_text import set_help
 from ui.scale_review_state import proportional_button_rows, scale_point_display, saved_scale_mode, saved_scale_click_sigma, scale_bar_role
 from core.scale_calibration import calibration_lines, calibration_constraints
 from ui.widgets import (CompactTextButton, QCheckBox, QComboBox, QDialog, QLabel, QLineEdit,
-                        QMenu, QPushButton, QRadioButton, ResolvedComboBox)
+                        QMenu, QPushButton, ResolvedComboBox)
 
 
 SCALE_AREAS = (('coverage', 'Video coverage'), ('canvas', 'Expanded canvas'),
@@ -219,6 +219,9 @@ class ScalePanelMixin:
         self.scale_all_point_labels = self.scale_settings_menu.addAction(tr('Show all tick labels'))
         self.scale_all_point_labels.setCheckable(True)
         self.scale_all_point_labels.toggled.connect(lambda _: self.refresh_scale_bar_overlay())
+        self.snap_tick_action = self.scale_settings_menu.addAction(tr('Align selected tick'), lambda: self.snap_ruler(True))
+        self.snap_bar_action = self.scale_settings_menu.addAction(tr('Align entire bar'), lambda: self.snap_ruler(False))
+        self.scale_settings_menu.aboutToShow.connect(self.update_snap_actions)
         self.scale_settings_menu.addAction(tr('Undo'), lambda: self.undo_scale_draft())
         self.scale_settings_menu.addAction(tr('Redo'), lambda: self.undo_scale_draft(redo=True))
         self.scale_settings_menu.addAction(tr('Select bars'), self.select_scale_rulers)
@@ -229,20 +232,16 @@ class ScalePanelMixin:
         self.scale_bar_combo = combo(width=48, width_labels=('L888 ×', 'Multiple…', '20 bars'))
         self.scale_bar_combo.activated.connect(self.select_scale_bar_from_panel)
         self.add_scale_bar_btn = button('Add bar', self.add_scale_bar)
-        self.scale_metric_btn = QRadioButton(tr('Metric'))
-        self.scale_direction_btn = QRadioButton(tr('Direction', context='Scale'))
-        self.scale_metric_btn.toggled.connect(lambda on: on and self.change_scale_role('metric_ruler'))
-        self.scale_direction_btn.toggled.connect(lambda on: on and self.change_scale_role('direction_only'))
-        roles = QButtonGroup(self)
-        roles.addButton(self.scale_metric_btn)
-        roles.addButton(self.scale_direction_btn)
-        self.scale_roles = roles
+        self.scale_role_combo = combo(width=68, width_labels=('Metric', 'Direction'))
+        self.scale_role_combo.addItem(tr('Metric'), 'metric_ruler')
+        self.scale_role_combo.addItem(tr('Direction', context='Scale'), 'direction_only')
+        self.scale_role_combo.activated.connect(lambda index: self.change_scale_role(self.scale_role_combo.itemData(index)))
         self.scale_enable_btn = button('Enable', lambda: self.set_scale_selection_enabled(True))
         self.scale_disable_btn = button('Disable', lambda: self.set_scale_selection_enabled(False))
         self.delete_scale_bar_btn = button('Delete', self.scale_delete_selection)
         set_help(self.delete_scale_bar_btn, tr('Delete the selected point or selected bars. Deleting a point on a two-point bar deletes that bar.'))
         panel.add_row(caption('Bar:', True), self.scale_bar_combo, self.add_scale_bar_btn,
-                      self.scale_metric_btn, self.scale_direction_btn, self.scale_enable_btn,
+                      self.scale_role_combo, self.scale_enable_btn,
                       self.scale_disable_btn, self.delete_scale_bar_btn)
 
         self.scale_point_combo = combo(width=45, width_labels=('P888',))
@@ -320,7 +319,7 @@ class ScalePanelMixin:
             return
         self._scale_panel_key = key
         controls = (self.scale_model_combo, self.scale_area_combo, self.scale_cross_combo, self.scale_bar_combo, self.scale_point_combo,
-                    self.scale_constraint_combo, self.scale_metric_btn, self.scale_direction_btn)
+                    self.scale_constraint_combo, self.scale_role_combo)
         with ExitStack() as stack:
             for control in controls:
                 stack.enter_context(QSignalBlocker(control))
@@ -346,11 +345,9 @@ class ScalePanelMixin:
             if len(selection) > 1:
                 self.scale_bar_combo.setItemText(0, tr('{count} bars', count=len(selection)))
                 self.scale_bar_combo.setItemData(0, ', '.join(bars[i]['id'] for i in selection), Qt.ItemDataRole.ToolTipRole)
-            self.scale_roles.setExclusive(False)
             roles = {scale_bar_role(bars[i], constraints) for i in selection}
-            self.scale_metric_btn.setChecked(roles == {'metric_ruler'})
-            self.scale_direction_btn.setChecked(roles == {'direction_only'})
-            self.scale_roles.setExclusive(True)
+            self.scale_role_combo.setCurrentIndex(
+                self.scale_role_combo.findData(next(iter(roles))) if len(roles) == 1 else -1)
             self.scale_point_combo.clear()
             self.scale_point_combo.addItem('—', None)
             if single:
@@ -374,8 +371,7 @@ class ScalePanelMixin:
         self.scale_add_point_btn.setEnabled(active and single is not None)
         self.scale_intervals_btn.setEnabled(active and single is not None and 'direction_only' not in roles)
         self.scale_add_angle_btn.setEnabled(active and len(bars) >= 2)
-        self.scale_metric_btn.setEnabled(active and bool(roles))
-        self.scale_direction_btn.setEnabled(active and bool(roles))
+        self.scale_role_combo.setEnabled(active and bool(roles))
         self.scale_enable_btn.setEnabled(active and any(bars[i]['id'] in excluded for i in selection))
         self.scale_disable_btn.setEnabled(active and any(bars[i]['id'] not in excluded for i in selection))
         self.scale_constraint_combo.setEnabled(self.scale_constraint_combo.count() > 1)
@@ -504,6 +500,61 @@ class ScalePanelMixin:
     def scale_point_observation(bar, index):
         observations = bar.get('raw_observations') or ()
         return observations[index] if index < len(observations) else None
+
+    @staticmethod
+    def ruler_guide(bar, tick=None):
+        """Project onto a straight line in the common registered picture."""
+        raw = np.asarray(bar.get('raw_click_points') or bar['points'], float)
+        if len(raw) < 3 or not np.isfinite(raw).all():
+            return None
+        support = raw if tick is None else np.delete(raw, tick, axis=0)
+        center = support.mean(axis=0)
+        axis = np.linalg.svd(support-center, full_matrices=False)[2][0]
+        along = (raw-center) @ axis
+        if not ((np.diff(along) > 0).all() or (np.diff(along) < 0).all()):
+            return None
+        proposed = center + along[:, None] * axis
+        changed = np.linalg.norm(proposed - raw, axis=1)
+        if (changed.max() if tick is None else changed[tick]) < .5:
+            return None
+        return proposed.tolist()
+
+    def update_snap_actions(self):
+        selected = self.scale_selected_bar_indexes() if self.scale_edit_active else []
+        bar = self.scale_pending_bars[selected[0]] if len(selected) == 1 else None
+        point = self.scale_selected_point
+        self.snap_tick_action.setEnabled(bool(bar and point and self.ruler_guide(bar, point[1])))
+        self.snap_bar_action.setEnabled(bool(bar and self.ruler_guide(bar)))
+
+    def snap_ruler(self, single):
+        index, = self.scale_selected_bar_indexes()
+        bar = self.scale_pending_bars[index]
+        tick = self.scale_selected_point[1] if single else None
+        proposed = self.ruler_guide(bar, tick)
+        if proposed is None:
+            return
+        width, height = self.session.annotation_view_size()
+        raw = list(bar.get('raw_click_points') or bar['points'])
+        observations = list(bar.get('raw_observations') or [None]*len(raw))
+        for i in ([tick] if single else range(len(raw))):
+            if self.scale_pending_space == 'source':
+                prior = observations[i] or {}
+                frame = prior.get('frame', self.scale_reference_frame())
+                matrix = self.camera_reference_matrix(self.scale_reference_frame(), frame, expanded=False)
+                mapped = self.camera_canvas_transform_point(matrix, *proposed[i])
+                if mapped is None or not (0 <= mapped[0] < width and 0 <= mapped[1] < height):
+                    self.statusBar().showMessage(tr('Alignment falls outside the observation frame.'), 5000)
+                    return
+                observations[i] = dict(self.geometry_observation(mapped, frame), derived='manual_alignment',
+                                       before_alignment=prior.get('before_alignment', prior))
+            raw[i] = proposed[i]
+        bar.update(points=list(raw), raw_click_points=raw)
+        if self.scale_pending_space == 'source':
+            bar['raw_observations'] = observations
+        bar.pop('fit', None)
+        self.scale_text_user_dirty = False
+        self.scale_evidence_changed()
+        self.refresh_scale_bar_overlay()
 
     def reframe_scale_selection(self, frame):
         """Prepare every projection before modifying anything in the draft."""

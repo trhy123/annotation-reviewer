@@ -40,7 +40,8 @@ def geometry_fixture():
     frames = range(1, len(poses) + 1)
     anchors = [[30, 30], [120, 35], [40, 95], [115, 90]]
     camera_geometry = backend_module('core.camera_geometry')
-    timeline = dict(pts_us=pts_us, end_us=end_us, decoded_picture_count=len(poses))
+    timeline = dict(pts_us=pts_us, end_us=end_us, decoded_picture_count=len(poses),
+                    experiment_time=dict(mode='original', evidence='Synthetic acquisition timestamps.'))
     review = dict(policy=camera_geometry.CAMERA_REVIEW_POLICY, timeline=timeline,
                   roi_px=[[0, 0], [160, 0], [160, 120], [0, 120]],
                   observation_sigma_px=1., max_disagreement_px=2.)

@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, QProcess, QTimer, QSettings
 from PySide6.QtGui import QColor
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import QApplication, QAbstractButton, QLineEdit as QtLineEdit, QComboBox as QtComboBox
-from PySide6.QtWidgets import QButtonGroup
+from PySide6.QtWidgets import QButtonGroup, QDoubleSpinBox
 from ui.widgets import CyclicTriStateCheckBox, QCheckBox
 from PySide6.QtWidgets import QColorDialog
 from PySide6.QtWidgets import QGridLayout
@@ -87,7 +87,7 @@ def display_settings_group(key):
     if key.startswith('display/hud_'): return 'HUD'
     if key.startswith('display/axis_'): return 'Axis'
     if key.startswith('display/metric_grid_'): return 'Metric grid'
-    if key.startswith('camera/') or key in ('display/camera_canvas_mode', 'display/camera_expanded_canvas'):
+    if key.startswith(('camera/', 'display/canvas_')) or key in ('display/camera_canvas_mode', 'display/camera_expanded_canvas'):
         return 'Camera canvas'
     if key.startswith('decoder/') or key in ('playback/render_mode', 'playback/mpv_path', 'playback/libmpv_path'):
         return 'Decoder'
@@ -613,7 +613,18 @@ class DataDisplayMixin:
             'fixed_canvas' if choice else 'fixed_video', force=True))
         canvas_layout.addWidget(self.camera_canvas_fixed_video_check, 0, 0)
         canvas_layout.addWidget(self.camera_canvas_expand_check, 0, 1)
-        canvas_layout.setColumnStretch(2, 1)
+        self.canvas_rotate_check = QCheckBox(tr('Rotate'))
+        self.canvas_angle_spin = QDoubleSpinBox()
+        self.canvas_angle_spin.setRange(-180., 180.)
+        self.canvas_angle_spin.setDecimals(2)
+        self.canvas_angle_spin.setKeyboardTracking(False)
+        self.canvas_angle_spin.setSuffix('°')
+        set_help(self.canvas_rotate_check, tr('Rotate the fixed canvas clockwise for display. Source pixels and measurement axes stay unchanged.'))
+        canvas_layout.addWidget(self.canvas_rotate_check, 0, 2)
+        canvas_layout.addWidget(self.canvas_angle_spin, 0, 3)
+        canvas_layout.setColumnStretch(4, 1)
+        self.canvas_rotate_check.toggled.connect(self.refresh_display)
+        self.canvas_angle_spin.valueChanged.connect(self.refresh_display)
 
         overlay_group = QGroupBox(tr("Overlay renderer"))
         overlay = QGridLayout(overlay_group)
@@ -1742,7 +1753,9 @@ class DataDisplayMixin:
         return ""
 
     def _load_display_styles(self, value) -> None:
+        self.canvas_angle_spin.setValue(safe_float(value("display/canvas_angle", 0.), 0.))
         bool_items = [
+            (self.canvas_rotate_check, "display/canvas_rotate", False),
             (self.ids_check, "display/show_ids", True),
             (self.track_labels_check, "display/show_labels", True),
             (self.track_ends_check, "display/show_track_ends", True),
@@ -2080,6 +2093,8 @@ class DataDisplayMixin:
 
     def display_style_settings_values(self) -> dict:
         values = {
+            "display/canvas_angle": self.canvas_angle_spin.value(),
+            "display/canvas_rotate": int(self.canvas_rotate_check.isChecked()),
             "display/show_ids": int(self.ids_check.isChecked()),
             "display/show_labels": int(self.track_labels_check.isChecked()),
             "display/show_track_ends": int(self.track_ends_check.isChecked()),
@@ -2836,6 +2851,8 @@ class DataDisplayMixin:
                 self.selection_arrow_always_check.blockSignals(False)
 
         expanded_canvas = self.camera_canvas_mode() == 'fixed_canvas'
+        self.canvas_rotate_check.setEnabled(expanded_canvas)
+        self.canvas_angle_spin.setEnabled(expanded_canvas and self.canvas_rotate_check.isChecked())
         if hasattr(self, "render_mode_combo"):
             self.render_mode_combo.setEnabled(not expanded_canvas)
         render_mode = self.render_mode_combo.currentText().strip().lower() if hasattr(self, "render_mode_combo") else "cpu_frames"

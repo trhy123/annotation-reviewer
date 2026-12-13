@@ -159,7 +159,7 @@ for result in summarize_motion(rows, confirmed_fps=10, first_frame=1, last_frame
 
 ### 16.2.3 时间与分析窗口
 
-优先使用与每张图片对应的 PTS，或已核对的 `time_s`／`timestamp_s` 列。逐帧时间通常需从源视频或可靠的对时记录另行取得。在开头、中间、末尾抽查对应关系，遇到裁切、倒序、拼接或可变帧率时再核对分界处。确认帧率恒定时可用 `(frame − frame_origin) / fps`。一基帧号的第 1 帧要对应 0 秒时，`frame_origin` 取 1。播放界面采用的默认帧率只用于预览。时基无法确认的样本可继续做位置核查和点位覆盖，按秒定义的速度、停留和持续时间记为缺失。
+先读取保存的时间证据。仅在需要补充时间或复核剪辑、变速、抽帧等处理时，才回查原视频或可靠的对时记录。
 
 分开记录计划观察窗口和实际有效观测。窗口内有 `N` 个连续位置时，按首末点计算共有 `N−1` 个位置间隔。若方法需要计入最后一帧的曝光时间，统一定义该帧支持的时段。保存实际帧号和原时基，绘图或做事件对齐时再另算相对时间，方便回到视频核验。
 
@@ -333,13 +333,24 @@ steps = calculate_kinematics(assign_segments(points, max_gap_s=0.15))
 print(steps[["frame", "step_distance", "step_dt_s", "speed"]])
 ```
 
-纯一维使用 `ruler_s_cm` 及沿尺步长列。无物理标定时使用注明空间的像素坐标。已核实的秒时间使用 `analysis_time_s`，名义 `time_s` 可用于排查。外部秒时间列须在配套 JSON 或读取参数中用 `time_evidence` 说明核对依据。仅对已确认的恒定解码画面率使用 `assume_cfr=True, fps=<实测画面率>`。未核实时，正式秒指标留空。
+纯一维使用 `ruler_s_cm` 及沿尺步长列。无物理标定时使用注明空间的像素坐标。
+
+**从标注到实验时间**
+
+1. 在 File → 时间与核验（Time and review）查看播放时钟。保存时，`geometry_timeline` 记录一基解码顺序、帧数 `decoded_picture_count`、尺寸、时钟来源及可取得的视频抽样指纹。指纹用文件大小和三处各至多 64 KiB 的数据计算 SHA-256。文件路径变化不改变身份。核对整个解码序列后，能精确复原每个微秒时间戳的恒定帧率以 `decoded_fps` 分数保存。其他序列保留从零开始的 `pts_us`。原始首帧秒数见 `first_pts_s`，流时间基、平均与名义帧率见可用的 `stream.time_base`、`avg_frame_rate`、`r_frame_rate`。若有可靠终点，`end_us` 表示最后一帧之后的时间边界。
+2. 分别确认播放节奏与实验时间。`rate_verified` 只描述播放时钟。没有逐帧证据时，可在确认 CFR 后填写帧率和依据，保存在 `cfr_confirmation` 中。仅有标称 FPS 或总帧数不足以证明原速。确认实验时间后，选择对应模式，填写依据并保存。常规分析只需 SQLite 和 boutlist。
+3. `experiment_time.mode` 使用 `original`（原速）、`fixed`（恒定变速）、`mapped`（逐帧或分段映射）或 `unknown`。实验经过时间等于播放经过时间乘以 `factor`。例如 100 fps 采集、25 fps 播放的逐帧慢放，倍率为 0.25。逐帧映射示例为 `{"experiment_us":[0,10000,30000],"source_frames":[1,2,4]}`。分段映射示例为 `{"knots":[[1,0],[51,500000],[101,1500000]]}`，节点按一基帧号和实验微秒给出，覆盖首末帧，段内按帧号线性插值。抽帧可记录 `source_frames`，转码可记录 `duration_preserved`。仅记录来源帧号或时长是否保持，仍需核实实验时间。 需要计入末帧时，可用 `experiment_end_us` 记录映射的实验结束时刻（微秒），必须晚于末帧起点。
+4. `playback_time_s` 为播放时间，计算时长和速度用 `analysis_time_s`。核验 `attrs["time_verified"]` 和 `attrs["time_diagnostics"]`。后者分别保留调用说明、保存说明、采用的时钟、被忽略的声明及覆盖理由。不确定时保留空间结果，秒指标留空。外部 `time_s` 或 `timestamp_s` 列需提供 `time_evidence`。
+5. 每个样本可在清单中填写 `confirmed_fps,frame_origin,time_evidence,fps_override_reason`。出现任一时间列时，空白行不继承批次时间配置。确认原速 CFR 时可调用 `read_sqlite(path, assume_cfr=True, fps=25, frame_origin=1, time_evidence="采集记录确认原速恒定 25 fps")`。与标称率不符时另填覆盖理由。保存的 PTS 优先。冲突的指纹、尺寸、确认帧率或帧编号须回查。
+6. 复核 `geometry_review_states` 中 Scale、Camera、Origin 的人工确认和指纹。在分析窗口中检查缺帧、重复和提前结束。缺失观测不计为静止。窗口首末帧均包含，1000 到 2500 共 1501 帧，仅有 1500 个间隔。
 
 先核对 `point_valid` 和纳入分母。显式排除、未注册或不适用的几何和重复身份会断开轨迹。像素示例只在可信时钟、限定缺帧数和限定时长内插值。注册坐标逐行需要几何证据，因此示例保留这类数据的缺口。`analysis_config.json` 的 `by_unit` 用于按单位设置阈值。
 
 ### 16.5.3 批量运行与追溯
 
-在新目录中使用例程并保留原始输入。`boutlist.csv` 每行填唯一 `sample_id` 和 `annotation_file`，路径以清单位置为基准，也可填绝对路径。`metadata_file` 可指定对应配套文件，`first_frame` 和 `last_frame` 为包含端点的源画面编号。用 `--manifest`、`--config`、`--output` 切换清单、配置和输出。样本失败时根据清单错误修正输入，再在新目录运行目标批次。汇总入口要求当前批次完整。
+在新目录中使用例程并保留原始输入。`boutlist.csv` 每行填唯一 `sample_id` 和 `annotation_file`，路径以清单位置为基准，也可填绝对路径。`metadata_file` 可指定对应配套文件，`first_frame` 和 `last_frame` 为包含端点的源画面编号。用 `--manifest`、`--config`、`--output` 切换清单、配置和输出。
+
+用 `python aggregate_statistics.py --run-dir output/run_xxx` 指定本次目录。完整汇总要求全部样本成功。若要检查可用部分，追加 `--allow-partial`，输出到 `statistics_partial/`，CSV 标记 `partial`，`status.json` 列出失败样本。按维度、单位分开后先求各样本内轨迹均值，再对样本汇总。样本是否代表独立个体或处理重复取决于实验设计。
 
 以代表性样本测量每个任务的峰值内存，再结合 CPU 设置进程数。每个任务单独只读 SQLite、单独写样本目录，限制每个工作进程的计算线程。扩大批量前先比较单进程和双进程结果。
 

@@ -208,6 +208,29 @@ def test_gui_save_publishes_final_camera_to_current_session(tmp_path, session):
         window.camera_motion_model_combo.blockSignals(True)
         window.camera_motion_model_combo.setCurrentIndex(window.camera_motion_model_combo.findData('translation'))
         window.camera_motion_model_combo.blockSignals(False)
+        from media.video_pts_index import VideoPtsIndex
+        from ui.time_review import show_time_review
+        from PySide6.QtWidgets import QCheckBox, QDialogButtonBox
+        from PySide6.QtCore import QTimer
+        from ui.widgets import QComboBox
+        from examples.analysis_example.utils.readers import read_sqlite
+        session.video_path = tmp_path / 'clock-source.avi'
+        session.video_path.write_bytes(b'fixture for source fingerprint')
+        session.fps = 25.
+        session.working_analysis_start_frame, session.working_analysis_end_frame = 1, 3
+        window.video_pts_index = VideoPtsIndex(str(session.video_path), (0., .04, .08), 25., True,
+            raw_pts=(1., 1.04, 1.08), stream_clock=dict(time_base='1/25', avg_frame_rate='25/1', duration_ts=3))
+        def approve():
+            dialog = _app.activeModalWidget()
+            mode = dialog.findChild(QComboBox)
+            mode.setCurrentIndex(mode.findData('original'))
+            for field in dialog.findChildren(QCheckBox):
+                field.setChecked(True)
+            from PySide6.QtWidgets import QLineEdit
+            dialog.findChild(QLineEdit, 'experimentEvidence').setText('verified acquisition log')
+            dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+        QTimer.singleShot(20, approve)
+        show_time_review(window)
         window.save_annotations_as()
         deadline = time.monotonic() + 15
         while window.annotation_save_thread is not None and time.monotonic() < deadline:
@@ -215,6 +238,16 @@ def test_gui_save_publishes_final_camera_to_current_session(tmp_path, session):
         assert window.annotation_save_thread is None
         failed.assert_not_called()
         _, stored = load_annotations(output)
+        session.video_path.unlink()
+        offline = read_sqlite(output)
+        assert offline.attrs['time_verified']
+        assert offline.attrs['time_evidence'] == 'verified acquisition log'
+        np.testing.assert_allclose(offline.analysis_time_s, [0., .04, .08])
+        timeline = stored['geometry_timeline']
+        assert timeline['decoded_picture_count'] == 3 and timeline['decoded_fps'] == '25'
+        assert timeline['pts_us'] == [] and timeline['first_pts_s'] == 1.
+        assert all(stored['geometry_review_states'][k]['reviewed'] for k in ('scale', 'origin', 'camera'))
+        assert stored['analysis_end_frame'] == stored['info_points']['analysis_end_frame'] == stored['info_video']['analysis_end_frame'] == 3
         identity = stored['camera_anchor_keyframes']['resolved_motion']['id']
         assert analysis_camera_motion(window.session.metadata['camera_anchor_keyframes']).solution_sha256 == identity
         with prohibit_fitting():

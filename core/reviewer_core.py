@@ -931,7 +931,9 @@ class AnnotationSession:
         self._document_generation = getattr(self, "_document_generation", 0) + 1
 
     def _load_metadata_values(self) -> None:
+        from media.analysis_clock import analysis_window
         meta = self.metadata
+        meta.update(analysis_window(meta))
         labels = meta.get('track_labels')
         self.base_track_labels = {
             track_id: label for key, label in labels.items()
@@ -2358,6 +2360,13 @@ class AnnotationSession:
             values.pop(key, None)
         values.update({key: points[key] for key in ('bout_id', 'trial_id') if key in points})
         values.update(nest_x_px=points.get('hive_x_px'), nest_y_px=points.get('hive_y_px'))
+        for key in ('analysis_start_frame', 'analysis_end_frame'):
+            value = getattr(self, 'working_' + key)
+            values[key] = value
+            if value is not None:
+                points[key] = value
+            else:
+                points.pop(key, None)
 
     def adopt_saved_camera_solution(self, snapshot, *, current_camera=None):
         """Reuse a successful save's final poses if its Anchor evidence is current.
@@ -2795,9 +2804,9 @@ class IndexedAnnotationSession(AnnotationSession):
                 self.frame_index = {int(key): pd.Index(labels[value]) for key, value in grouped.items()}
         if "track_id" in df.columns:
             tracks = pd.to_numeric(df["track_id"], errors="coerce")
-            valid = tracks.notna()
+            valid = tracks.mod(1).eq(0)
             if valid.any():
-                rounded = tracks.loc[valid].round().astype(int)
+                rounded = tracks.loc[valid].astype(int)
                 labels = rounded.index.to_numpy()
                 grouped = rounded.groupby(rounded, sort=False).indices
                 self.track_index = {int(key): pd.Index(labels[value]) for key, value in grouped.items()}
@@ -2814,7 +2823,7 @@ class IndexedAnnotationSession(AnnotationSession):
             self.rebuild_indexes(keep_undo=True)
             return
         updated = self.track_index.copy()
-        ids = pd.to_numeric(self.working_df.loc[changed, 'track_id'], errors='coerce').round()
+        ids = pd.to_numeric(self.working_df.loc[changed, 'track_id'], errors='coerce')
         for track in tracks:
             rows = self._index_for_track(track).difference(changed).union(ids.index[ids.eq(track)])
             if rows.empty:

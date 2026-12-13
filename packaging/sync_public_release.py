@@ -47,6 +47,7 @@ PUBLIC_EXAMPLE_FILES = frozenset(f'{EXAMPLE_PROJECT}/{name}' for name in (
     'utils/runtime.py',
     'tests/test_core.py',
     'tests/test_release_demo.py',
+    'tests/test_time_evidence.py',
 ))
 BACKEND_CONFIG = 'packaging/analysis_backend/pyproject.toml'
 LEGACY_EXAMPLE_FILES = {
@@ -241,7 +242,7 @@ def analysis_backend_files(source, commit):
         files[f'{BACKEND_PACKAGE}/{name}'] = content
         original[name] = hashlib.sha256(raw).hexdigest()
         packaged[name] = hashlib.sha256(content).hexdigest()
-    release = dict(version=version, api_version=1, layout='installed_package',
+    release = dict(version=version, api_version=2, layout='installed_package',
                    source_commit=commit, source_files=original, files=packaged,
                    sha256=hashlib.sha256(json.dumps(packaged, sort_keys=True).encode()).hexdigest())
     files[f'{BACKEND_PACKAGE}/_release.json'] = (json.dumps(release, indent=2, sort_keys=True) + '\n').encode()

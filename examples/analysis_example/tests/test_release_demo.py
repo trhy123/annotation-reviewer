@@ -81,6 +81,8 @@ def test_saved_geometry_and_csv_use_no_fit(demos, monkeypatch):
 def test_nominal_fps_and_verified_source_time(tmp_path, kind, clock, expected_duration):
     source = tmp_path / "motion.sqlite"
     meta = dict(info_video=dict(width=100, height=100, fps=50, total_frames=3), **clock)
+    if expected_duration is not None:
+        meta['geometry_timeline']['experiment_time'] = dict(mode='original', evidence='synthetic original')
     if kind == "2d":
         meta["scale_calibration"] = 10.
     write_sqlite(source, pd.DataFrame(dict(frame=[1, 2, 3], track_id=1, x=[10., 20., 30.], y=10.)), meta)
@@ -219,3 +221,8 @@ def test_documented_cli_with_sqlite_first_and_spawn(tmp_path):
     assert fail.returncode and "missing:" in fail.stdout
     broken_run = Path(fail.stdout.splitlines()[0])
     assert invoke("aggregate_statistics.py", "--run-dir", broken_run, cwd=tmp_path, check=False).returncode
+    invoke("aggregate_statistics.py", "--run-dir", broken_run, "--allow-partial", cwd=tmp_path)
+    partial = broken_run / "statistics_partial"
+    report = json.loads((partial / "status.json").read_text())
+    assert report["partial"] and report["failures"][0]["sample_id"] == "missing"
+    assert pd.read_csv(partial / "descriptive_summary.csv").partial.all()

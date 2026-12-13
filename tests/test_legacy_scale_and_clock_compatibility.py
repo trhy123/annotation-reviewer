@@ -110,7 +110,7 @@ def test_confirmed_cfr_repairs_nominal_field_rate_without_overriding_pts(tmp_pat
     rows.assign(**old).to_csv(csv,index=False)
     csv.with_suffix('.metadata.json').write_text(json.dumps(dict(meta,metric_coordinate_contract=contract)),encoding='utf-8')
     for read, name in ((read_sqlite,path),(read_csv,csv)):
-        out = read(name,assume_cfr=True,fps=25.)
+        out = read(name,assume_cfr=True,fps=25.,time_evidence='synthetic native cadence',fps_override_reason='camera log')
         np.testing.assert_allclose(out.geometry_time_us,[0,40000,80000])
         np.testing.assert_allclose(out.time_s,[0,.04,.08])
         assert out.attrs['time_basis']=='user_confirmed_cfr'

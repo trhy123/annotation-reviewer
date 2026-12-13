@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
-from PySide6.QtWidgets import QRadioButton, QToolButton
+from PySide6.QtWidgets import QToolButton
 from core.annotation_store import ResultStore
 from core.geometry_revision import inspect_revision
 from test_annotation_store import rows
@@ -203,17 +203,14 @@ class ScaleContinuityTests(unittest.TestCase):
         np.testing.assert_allclose(updated[1]['points'][0], [280., 110.])
         self.assertEqual(updated[1]['raw_observations'][0]['original_observation']['frame'], 6)
 
-    def test_role_radios_switch_only_the_selected_bar(self):
+    def test_role_combo_switches_only_the_selected_bar(self):
         w = self.start()
-        self.assertIsInstance(w.scale_metric_btn, QRadioButton)
-        self.assertIsInstance(w.scale_direction_btn, QRadioButton)
-        self.assertTrue(w.scale_metric_btn.isChecked())
-        w.scale_direction_btn.click()
-        self.assertTrue(w.scale_direction_btn.isChecked())
-        self.assertFalse(w.scale_metric_btn.isChecked())
-        self.assertEqual(w.scale_pending_bars[0]['role'], 'direction_only')
-        w.scale_metric_btn.click()
-        self.assertEqual(w.scale_pending_bars[0]['role'], 'metric_ruler')
+        combo = w.scale_role_combo
+        self.assertEqual(combo.currentData(), 'metric_ruler')
+        for role in ('direction_only', 'metric_ruler'):
+            combo.activated.emit(combo.findData(role))
+            self.assertEqual(combo.currentData(), role)
+            self.assertEqual(w.scale_pending_bars[0]['role'], role)
 
     def test_camera_table_fits_four_rows_with_scrollbar(self):
         from PySide6.QtTest import QTest
@@ -227,10 +224,52 @@ class ScaleContinuityTests(unittest.TestCase):
         table = w.camera_motion_table
         header = table.horizontalHeader()
         self.assertTrue(table.horizontalScrollBar().isVisible())
-        self.assertGreaterEqual(header.height(), header.fontMetrics().height())
+        self.assertGreaterEqual(header.height(), header.fontMetrics().height() + 6)
         self.assertGreaterEqual(table.rowHeight(0), table.fontMetrics().height() + 1)
         self.assertGreaterEqual(table.viewport().height(), 4 * table.rowHeight(0),
             (w.command_mode_tabs.height(), table.height(), header.height(), table.viewport().height(), table.rowHeight(0)))
+
+    def test_rotating_view_roundtrip_and_unmodified_source(self):
+        w = self.start()
+        w.cancel_scale_edit()
+        w.set_camera_canvas_mode('fixed_canvas', refresh=False)
+        w.camera_motion_enable_check.setChecked(False)
+        w.canvas_angle_spin.setValue(30)
+        w.canvas_rotate_check.setChecked(True)
+        matrix = w.camera_canvas_matrix_for_frame(1)
+        self.assertAlmostEqual(matrix[1, 0], .5)
+        source = (123., 43.)
+        mapped = w.source_point_to_camera_canvas(*source, frame_id=1)
+        self.assertFalse(np.allclose(mapped, source))
+        np.testing.assert_allclose(w.camera_canvas_point_to_source(*mapped, frame_id=1), source)
+        np.testing.assert_allclose(w.camera_reference_matrix(1, expanded=False), np.eye(3))
+        np.testing.assert_allclose(w.camera_reference_matrix(1), matrix)
+        self.assertEqual(w.project_display_styles()['global']['display/canvas_angle'], 30)
+        w.canvas_rotate_check.setChecked(False)
+        self.assertFalse(w.camera_expanded_canvas_enabled())
+
+    def test_snap_keeps_frame_and_is_one_undo(self):
+        w = self.start()
+        raw = [[10., 10.], [60., 18.], [110., 10.]]
+        bar = w.scale_pending_bars[0]
+        bar.update(points=raw, raw_click_points=raw,
+                   raw_observations=[w.geometry_observation(p, 1) for p in raw])
+        w.scale_selected_point = (0, 1)
+        w.scale_selected_lines = [0]
+        w.scale_evidence_changed()
+        w.refresh_scale_bar_overlay()
+        w.update_snap_actions()
+        self.assertTrue(w.snap_tick_action.isEnabled())
+        self.assertTrue(w.canvas.scale_bar_overlay[0]['guide'])
+        w.snap_ruler(True)
+        self.assertEqual(bar['points'][1], [60., 10.])
+        self.assertEqual(bar['raw_observations'][1]['frame'], 1)
+        self.assertEqual(bar['raw_observations'][1]['before_alignment']['source_px'], raw[1])
+        w.undo_scale_draft()
+        self.assertEqual(w.scale_pending_bars[0]['points'], raw)
+        w.snap_ruler(False)
+        self.assertAlmostEqual(np.ptp(np.asarray(w.scale_pending_bars[0]['points'])[:, 1]), 0.)
+        self.assertIsNone(w.ruler_guide(dict(points=raw[:2])))
 
     def test_marker_direction_requires_a_placed_coordinate(self):
         w = self.window
