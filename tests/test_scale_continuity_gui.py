@@ -203,6 +203,54 @@ class ScaleContinuityTests(unittest.TestCase):
         np.testing.assert_allclose(updated[1]['points'][0], [280., 110.])
         self.assertEqual(updated[1]['raw_observations'][0]['original_observation']['frame'], 6)
 
+    def test_select_bars_and_double_click_length(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication, QCheckBox
+        w = self.start()
+        w.show()
+        self.app.processEvents()
+        w.scale_pending_bars = [dict(id=f'L{i}', points=[[x, 30.], [x, 320.]], reference_frame=1)
+                                for i, x in enumerate([60., 220., 410.], 1)]
+        w.scale_selected_lines = []
+        w.scale_evidence_changed()
+        w.refresh_scale_bar_overlay()
+        self.enterContext(patch.object(w.canvas, 'display_scale', return_value=1.))
+        self.assertTrue(w.handle_scale_left_click(60., 150.))
+        self.assertEqual(w.scale_selected_lines, [0])
+        self.assertIsNone(w.scale_segment_editor)
+        w.handle_scale_left_click(220., 150.)
+        self.assertEqual(w.scale_angle_editor_pair, (0, 1))
+        w.handle_scale_left_click(410., 150., ctrl=True)
+        self.assertEqual(w.scale_selected_lines, [0, 1, 2])
+        self.assertIsNone(w.scale_angle_editor)
+
+        def choose():
+            dialog = QApplication.activeModalWidget()
+            dialog.findChildren(QCheckBox)[0].setChecked(False)
+            dialog.accept()
+        QTimer.singleShot(0, choose)
+        w.select_scale_rulers()
+        self.assertEqual(w.scale_angle_editor_pair, (1, 2))
+        w.handle_scale_double_click(220., 150.)
+        self.assertEqual(w.scale_segment_editor_target, (1, 0))
+        self.assertIsNone(w.scale_angle_editor)
+        self.assertNotIn('245,245,245', w.scale_segment_editor.styleSheet())
+
+    def test_middle_click_and_fields_keep_registered_tick_on_line(self):
+        w = self.start()
+        bar = w.scale_pending_bars[0]
+        w.scale_insert_middle_point(0, 0, (300., 220.), source_point=(307., 220.))
+        self.assertEqual(bar['raw_observations'][1]['source_px'], [300., 220.])
+        w.move_scale_point_to(0, 1, 321., 235., source_point=(321., 235.))
+        self.assertEqual(bar['raw_observations'][1]['source_px'], [300., 235.])
+        for edit, value in zip(w.scale_source_edits, ('320','241')):
+            edit.setText(value)
+            edit.setModified(True)
+        w.change_scale_source_observation()
+        self.assertEqual(bar['points'][1], [300., 241.])
+        self.assertEqual(bar['raw_observations'][1]['source_px'], [300., 241.])
+        self.assertEqual(w.scale_lines_at_reference([bar], strict=True)[0]['points'], bar['points'])
+
     def test_role_combo_switches_only_the_selected_bar(self):
         w = self.start()
         combo = w.scale_role_combo

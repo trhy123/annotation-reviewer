@@ -55,7 +55,7 @@ If 5 cm spans 150 px, enter `30` px/cm; 60 px then equals 2 cm. A variable range
 
 1. Seek a clear frame with a fixed reference. Open Calibrate → Scale, click Edit and Add bar, and keep Metric selected.
 2. Place the two endpoints on the actual tick centres. Alternatively choose Bar=L1 and Point=P1/P2 and edit X/Y or nudge with the arrow keys. Locate seeks the original observation.
-3. Select `L1:P1–P2` in Constraint and enter the true length, e.g. 10 cm. The canvas floating interval editor remains available. Confirm the entry; the candidate, Grid, Auto and diagnostics update automatically.
+3. Click the body of a bar to select or deselect it. Double-click an interval and enter its length, e.g. 10 cm. You can also select `L1:P1–P2` in Constraint. Confirm the entry to update the candidate, Grid, model and diagnostics.
 4. A complete two-point ruler in Auto normally yields 2-D Uniform with equal-axis scale. Inspect the preview and Apply an accepted candidate directly; conditional candidates require reviewing their specific reason.
 5. Save or Save as writes the final parameters. Moving evidence or viewing a candidate alone does not modify the committed model.
 
@@ -91,8 +91,11 @@ Direction bars legitimately lack length: they provide angular rather than absolu
 
 1. Add a bar and place its points. Select the bar and use the role dropdown to choose **Metric** or **Direction**. Direction bars supply angle constraints. Check all interval lengths when switching back to Metric.
 
-For three or more ticks, moving the mouse reveals a dashed alignment guide with hollow circles. The line minimizes perpendicular distances. When selecting a tick, the remaining points define the line. Use **Align selected tick** or **Align entire bar** in Settings. Each action can be undone. Alignment alone cannot establish correct intervals or lengths.
-2. Use Add angle to select two bars and enter their real angle, or use the canvas Ctrl-selection shortcut. Reverse the appropriate ray (↔) to distinguish an angle from its supplement.
+   In Edit, select a bar or tick and move the pointer over the image. A dashed line and hollow circles show a proposed correction when available. They fade after about 0.65 seconds of inactivity. Interior ticks stay on the endpoint line. For three or more off-line observations, the guide minimizes perpendicular distances. When a tick is selected, the other points define the line. Use **Align selected tick** or **Align entire bar** in Settings.
+
+   With Uniform, an interval warning can show suggested ticks beside the bar. An angle warning can show a direction consistent with the constraint. A two-point direction bar alone has no target angle. These guides leave the observations unchanged. A better fit does not establish that the intervals or lengths are correct.
+
+2. Click bars in turn, Ctrl-click them or check them in Select bars. Exactly two selected bars open the angle editor. Selecting a third retains all three. Deselect down to two to edit the angle again. You can also choose a pair with Add angle. Reverse a ray (↔) to distinguish an angle from its supplement.
 3. Enter a physical angle strictly between 0° and 180°, e.g. 90° for genuinely perpendicular edges. The image angle is not a measurement of the real angle. Clear removes the angle constraint.
 4. An independent real length or valid numeric scale is required for centimetres. Direction-only evidence without an absolute scale remains an incomplete/pixel model, not a missing-length metric ruler.
 

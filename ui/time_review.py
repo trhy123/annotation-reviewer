@@ -4,8 +4,8 @@ from fractions import Fraction
 import json
 
 import pandas as pd
-from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QLabel,
-                               QLineEdit, QMessageBox, QPlainTextEdit)
+from PySide6.QtWidgets import QFormLayout
+from ui.widgets import QCheckBox, QDialog, QDialogButtonBox, QLabel, QLineEdit, QMessageBox, QPlainTextEdit
 from app.i18n import tr
 from core.annotation_geometry import geometry_fingerprint
 from core.camera_geometry import camera_geometry_fingerprint
@@ -34,10 +34,11 @@ def timeline_for_save(window):
                 clock.setdefault(key, value)
     clock.setdefault('fps', video.get('fps') or session.fps or 0.)
     clock.setdefault('fps_source', 'unspecified')
-    clock.setdefault('experiment_time', dict(mode='unknown'))
+    if clock.get('experiment_time') in (None, {'mode': 'unknown'}):
+        clock['experiment_time'] = dict(mode='original', source='default')
     clock['frame_numbering'] = 'decoded_order_1_based'
     validated = resolve_analysis_timeline(dict(geometry_timeline=clock))
-    for field in ('timestamp_source', 'rate_verified', 'experiment_verified'):
+    for field in ('timestamp_source', 'rate_verified', 'experiment_verified', 'experiment_available'):
         clock[field] = validated[field]
     return clock
 
@@ -86,46 +87,55 @@ def show_time_review(window):
     if window.annotation_commit_busy():
         return
     session = window.session
+    document = (session, getattr(window, '_document_load_generation', 0), session.video_path, session.annotation_path)
+    previous_dialog = getattr(window, '_time_dialog', None)
+    if previous_dialog is not None:
+        if previous_dialog.document == document:
+            previous_dialog.raise_()
+            previous_dialog.activateWindow()
+            return previous_dialog
+        previous_dialog.reject()
     try:
         clock = timeline_for_save(window)
     except ValueError as exc:
-        QMessageBox.warning(window, tr('Time and review'), str(exc))
+        QMessageBox.warning(window, tr('Time'), str(exc))
         return
     states = review_states(window)
     previous = clock['experiment_time']
     dialog = QDialog(window)
-    dialog.setWindowTitle(tr('Time and review'))
+    dialog.document = document
+    dialog.setWindowTitle(tr('Time'))
     layout = QFormLayout(dialog)
-    layout.addRow(tr('Playback:'), QLabel(f"{clock['timestamp_source']} · {clock.get('decoded_fps') or clock.get('fps')} fps · "
+    layout.addRow(QLabel(tr('Playback:')), QLabel(f"{clock['timestamp_source']} · {clock.get('decoded_fps') or clock.get('fps')} fps · "
                                          f"{clock.get('decoded_picture_count', '—')}"))
     mode = QComboBox()
-    for key, label in [('unknown', tr('Unknown')), ('original', tr('Original speed')),
-                       ('fixed', tr('Fixed speed ratio')), ('mapped', tr('Time mapping'))]:
+    for key, label in [('original', 'Original speed'), ('fixed', 'Fixed speed ratio'),
+                       ('mapped', 'Time mapping'), ('unknown', 'Unknown')]:
         mode.addItem(label, key)
     mode.setCurrentIndex(max(0, mode.findData(previous.get('mode'))))
-    layout.addRow(tr('Experiment time:'), mode)
+    layout.addRow(QLabel(tr('Experiment time:')), mode)
     confirmation = clock.get('cfr_confirmation') or {}
-    rate = QLineEdit(str(confirmation.get('fps', '')))
-    rate.setPlaceholderText(tr('Only for confirmed constant playback cadence'))
+    rate = QLineEdit(str(confirmation.get('fps_fraction', confirmation.get('fps', ''))))
+    rate.setPlaceholderText(tr('Blank uses the video frame rate'))
     rate.setEnabled(not (clock.get('pts_us') or clock.get('decoded_fps')))
-    layout.addRow(tr('Confirmed CFR (fps):'), rate)
+    layout.addRow(QLabel(tr('CFR (fps):')), rate)
     capture = QLineEdit(str(previous.get('capture_fps', '')))
-    layout.addRow(tr('Capture (fps):'), capture)
+    layout.addRow(QLabel(tr('Capture (fps):')), capture)
     factor = QLineEdit(str(previous.get('factor', '')))
     factor.setPlaceholderText(tr('Experiment seconds / playback seconds'))
-    layout.addRow(tr('Time factor:'), factor)
+    layout.addRow(QLabel(tr('Time factor:')), factor)
     mapping = QPlainTextEdit()
     mapping.setMaximumHeight(88)
     mapping.setPlaceholderText('{"knots":[[1,0],[101,4000000]]}')
     extra = {k: previous[k] for k in ('knots', 'experiment_us', 'experiment_end_us', 'source_frames', 'duration_preserved') if k in previous}
     if extra:
         mapping.setPlainText(json.dumps(extra))
-    layout.addRow(tr('Mapping (JSON):'), mapping)
+    layout.addRow(QLabel(tr('Mapping (JSON):')), mapping)
     evidence = QLineEdit(previous.get('evidence') or confirmation.get('evidence', ''))
     evidence.setObjectName('experimentEvidence')
-    layout.addRow(tr('Evidence:'), evidence)
+    layout.addRow(QLabel(tr('Evidence (optional):')), evidence)
     reason = QLineEdit(confirmation.get('fps_override_reason', ''))
-    layout.addRow(tr('FPS override reason:'), reason)
+    layout.addRow(QLabel(tr('FPS override reason:')), reason)
 
     def changed():
         capture.setEnabled(mode.currentData() == 'fixed')
@@ -137,7 +147,7 @@ def show_time_review(window):
     for key, label in [('scale', tr('Scale')), ('camera', tr('Camera')), ('origin', tr('Origin'))]:
         check = checks[key] = QCheckBox(label)
         check.setChecked(bool(states[key].get('reviewed')))
-        layout.addRow(tr('Manually reviewed:') if key == 'scale' else '', check)
+        layout.addRow(QLabel(tr('Reviewed (optional):')) if key == 'scale' else QLabel(), check)
     warning = track_warnings(session, window.selected_track_ids)
     if warning:
         layout.addRow(QLabel(warning))
@@ -146,12 +156,18 @@ def show_time_review(window):
     buttons.rejected.connect(dialog.reject)
 
     def accept():
+        if document != (window.session, getattr(window, '_document_load_generation', 0),
+                        window.session.video_path, window.session.annotation_path):
+            dialog.reject()
+            return
+        if window.annotation_commit_busy():
+            return
         now = datetime.now(timezone.utc).isoformat()
-        data = dict(clock)
         proof = evidence.text().strip()
         policy = dict(mode=mode.currentData(), evidence=proof, source='reviewer', reviewed_at=now)
         try:
-            if rate.isEnabled():
+            data = timeline_for_save(window)
+            if rate.isEnabled() and not (data.get('pts_us') or data.get('decoded_fps')):
                 data.pop('cfr_confirmation', None)
                 if rate.text().strip():
                     fraction = Fraction(rate.text().strip())
@@ -171,16 +187,26 @@ def show_time_review(window):
                 policy.update(extra)
             data['experiment_time'] = policy
             result = resolve_analysis_timeline(dict(geometry_timeline=data))
-            if policy['mode'] != 'unknown' and not result['experiment_verified']:
+            if policy['mode'] == 'fixed' and not result['experiment_available']:
                 raise ValueError(tr('Confirm playback cadence or supply an experiment time mapping.'))
         except (ValueError, TypeError, ZeroDivisionError, OverflowError) as exc:
-            QMessageBox.warning(dialog, tr('Time and review'), str(exc))
+            QMessageBox.warning(dialog, tr('Time'), str(exc))
             return
+        current = review_states(window)
         for key, check in checks.items():
-            states[key] = dict(fingerprint=states[key]['fingerprint'], reviewed=check.isChecked(), reviewed_at=now)
+            if states[key]['fingerprint'] != current[key]['fingerprint']:
+                states[key] = current[key]
+            elif check.isChecked() != states[key].get('reviewed'):
+                states[key] = dict(fingerprint=states[key]['fingerprint'], reviewed=check.isChecked(), reviewed_at=now)
         session.metadata.update(geometry_timeline=data, geometry_review_states=states)
         session.mark_metadata_dirty()
         window.update_window_title()
         dialog.accept()
     buttons.accepted.connect(accept)
-    dialog.exec()
+    def finished():
+        window._time_dialog = None
+        dialog.deleteLater()
+    dialog.finished.connect(finished)
+    window._time_dialog = dialog
+    dialog.show()
+    return dialog

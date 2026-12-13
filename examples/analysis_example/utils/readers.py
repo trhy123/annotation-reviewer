@@ -221,8 +221,6 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
     if reviewer and frame_origin is not None and float(frame_origin) != 1:
         raise ValueError('Reviewer frame_origin must be 1.')
     rate = fps if fps is not None else (video.get('fps') or metadata.get('fps') or saved.get('fps'))
-    if assume_cfr and rate is None and not external and not saved.get('pts_us'):
-        raise ValueError('CFR confirmation needs an explicit FPS.')
     timeline = clock.resolve_analysis_timeline(
         metadata, (metadata.get('camera_anchor_keyframes') or {}).get('review'),
         registered_timeline=saved, confirmed_cfr_fps=rate if assume_cfr and (registered or not external) else None,
@@ -230,8 +228,10 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
     metadata['analysis_timeline'] = timeline
     time_basis = timeline['timestamp_source']
     time_verified = timeline['experiment_verified']
+    time_available = timeline['experiment_available']
     diagnostics = timeline['time_diagnostics']
-    if not registered and external and not timeline.get('pts_us') and not timeline.get('decoded_fps'):
+    if (not registered and external and not timeline.get('pts_us') and not timeline.get('decoded_fps')
+            and timeline['experiment_time']['mode'] == 'original'):
         out['time_s'] = pd.to_numeric(out[external], errors='coerce')
         out['playback_time_s'] = out['time_s']
         time_basis = external + '_column'
@@ -239,10 +239,10 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
         if assume_cfr:
             diagnostics['ignored_override'] = 'explicit_timestamp_column'
         time_verified = bool(evidence)
+        time_available = bool(out['time_s'].notna().any())
+        diagnostics['assumed_cfr'] = False
     else:
         origin = 1 if reviewer else frame_origin if frame_origin is not None else metadata.get('frame_origin')
-        if assume_cfr and origin is None:
-            raise ValueError('CFR requires a declared frame_origin.')
         if origin is not None and float(origin) not in (0, 1):
             raise ValueError('frame_origin must be 0 or 1.')
         frames = out['frame'].to_numpy(float, na_value=np.nan)
@@ -250,7 +250,7 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
             frames = frames + 1
         playback, elapsed = clock.experiment_seconds(timeline, frames)
         out['playback_time_s'] = playback
-        out['time_s'] = elapsed if time_verified else playback if registered else np.nan
+        out['time_s'] = elapsed if time_available else playback if registered else np.nan
         evidence = timeline['experiment_time'].get('evidence')
         if registered and (assume_cfr or timeline.get('pts_us') or timeline.get('decoded_fps')):
             revised = dict(basis, timeline=timeline)
@@ -260,7 +260,7 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
             out['geometry_time_us'] = np.rint(playback*1e6)
             out['metric_contract_id'] = revised['id']
     out.attrs['time_diagnostics'] = diagnostics
-    out['analysis_time_s'] = out['time_s'] if time_verified else np.nan
+    out['analysis_time_s'] = out['time_s'] if time_available else np.nan
     out["sample_id"] = str(metadata.get("sample_id", source_path.stem))
     out["source_format"] = source_format
     out["source_file"] = str(source_path)
@@ -298,8 +298,9 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
 
     out.attrs["metadata"] = metadata
     out.attrs["time_basis"] = time_basis
+    out.attrs['time_available'] = time_available
     out.attrs['time_verified'] = time_verified
-    out.attrs['time_evidence'] = evidence if time_verified else None
+    out.attrs['time_evidence'] = evidence or None
     out.attrs["calibration"] = metadata.get("scale_calibration", video.get("scale_calibration") if isinstance(video, dict) else None)
     out.attrs["camera_motion_applied"] = bool(metadata.get("camera_motion_applied") is True or registered)
     if registered:

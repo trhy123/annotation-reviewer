@@ -54,7 +54,7 @@ Anchor states: checked displays picture Anchors and timeline `+` markers on all 
 
 ### 10.2.4 Table edits and deletion
 
-Each column represents a keyframe labelled `Key n (frame) [observation count]`. Each Anchor has a position and a displacement from the preceding keyframe. Click a cell or header to seek and centre. Double-click a coordinate or displacement to enter integer pixel values `x, y`. Unedited observations, tracking results and internal matrices retain their precision. Double-click a column header to correct a frame number only when the observation belongs to the target frame.
+Each column represents a keyframe labelled `Key n [frame] (observation count)`. Each Anchor has a position and a displacement from the preceding keyframe. Click a cell or header to seek and centre. Double-click a coordinate or displacement to enter integer pixel values `x, y`. Unedited observations, tracking results and internal matrices retain their precision. Double-click a column header to correct a frame number only when the observation belongs to the target frame.
 
 The wheel scrolls horizontally; Alt＋wheel scrolls vertically. Columns share their width.
 

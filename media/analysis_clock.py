@@ -72,6 +72,8 @@ def resolve_analysis_timeline(metadata, camera_review=None, *, confirmed_cfr_fps
     if counts:
         timeline['decoded_picture_count'] = counts.pop()
     fps = float(timeline.get('fps') or video.get('fps') or metadata.get('fps') or 0.)
+    if not np.isfinite(fps) or fps <= 0:
+        fps = 0.
     timestamp_source = 'pts' if exact else 'fps_derived' if fps > 0 else 'frame_index'
     nominal = float(video.get('fps') or metadata.get('fps') or source.get('fps') or fps)
     decoded = timeline.get('decoded_fps')
@@ -92,7 +94,8 @@ def resolve_analysis_timeline(metadata, camera_review=None, *, confirmed_cfr_fps
         if confirmation is None:
             continue
         if (not isinstance(confirmation, dict)
-                or not isinstance(confirmation.get('evidence'), str) or not confirmation['evidence'].strip()
+                or not isinstance(confirmation.get('evidence'), str)
+                or (not confirmation['evidence'].strip() and confirmation.get('source') != 'reviewer')
                 or not isinstance(confirmation.get('source'), str) or not confirmation['source'].strip()
                 or isinstance(confirmation.get('fps'), bool)):
             raise ValueError('Saved CFR confirmation needs a positive FPS, source and explicit timing evidence.')
@@ -110,7 +113,7 @@ def resolve_analysis_timeline(metadata, camera_review=None, *, confirmed_cfr_fps
         if decoded and not np.isclose(cadence, rate, rtol=1e-8):
             raise ValueError('Saved CFR confirmation conflicts with decoded cadence.')
         if not exact and not decoded:
-            fps, timestamp_source = rate, 'user_confirmed_cfr'
+            fps, timestamp_source = rate, 'user_confirmed_cfr' if confirmation['evidence'].strip() else 'fps_derived'
             timeline['cfr_confirmation'] = dict(confirmation, fps=rate)
     supplied = (time_evidence or '').strip()
     ignored = None
@@ -125,34 +128,36 @@ def resolve_analysis_timeline(metadata, camera_review=None, *, confirmed_cfr_fps
                 raise ValueError('Confirmed decoded-picture FPS conflicts with the saved CFR confirmation.')
             if decoded and not np.isclose(rate, cadence, rtol=1e-8):
                 raise ValueError('Confirmed FPS conflicts with decoded cadence.')
-            if not supplied:
-                raise ValueError('CFR confirmation requires explicit time_evidence.')
-            if nominal > 0 and not np.isclose(rate, nominal) and not (fps_override_reason or '').strip():
-                raise ValueError('Confirmed FPS differs from nominal FPS. Provide fps_override_reason.')
-            if not decoded:
-                fps, timestamp_source = rate, 'user_confirmed_cfr'
-                if not confirmations:
+            if not decoded and not confirmations:
+                fps = rate
+                timestamp_source = 'user_confirmed_cfr' if supplied else 'fps_derived'
+                if supplied:
                     timeline['cfr_confirmation'] = dict(fps=rate, source='caller', evidence=supplied)
-    policies = [c['experiment_time'] for c in clocks if c.get('experiment_time')]
+    # A bare unknown was the placeholder on files without a user choice.
+    policies = [c['experiment_time'] for c in clocks if c.get('experiment_time')
+                and c['experiment_time'] != {'mode': 'unknown'}
+                and c['experiment_time'].get('source') != 'default']
     if any(policy != policies[0] for policy in policies):
         raise ValueError('Conflicting experiment time sources.')
-    policy = policies[0] if policies else {}
+    policy = policies[0] if policies else dict(mode='original', source='default')
+    if not policies and supplied and not ignored:
+        policy = dict(mode='original', source='caller', evidence=supplied)
     mode = policy.get('mode', 'unknown')
-    saved = policy.get('evidence') or (confirmations[0][1]['evidence'] if confirmations else '')
-    if mode == 'unknown' and supplied and (confirmed_cfr_fps is None or not ignored):
-        mode = 'original'
-        policy = dict(mode=mode, source='caller', evidence=supplied)
     if mode not in ('unknown', 'original', 'fixed', 'mapped'):
         raise ValueError('Unknown experiment time mode.')
-    if mode != 'unknown' and not (policy.get('evidence') or '').strip():
-        raise ValueError('Explicit evidence for experiment time is required.')
+    saved = (policies[0].get('evidence') if policies else None) or (confirmations[0][1]['evidence'] if confirmations else '')
     verified = timestamp_source in ('pts', 'decoded_cfr', 'user_confirmed_cfr')
-    timeline.update(fps=fps if np.isfinite(fps) and fps > 0 else 0.,
-                    timestamp_source=timestamp_source, rate_verified=verified,
-                    experiment_verified=mode == 'mapped' or (verified and mode in ('original', 'fixed')),
-                    experiment_time=policy or dict(mode='unknown'),
+    available = mode == 'mapped' or (mode in ('original', 'fixed') and (verified or fps > 0))
+    proof = bool((policy.get('evidence') or '').strip())
+    timeline.update(fps=fps, timestamp_source=timestamp_source, rate_verified=verified,
+                    experiment_available=available,
+                    experiment_verified=available and proof and (verified or mode == 'mapped'),
+                    experiment_time=policy,
                     time_diagnostics=dict(nominal_fps=nominal if nominal > 0 else None,
                         caller_fps=confirmed_cfr_fps, caller_evidence=supplied, saved_evidence=saved,
+                        assumed_cfr=timestamp_source == 'fps_derived',
+                        assumed_original=policy.get('source') == 'default',
+                        fps_differs=bool(nominal > 0 and fps and not np.isclose(fps, nominal)),
                         fps_override_reason=fps_override_reason, ignored_override=ignored,
                         effective_basis=timestamp_source, experiment_mode=mode))
     if mode != 'mapped' and any(k in policy for k in ('knots', 'experiment_us', 'experiment_end_us')):
@@ -208,9 +213,8 @@ def experiment_seconds(clock, frames):
             rate = float(policy['capture_fps'])
             if not np.isfinite(rate) or rate <= 0 or not np.isclose(rate*factor, clock['fps']):
                 raise ValueError('Capture FPS conflicts with the playback rate and factor.')
-        if clock['rate_verified']:
-            elapsed = playback * factor
-    elif mode == 'original' and clock['rate_verified']:
+        elapsed = playback * factor
+    elif mode == 'original':
         elapsed = playback.copy()
     if 'source_frames' in policy:
         ids = policy['source_frames']

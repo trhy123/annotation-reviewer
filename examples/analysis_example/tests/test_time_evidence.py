@@ -21,9 +21,16 @@ def test_confirmed_cfr_records_actual_evidence_and_diagnoses_conflicts(tmp_path)
     args = dict(assume_cfr=True, fps=25, frame_origin=1, time_evidence='source card, native recording')
     data = load_trajectory(path, **args)
     assert data.attrs['time_evidence'] == args['time_evidence']
-    for key, value in [('frame_origin', 0), ('time_evidence', ' '), ('fps', 30)]:
-        with pytest.raises(ValueError):
-            load_trajectory(path, **dict(args, **{key: value}))
+    with pytest.raises(ValueError, match='frame_origin'):
+        load_trajectory(path, **dict(args, frame_origin=0))
+    for kwargs in ({}, dict(args, time_evidence=' ')):
+        default = load_trajectory(path, **kwargs)
+        assert default.attrs['time_available'] and not default.attrs['time_verified']
+        assert default.analysis_time_s.tolist() == pytest.approx([0., .04, .08])
+        assert default.attrs['time_diagnostics']['assumed_cfr']
+    changed = load_trajectory(path, assume_cfr=True, fps=30)
+    assert changed.attrs['time_diagnostics']['fps_differs']
+    assert changed.analysis_time_s.iloc[-1] == pytest.approx(2/30)
     override = load_trajectory(path, **dict(args, fps=30, fps_override_reason='verified camera log'))
     assert override.attrs['time_diagnostics']['nominal_fps'] == 25
     assert override.time_s.iloc[-1] == pytest.approx(2/30, abs=1e-6)
@@ -39,7 +46,12 @@ def test_identity_without_pts(tmp_path, rate):
 def test_playback_is_not_experiment_time(tmp_path):
     pts = dict(pts_us=[0, 40000, 85000])
     raw = load_trajectory(sample(tmp_path, pts))
-    assert not raw.attrs['time_verified'] and raw.analysis_time_s.isna().all()
+    assert not raw.attrs['time_verified'] and raw.attrs['time_available']
+    assert raw.analysis_time_s.iloc[-1] == pytest.approx(.085)
+    assert raw.attrs['time_diagnostics']['assumed_original']
+    unknown = load_trajectory(sample(tmp_path, dict(pts, experiment_time=dict(mode='unknown', source='reviewer'))))
+    assert not unknown.attrs['time_available'] and unknown.analysis_time_s.isna().all()
+    assert unknown.point_valid.all()
     assert raw.point_valid.all()
     known = dict(mode='original', evidence='unedited')
     data = load_trajectory(sample(tmp_path, dict(pts, experiment_time=known)),
@@ -94,16 +106,14 @@ def test_per_sample_cadence_and_evidence(tmp_path):
         if sample_id in 'ab':
             assert report['time_evidence'] == 'proof ' + sample_id
         row = pd.read_csv(run / sample_id / 'individual_summary.csv').iloc[0]
-        if duration is None:
-            assert pd.isna(row.valid_time_s)
-        else:
-            assert row.valid_time_s == pytest.approx(duration)
+        assert report['time_available']
+        assert row.valid_time_s == pytest.approx(duration if duration is not None else .08)
 
 
 def test_mapping_terminal_edge_and_cadence_confirmation(tmp_path):
     confirmation = dict(fps=25, source='reviewer', evidence='constant cadence only')
     rows = load_trajectory(sample(tmp_path, dict(cfr_confirmation=confirmation)))
-    assert not rows.attrs['time_verified'] and rows.analysis_time_s.isna().all()
+    assert not rows.attrs['time_verified'] and rows.analysis_time_s.iloc[-1] == pytest.approx(.08)
     assert rows.playback_time_s.iloc[-1] == pytest.approx(.08)
     policy = dict(mode='mapped', evidence='record', knots=[[1, 0], [3, 80000]], experiment_end_us=80000)
     with pytest.raises(ValueError, match='terminal edge'):

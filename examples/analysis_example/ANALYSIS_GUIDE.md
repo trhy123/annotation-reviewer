@@ -312,13 +312,13 @@ Each analysis prints a new `output/run_*/` directory. Statistics uses the latest
 | `demo_gap.sqlite` | Frame 5 is repaired and labelled. The gap at frames 9–11 remains separate. |
 | `demo_geometry.sqlite` | Saved affine Scale, translating/rotating/rescaling Camera, Origin and an independent beacon. Variable picture PTS take precedence over the nominal 50 FPS. Six of eight positions are admitted and contribute three steps, 11 cm in 0.20 s at 55 cm/s. |
 | `demo_geometry.csv` and its sidecar | A registered export of the same geometry case. Check it with `python demo_geometry.py --input inputs/demo_geometry.csv`. Include only one representation of this case in a statistical run. |
-| `demo_ruler.sqlite` | Explicit ruler-only coordinates give 3 cm travelled and one reversal. The nominal clock supplies no duration or speed. |
+| `demo_ruler.sqlite` | Explicit ruler-only coordinates give 3 cm travelled and one reversal. Assuming original speed at a constant 50 fps gives 0.04 s and 75 cm/s. |
 
 The geometry verifier also checks the independently specified beacon distances, full reference-frame image footprint (384 cm²) and its intersection with the measurement domain (168 cm²). The tests disable Scale and Camera fit entry points during readback and compare both file formats with the independent truth file. The generator builds synthetic annotations and a synthetic picture clock, so the exercise does not require a source video.
 
 ### 16.5.2 Reuse the reader and choose eligible metrics
 
-Copy `utils/` into a project, install the shared backend from the same release, and install the dependencies from `requirements.txt`. Use the saved Camera and Scale result for registration. Define your study's regions, behavioural metrics and statistical units on that coordinate contract.
+Copy `utils/` into a project, install the shared backend from the same release, and install the dependencies from `requirements.txt`. Use the saved Camera and Scale result for registration. Define your study's regions, behavioural metrics and statistical units on that coordinate contract. Keep project-specific tools separate. To update, replace the matching `utils/` and `backend/` directories, run `python -m pip install --force-reinstall --no-deps ./backend` from the example root and rerun the example tests. Copying the utilities alone works only with an unchanged backend and dependencies.
 
 ```python
 from utils import assign_segments, calculate_kinematics, load_trajectory
@@ -326,7 +326,7 @@ from utils import assign_segments, calculate_kinematics, load_trajectory
 points = load_trajectory("inputs/demo_geometry.sqlite")
 contract = points.attrs["metadata"]["metric_coordinate_contract"]
 print(contract["coordinate_dimension"], contract["coordinate_unit"])
-print(points.attrs["time_basis"], points.attrs["time_verified"])
+print(points.attrs["time_basis"], points.attrs["time_available"], points.attrs["time_verified"])
 print(points["analysis_admission"].value_counts())
 
 # This is a 2-D example. Segmentation retains all source rows and their boundaries.
@@ -338,14 +338,14 @@ For an explicit ruler, use `ruler_s_cm` and the along-ruler step columns. For un
 
 **From annotations to experimental time**
 
-1. Inspect the playback clock under File → Time and review. The saved `geometry_timeline` reports one-based decoded order, `decoded_picture_count`, dimensions, provenance and the available sampled video fingerprint. SHA-256 covers file size and up to 64 KiB at three offsets. Moving the file does not change its identity. A rational `decoded_fps` is used only when it reproduces every decoded microsecond. Otherwise the clock keeps zero-based `pts_us`. Look for the first timestamp in `first_pts_s`, stream time base and rates in `stream.time_base`, `avg_frame_rate`, and `r_frame_rate` when available. An available `end_us` marks the edge after the last picture.
-2. Confirm playback cadence and experimental time separately. `rate_verified` describes playback. When decoded timing is missing, enter the confirmed constant playback rate and evidence for `cfr_confirmation`. Nominal FPS and total frames alone cannot establish original speed. Choose the experiment mode, record evidence and save. Routine analysis needs the SQLite file and boutlist.
+1. Inspect the playback clock under File → Time. The saved `geometry_timeline` reports one-based decoded order, `decoded_picture_count`, dimensions, provenance and the available sampled video fingerprint. SHA-256 covers file size and up to 64 KiB at three offsets. Moving the file does not change its identity. A rational `decoded_fps` is used only when it reproduces every decoded microsecond. Otherwise the clock keeps zero-based `pts_us`. Look for the first timestamp in `first_pts_s`, stream time base and rates in `stream.time_base`, `avg_frame_rate`, and `r_frame_rate` when available. An available `end_us` marks the edge after the last picture.
+2. **Original speed** is the default. The non-modal Time dialog is optional. Playback uses saved PTS or decoded constant cadence first. With only a positive FPS, assume constant spacing at that rate. Constant cadence and recording speed are independent. Set a time factor for slow motion. An optional rate and its supporting notes are stored in `cfr_confirmation`. Routine analysis uses SQLite and the boutlist.
 3. `experiment_time.mode` accepts `original`, `fixed`, `mapped` or `unknown`. Multiply playback elapsed time by `factor` for experimental elapsed time. For 100 fps acquisition played frame for frame at 25 fps, use 0.25. A per-picture mapping can use `{"experiment_us":[0,10000,30000],"source_frames":[1,2,4]}`. For a piecewise linear map use `{"knots":[[1,0],[51,500000],[101,1500000]]}`. Each knot gives the one-based picture number and experimental microseconds. Include both ends and interpolate by frame within each segment. Record `source_frames` after subsampling and `duration_preserved` for transcoding. Verify timing independently of those descriptors. To include the final picture, supply the mapped terminal edge `experiment_end_us` in microseconds, strictly after its start.
-4. Use `playback_time_s` for playback and `analysis_time_s` for durations and speeds. Check `attrs["time_verified"]` and `attrs["time_diagnostics"]` for caller and saved evidence, the effective clock, ignored overrides and reasons. Unverified samples retain spatial results with blank time metrics. External `time_s` or `timestamp_s` columns need `time_evidence`.
-5. Supply `confirmed_fps,frame_origin,time_evidence,fps_override_reason` per manifest row. With any of these columns present, blank rows do not inherit batch clock settings. For documented original-speed CFR use `read_sqlite(path, assume_cfr=True, fps=25, frame_origin=1, time_evidence="Acquisition log confirms native 25 fps")`. Explain any difference from nominal FPS. Saved PTS take priority. Resolve conflicting fingerprints, dimensions, confirmed rates and frame numbering before analysis.
-6. Check explicit Scale, Camera and Origin reviews and fingerprints in `geometry_review_states`. Check for missing, duplicated and prematurely ending tracks. Missing observations do not count as rest. The inclusive window 1000–2500 has 1501 pictures and 1500 intervals.
+4. Use `playback_time_s` for playback. When `attrs["time_available"]` is true, compute durations and speed with `analysis_time_s`. Choosing Unknown or lacking a usable clock leaves spatial results available and seconds blank. `rate_verified` describes playback evidence and `time_verified` describes experimental timing evidence. Neither is required for calculation. Inspect `assumed_cfr`, `assumed_original` and `fps_differs` in `time_diagnostics`. External `time_s` or `timestamp_s` columns may include optional `time_evidence`.
+5. Optionally supply `confirmed_fps,frame_origin,time_evidence,fps_override_reason` per manifest row. With any of these columns present, blank rows do not inherit batch clock settings. For documented original-speed CFR use `read_sqlite(path, assume_cfr=True, fps=25, frame_origin=1, time_evidence="Acquisition log confirms native 25 fps")`. An override reason is optional. Saved PTS take priority. Resolve conflicting fingerprints, dimensions, confirmed rates and frame numbering before analysis.
+6. Scale, Camera and Origin checkboxes record optional reviews and fingerprints in `geometry_review_states`. Analysis accepts unchecked settings. Review fields still applies when saving. Check for missing, duplicated and prematurely ending tracks. Missing observations do not count as rest. The inclusive window 1000–2500 has 1501 pictures and 1500 intervals.
 
-Review `point_valid` and the admission counts before computing metrics. Explicit exclusions, unregistered or unsupported geometry and duplicate identities split links. The pixel gap repair uses verified time, a frame bound and a duration bound. Registered rows need individually verified geometry and the example retains their gaps. Set thresholds for each coordinate unit in `analysis_config.json` under `by_unit`.
+Review `point_valid` and the admission counts before computing metrics. Explicit exclusions, unregistered or unsupported geometry and duplicate identities split links. The pixel gap repair uses available time, a frame bound and a duration bound. Registered rows need individually verified geometry and the example retains their gaps. Set thresholds for each coordinate unit in `analysis_config.json` under `by_unit`.
 
 ### 16.5.3 Run batches and trace results
 
@@ -358,9 +358,9 @@ Choose workers from measured peak memory and available cores. The example uses s
 | Output | What to audit |
 | --- | --- |
 | `run_manifest.json` and `sample_manifest.json` | Input hashes, backend version and fingerprint, configuration, input and valid row counts, spatial/timed interval counts, and the saved geometry and timing evidence. |
-| `processed_trajectory.csv` | Raw and used positions, exclusion/repair status, segment, verified time and available steps. |
+| `processed_trajectory.csv` | Raw and used positions, exclusion/repair status, segment, analysis time and available steps. |
 | `individual_summary.csv` | Metrics and denominators per track within each sample. |
-| `quality_control.csv`, `movement_bouts.csv`, `zone_occupancy.csv` | Quality and movement reports for 2-D or pixel inputs. Zone durations require configured zones and verified time. |
+| `quality_control.csv`, `movement_bouts.csv`, `zone_occupancy.csv` | Quality and movement reports for 2-D or pixel inputs. Zone durations require configured zones and available time. |
 | `statistics/` | Track summaries, equal-weight sample means and descriptive metrics by dimension and unit. Check `__n_tracks`, `count`, `samples_total` and `samples_missing`. Blank numeric cells indicate missing values. |
 
 ## 16.6 Validate and document the method

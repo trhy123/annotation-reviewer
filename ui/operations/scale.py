@@ -93,7 +93,8 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         if np.dot(cal.get('positive_direction_px', direction), np.subtract(previous[-1], previous[0])) < 0:
             direction = -direction
         sigma = cal.get('click_sigma_px', cal.get('diagnostics', {}).get('click_sigma_px', 1.))
-        ruler = ruler_line_calibration(line, positive_direction_px=direction, click_sigma_px=sigma)
+        ruler = ruler_line_calibration(line, positive_direction_px=direction, click_sigma_px=sigma,
+                                       explicit_projection=engine in (RULER_LINE, RULER_PLANE))
         if engine == RULER_LINE:
             if 'dimension_intent' in cal:
                 ruler['dimension_intent'] = cal['dimension_intent']
@@ -1008,6 +1009,8 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
              "raw_observations": observations if self.scale_pending_space == "source" else []}
         )
         self.scale_selected_point = None
+        self.close_scale_segment_editor()
+        self.close_scale_angle_editor()
         self.scale_selected_lines = [len(self.scale_pending_bars) - 1]
         self.scale_text_user_dirty = False
         self.scale_evidence_changed()
@@ -1082,7 +1085,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         q=a+t*d
         return float(q[0]),float(q[1])
 
-    def move_scale_point_to(self, bar_index: int, point_index: int, x: float, y: float, *, interactive: bool = False, source_point=None) -> bool:
+    def move_scale_point_to(self, bar_index: int, point_index: int, x: float, y: float, *, interactive: bool = False, source_point=None, observation_frame=None) -> bool:
         """Move an endpoint freely or a middle point along the straight ruler."""
         if not self.scale_edit_active or not (0 <= int(bar_index) < len(self.scale_pending_bars)):
             return False
@@ -1097,7 +1100,9 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             q=self.scale_project_middle_point(int(bar_index),int(point_index),float(x),float(y))
             if q is None:
                 return False
-            points[int(point_index)] = [float(q[0]),float(q[1])]
+            x, y = q
+            source_point = None
+            points[int(point_index)] = [x, y]
             line["points"] = points
         else:
             fractions=self.scale_line_point_fractions(int(bar_index))
@@ -1105,7 +1110,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             points[int(point_index)] = target
             line["points"] = points
             self.scale_reline_middle_points(int(bar_index), fractions)
-        if line["points"] != original_points or raw[int(point_index)] != [float(x), float(y)]:
+        if is_middle or line["points"] != original_points or raw[int(point_index)] != [float(x), float(y)]:
             line["last_edited_frame"] = int(self.current_frame)
             line.setdefault("created_frame", line.get("placement_frame", int(self.current_frame)))
             line["placement_frame"] = int(self.current_frame)
@@ -1115,15 +1120,18 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             line['raw_click_points'] = raw
             if self.scale_pending_space == 'source':
                 evidence = line.setdefault('raw_observations', [None] * len(points))
-                matrix = self.camera_reference_matrix(self.scale_reference_frame(), self.current_frame, expanded=False)
+                frame = observation_frame or self.current_frame
+                matrix = self.camera_reference_matrix(self.scale_reference_frame(), frame, expanded=False)
                 if source_point is None:
                     source_point = self.camera_canvas_transform_point(matrix, x, y)
-                evidence[int(point_index)] = (self.geometry_observation(source_point)
+                evidence[int(point_index)] = (self.geometry_observation(source_point, frame)
                                               if source_point is not None else None)
                 if not is_middle:
                     for idx in range(1, len(points) - 1):
-                        source = self.camera_canvas_transform_point(matrix, *line['points'][idx])
-                        evidence[idx] = (dict(self.geometry_observation(source), derived='endpoint_move')
+                        tick_frame = (evidence[idx] or {}).get('frame', frame)
+                        to_source = self.camera_reference_matrix(self.scale_reference_frame(), tick_frame, expanded=False)
+                        source = self.camera_canvas_transform_point(to_source, *line['points'][idx])
+                        evidence[idx] = (dict(self.geometry_observation(source, tick_frame), derived='endpoint_move')
                                          if source is not None else None)
 
         line.pop("fit",None)
@@ -1383,7 +1391,14 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         if not (0 <= segment_index < len(points) - 1):
             return False
         lengths = self.scale_length_map(line)
-        points.insert(segment_index + 1, [float(point[0]), float(point[1])])
+        _, x, y, _ = self.scale_point_segment_projection(tuple(point), points[segment_index], points[segment_index+1])
+        point = (x, y)
+        if self.scale_pending_space == 'source':
+            matrix = self.camera_reference_matrix(self.scale_reference_frame(), self.current_frame, expanded=False)
+            source_point = self.camera_canvas_transform_point(matrix, x, y)
+            if source_point is None:
+                return False
+        points.insert(segment_index + 1, [x, y])
         new_lengths: dict[int, float] = {}
         for idx, cm in lengths.items():
             if idx < segment_index:
@@ -1430,11 +1445,12 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         if not (0 <= segment_index < len(points) - 1):
             return
         lengths = self.scale_length_map(line)
+        self.close_scale_angle_editor()
         self.close_scale_segment_editor()
         editor = QFrame(self.canvas)
         editor.setProperty('playbackInputPopup',True)
         editor.setFrameShape(QFrame.Shape.StyledPanel)
-        editor.setStyleSheet("QFrame { background: rgba(245,245,245,235); border: 1px solid #777; } QLineEdit { background: white; color: black; } QPushButton { min-width: 24px; }")
+        editor.setAutoFillBackground(True)
         layout = QHBoxLayout(editor)
         layout.setContentsMargins(3, 2, 3, 2)
         layout.setSpacing(3)
@@ -1447,7 +1463,6 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         else:
             line_edit.setPlaceholderText(tr("cm"))
         role = QCheckBox(tr('Direction only'), editor)
-        role.setStyleSheet('QCheckBox { color: black; }')
         direction_only = line.get('role') == 'direction_only' or (
             line.get('role') is None and not lengths and
             any(line['id'] in (con['line_a'], con['line_b']) for con in self.scale_pending_constraints))
@@ -1567,6 +1582,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             return
         if not (0 <= first < len(self.scale_pending_bars) and 0 <= second < len(self.scale_pending_bars)) or first == second:
             return
+        self.close_scale_segment_editor()
         self.close_scale_angle_editor()
         existing = self.scale_pair_existing_constraint(first, second)
         current_text = ""
@@ -1579,7 +1595,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         editor = QFrame(self.canvas)
         editor.setProperty('playbackInputPopup',True)
         editor.setFrameShape(QFrame.Shape.StyledPanel)
-        editor.setStyleSheet("QFrame { background: rgba(245,245,245,238); border: 1px solid #777; } QLineEdit { background: white; color: black; } QPushButton { min-width: 24px; }")
+        editor.setAutoFillBackground(True)
         layout = QHBoxLayout(editor)
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(4)
@@ -1678,14 +1694,16 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             return
         if line_index in self.scale_selected_lines:
             self.scale_selected_lines.remove(line_index)
-            self.close_scale_angle_editor()
         else:
-            if len(self.scale_selected_lines) >= 2:
-                self.scale_selected_lines.pop(0)
             self.scale_selected_lines.append(line_index)
+        self.finish_scale_bar_selection()
+
+    def finish_scale_bar_selection(self):
         self.scale_selected_point = None
+        self.close_scale_segment_editor()
+        self.close_scale_angle_editor()
         if len(self.scale_selected_lines) == 2:
-            self.open_scale_angle_editor(self.scale_selected_lines[0], self.scale_selected_lines[1])
+            self.open_scale_angle_editor(*self.scale_selected_lines)
         self.refresh_scale_bar_overlay()
 
     @staticmethod
@@ -1763,12 +1781,23 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
                     return int(pair[0]), int(pair[1])
         return None
 
+    def handle_scale_double_click(self, x, y):
+        if not self.scale_edit_active or not self.scale_calibration_page_visible() or not self.require_video_index():
+            return
+        canonical = self.scale_space_point_from_source(x, y, space=self.scale_pending_space, frame_id=int(self.current_frame))
+        hit = self.scale_hit_test(*canonical) if canonical is not None else None
+        if hit and hit[0] == "segment":
+            _, bi, si, _, proj = hit
+            display = self.scale_space_point_to_display(*proj, space=self.scale_pending_space, frame_id=int(self.current_frame))
+            if display is not None:
+                self.open_scale_segment_editor(bi, si, *display)
+
     def handle_scale_left_click(self, x: float, y: float, *, ctrl: bool = False) -> bool:
         if not self.scale_edit_active or not self.scale_calibration_page_visible():
             return False
-        if self.scale_segment_editor is not None:
+        had_editor = self.scale_segment_editor is not None
+        if had_editor:
             self.close_scale_segment_editor()
-            return True
         canonical = self.scale_space_point_from_source(float(x), float(y), space=self.scale_pending_space, frame_id=int(self.current_frame))
         if canonical is None:
             return False
@@ -1779,7 +1808,12 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         angle_pair = self.scale_angle_label_hit(float(x), float(y))
         if angle_pair is not None:
             self.scale_selected_lines = [int(angle_pair[0]), int(angle_pair[1])]
-            self.open_scale_angle_editor(*angle_pair)
+            self.finish_scale_bar_selection()
+            return True
+        if hit is not None and hit[0] == "segment":
+            self.scale_select_line(int(hit[1]))
+            return True
+        if had_editor:
             return True
         if hit is not None and hit[0] == "point":
             _kind, bi, pi, _t, _point = hit
@@ -1791,12 +1825,6 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             bi, pi = self.scale_selected_point
             if self.move_scale_point_to(int(bi), int(pi), float(canonical[0]), float(canonical[1]), source_point=(x, y)):
                 return True
-        if hit is not None and hit[0] == "segment":
-            _kind, bi, si, _t, proj = hit
-            display_proj = self.scale_space_point_to_display(*proj, space=self.scale_pending_space, frame_id=int(self.current_frame))
-            if display_proj is not None:
-                self.open_scale_segment_editor(int(bi), int(si), float(display_proj[0]), float(display_proj[1]))
-            return True
         if self.scale_selected_lines:
             self.scale_selected_lines = []
             self.close_scale_angle_editor()
@@ -1826,7 +1854,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
                     return
                 if hit is not None and hit[0] == "segment":
                     _kind, bi, si, _fraction, proj = hit
-                    self.scale_insert_middle_point(int(bi), int(si), proj, source_point=(x, y))
+                    self.scale_insert_middle_point(int(bi), int(si), proj)
                     return
         self.handle_canvas_confirm_requested()
 
@@ -1931,6 +1959,37 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             if review is not None and isinstance(calibration, dict):
                 scene['preview_bounds'] = calibration.get('measurement_roi_px') or calibration.get('field_domain_px')
         self.canvas.set_metric_overlay(scene)
+
+    def uniform_scale_guide(self, index, line):
+        # Only a similarity preserves both angle and interval ratios in the image.
+        result = self.scale_draft.result
+        cal = result.calibration if result else None
+        if not isinstance(cal, dict) or cal.get('type') != 'uniform':
+            return None
+        points = np.asarray(line['points'], float)
+        lengths = self.scale_length_map(line)
+        if line.get('role') != 'direction_only' and len(points) > 2 and len(lengths) == len(points) - 1:
+            distances = np.cumsum([0.] + [lengths[i] for i in range(len(points)-1)])
+            expected = points[0] + distances[:, None] / distances[-1] * (points[-1] - points[0])
+            if np.max(np.linalg.norm(expected - points, axis=1)) > 1.:
+                return expected.tolist()
+        for row in cal.get('diagnostics', {}).get('angle_residuals', []):
+            if row.get('severity') != 'warning' or line['id'] not in (row['line_a'], row['line_b']):
+                continue
+            other_id = row['line_b'] if row['line_a'] == line['id'] else row['line_a']
+            other = next((i for i, bar in enumerate(self.scale_pending_bars) if bar['id'] == other_id), None)
+            pair = self.scale_pair_existing_constraint(index, other) if other is not None else None
+            if not pair:
+                continue
+            constraint = pair[1]
+            a = self.scale_line_direction_pair(index, constraint.get('dir_a', 1))
+            b = self.scale_line_direction_pair(other, constraint.get('dir_b', 1))
+            if a and b:
+                delta = math.atan2(*b[1][::-1]) - math.atan2(*a[1][::-1])
+                turn = delta - math.copysign(math.radians(constraint['deg']), math.sin(delta))
+                c, s = math.cos(turn), math.sin(turn)
+                return (a[0] + (points-a[0]) @ [[c, s], [-s, c]]).tolist()
+        return None
 
     def refresh_scale_bar_overlay(self, *, interactive: bool = False) -> None:
         if not hasattr(self, "canvas"):
@@ -2062,6 +2121,8 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             if self.scale_edit_active and (line_index in selected_lines or (selected_point and selected_point[0] == line_index)):
                 tick = selected_point[1] if selected_point and selected_point[0] == line_index else None
                 proposal = self.ruler_guide(line, tick)
+                if not proposal and highlights.get(identity) in ('warning', 'error'):
+                    proposal = self.uniform_scale_guide(line_index, line)
                 if proposal:
                     guide = [map_point(*point) for point in proposal]
             overlays.append({

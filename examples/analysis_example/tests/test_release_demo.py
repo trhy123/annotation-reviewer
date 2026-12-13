@@ -91,8 +91,9 @@ def test_nominal_fps_and_verified_source_time(tmp_path, kind, clock, expected_du
     result = pd.read_csv(tmp_path / "motion/individual_summary.csv").iloc[0]
     assert result.path_length == (2 if kind == "2d" else 20)
     if expected_duration is None:
-        assert pd.isna(result.valid_time_s) and pd.isna(result.mean_speed) and pd.isna(result.active_time_s)
-        assert result.timed_intervals == 0
+        assert result.valid_time_s == pytest.approx(.04)
+        assert result.mean_speed == pytest.approx((2 if kind == '2d' else 20) / .04)
+        assert result.timed_intervals == 2
     else:
         assert result.valid_time_s == pytest.approx(expected_duration)
         assert result.mean_speed == pytest.approx(2 / expected_duration)
@@ -100,14 +101,15 @@ def test_nominal_fps_and_verified_source_time(tmp_path, kind, clock, expected_du
     assert manifest["time_verified"] == (expected_duration is not None)
 
 
-def test_external_seconds_require_evidence(tmp_path):
+def test_external_seconds_preserve_evidence_status(tmp_path):
     path = tmp_path / "external.csv"
     pd.DataFrame(dict(frame=[1, 2, 3], track_id=1, x=[1., 2., 3.], y=1., timestamp_s=[0., .08, .1])).to_csv(path, index=False)
     for evidence in (None, "Timestamps independently matched to decoded pictures."):
         points = read_csv(path, time_evidence=evidence)
         steps = calculate_kinematics(assign_segments(points))
         assert steps.step_distance.sum() == 2
-        assert steps.step_dt_s.count() == (2 if evidence else 0)
+        assert steps.step_dt_s.count() == 2
+        assert points.attrs['time_verified'] == bool(evidence)
 
 
 @pytest.mark.parametrize("blocked", ["analysis_keep", "metric_status", "analysis_duplicate_flag", "repair_no_link_before"])
@@ -143,8 +145,8 @@ def test_statistics_for_one_dimension_or_no_usable_points(tmp_path, demos, sampl
         assert "path_length" not in stats.index
         assert stats.at["distance_cm", "mean"] == 3.
         assert stats.at["reversals", "mean"] == 1.
-        assert stats.at["mean_speed_cm_s", "count"] == 0
-        assert stats.at["mean_speed_cm_s", "samples_missing"] == 1
+        assert stats.at["mean_speed_cm_s", "mean"] == pytest.approx(75.)
+        assert stats.at["mean_speed_cm_s", "samples_missing"] == 0
     else:
         assert "distance_cm" not in stats.index
         assert stats.at["path_length", "count"] == (0 if sample == "empty" else 1)

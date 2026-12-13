@@ -114,7 +114,7 @@ class OperationsFileMixin:
 
         self.file_video_edit, self.file_video_info_label = add_file_row(0, "Video:", self.open_video_dialog, self.close_current_video)
         from ui.time_review import show_time_review
-        self.time_review_btn = QPushButton(tr('Time and review'))
+        self.time_review_btn = QPushButton(tr('Time'))
         self.time_review_btn.clicked.connect(lambda: show_time_review(self))
         layout.addWidget(self.time_review_btn, 1, 3)
         self.file_annotation_edit, self.file_annotation_info_label = add_file_row(2, "Annotation:", self.select_annotation_source, self.close_selected_annotation_source)

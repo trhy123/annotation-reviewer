@@ -296,7 +296,10 @@ class LanguageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder,fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
             w.update_scale_status_labels()
             self.assertTrue(w.scale_rank_label.text().startswith('证据：绝对尺度'))
-            self.assertEqual(w.scale_role_combo.itemText(1), '方向尺')
+            combo = w.scale_role_combo
+            for language, expected in [('zh_CN', '方向尺'), ('en', 'Direction'), ('zh_CN', '方向尺')]:
+                install(self.app, language)
+                self.assertEqual(combo.displayText(combo.itemText(1)), expected)
             self.assertEqual(w.marker_direction_button.text(), '方向')
 
     def test_verification_type_labels_and_all_header_tips_are_chinese(self):

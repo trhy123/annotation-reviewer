@@ -1570,6 +1570,8 @@ class ReviewerInputStateTests(unittest.TestCase):
         from core.scale_calibration import calibration_mean_scale
 
         value = "50.123456789012"
+        self.window.session.width, self.window.session.height = 640, 480
+        self.window.show_calibration_page(self.window.scale_tab_widget)
         self.window.session.working_df = self.window.session.working_df.assign(x=20., y=30., w=8., h=8.)
         self.window.point_scale_edit.setText(value)
 
@@ -1583,7 +1585,8 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.begin_scale_edit()
         self.window.point_scale_edit.setText(value)
         self.window.scale_text_edited(value)
-        self.window.apply_scale_edit()
+        self.window.scale_draft.request_now()
+        self.assertTrue(self.window.apply_scale_edit())
         fields = self.window.current_marker_boutlist_fields()
         self.assertEqual(fields["scale_px_per_cm"], round(float(value), 6))
         self.assertAlmostEqual(calibration_mean_scale(fields["scale_calibration"]), float(value), places=12)
@@ -2370,7 +2373,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         w.camera_motion_keyframes = {1: points.copy(), 10: [(x+6, y+3) for x, y in points]}
         w.sync_camera_motion_controls()
         w.update_camera_motion_table()
-        self.assertEqual(w.camera_motion_table.horizontalHeaderItem(1).text(), "Key 2 (10) [4]")
+        self.assertEqual(w.camera_motion_table.horizontalHeaderItem(1).text(), "Key 2 [10] (4)")
         self.assertEqual(w.camera_motion_table.rowCount(), 8)
         table = w.camera_motion_table
         table.resize(280, 105)

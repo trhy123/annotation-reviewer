@@ -311,13 +311,13 @@ python -m pytest -q
 | `demo_gap.sqlite` | 第 5 帧短缺口修复并标记来源，第 9–11 帧的长缺口保持断链。 |
 | `demo_geometry.sqlite` | 保存的 Affine Scale、具有平移/旋转/缩放的 Camera、Origin 和独立参考点。逐画面 VFR PTS 优先于名义 50 FPS。8 个位置中纳入 6 个，3 个有效步长共 11 cm、0.20 s，均速 55 cm/s。 |
 | `demo_geometry.csv` 及配套 JSON | 同一几何案例的注册 CSV。可用 `python demo_geometry.py --input inputs/demo_geometry.csv` 验证。统计时只选该样本的一种文件格式。 |
-| `demo_ruler.sqlite` | 显式沿尺一维，路程 3 cm、反向一次。名义时钟无证据，时长和速度留空。 |
+| `demo_ruler.sqlite` | 显式沿尺一维，路程 3 cm、反向一次。按 50 fps 恒定帧率、原速推算，时长 0.04 s，均速 75 cm/s。 |
 
 几何核对程序把恢复结果与独立给定的位置、参考点距离、时间及面积比较。参考帧完整可见面积为 384 cm²，测量域内面积为 168 cm²。测试在读取前禁用 Scale 和 Camera 拟合入口，再核对 SQLite 与 CSV 两种结果。生成器提供合成标注和源画面时钟，整个练习可以只用这批合成文件完成。
 
 ### 16.5.2 复用读取器并按证据选择指标
 
-在自有项目中复制 `utils/`，安装同一发行版的共享后端及 `requirements.txt` 依赖。读取器直接应用已保存的 Camera 和 Scale。在同一坐标合同下定义研究自身的区域、行为指标、统计单位及模型。
+在自有项目中复制 `utils/`，安装同一发行版的共享后端及 `requirements.txt` 依赖。读取器直接应用已保存的 Camera 和 Scale。在同一坐标合同下定义研究自身的区域、行为指标、统计单位及模型。 将公共代码放在独立目录，项目自定义的工具另存。更新时一并替换同一套 `utils/` 和 `backend/`，在示例根目录运行 `python -m pip install --force-reinstall --no-deps ./backend` 并运行示例测试。仅当后端与依赖均相同时，才可单独替换公共工具。
 
 ```python
 from utils import assign_segments, calculate_kinematics, load_trajectory
@@ -325,7 +325,7 @@ from utils import assign_segments, calculate_kinematics, load_trajectory
 points = load_trajectory("inputs/demo_geometry.sqlite")
 contract = points.attrs["metadata"]["metric_coordinate_contract"]
 print(contract["coordinate_dimension"], contract["coordinate_unit"])
-print(points.attrs["time_basis"], points.attrs["time_verified"])
+print(points.attrs["time_basis"], points.attrs["time_available"], points.attrs["time_verified"])
 print(points["analysis_admission"].value_counts())
 
 # 这个例子使用二维坐标，分段时保留原行与断链标记。
@@ -337,14 +337,14 @@ print(steps[["frame", "step_distance", "step_dt_s", "speed"]])
 
 **从标注到实验时间**
 
-1. 在 File → 时间与核验（Time and review）查看播放时钟。保存时，`geometry_timeline` 记录一基解码顺序、帧数 `decoded_picture_count`、尺寸、时钟来源及可取得的视频抽样指纹。指纹用文件大小和三处各至多 64 KiB 的数据计算 SHA-256。文件路径变化不改变身份。核对整个解码序列后，能精确复原每个微秒时间戳的恒定帧率以 `decoded_fps` 分数保存。其他序列保留从零开始的 `pts_us`。原始首帧秒数见 `first_pts_s`，流时间基、平均与名义帧率见可用的 `stream.time_base`、`avg_frame_rate`、`r_frame_rate`。若有可靠终点，`end_us` 表示最后一帧之后的时间边界。
-2. 分别确认播放节奏与实验时间。`rate_verified` 只描述播放时钟。没有逐帧证据时，可在确认 CFR 后填写帧率和依据，保存在 `cfr_confirmation` 中。仅有标称 FPS 或总帧数不足以证明原速。确认实验时间后，选择对应模式，填写依据并保存。常规分析只需 SQLite 和 boutlist。
+1. 在 File → 时间（Time）查看播放时钟。保存时，`geometry_timeline` 记录一基解码顺序、帧数 `decoded_picture_count`、尺寸、时钟来源及可取得的视频抽样指纹。指纹用文件大小和三处各至多 64 KiB 的数据计算 SHA-256。文件路径变化不改变身份。核对整个解码序列后，能精确复原每个微秒时间戳的恒定帧率以 `decoded_fps` 分数保存。其他序列保留从零开始的 `pts_us`。原始首帧秒数见 `first_pts_s`，流时间基、平均与名义帧率见可用的 `stream.time_base`、`avg_frame_rate`、`r_frame_rate`。若有可靠终点，`end_us` 表示最后一帧之后的时间边界。
+2. **原速**是默认值，无需打开时间窗口。播放时钟优先使用逐帧 PTS 或解码确认的恒定帧率。仅有有效 FPS 时，按该值推算恒定间隔。恒定帧率与原速是独立属性，慢动作应另设时间倍率。时间窗口为非模态，可填写恒定帧率和可选依据，保存至 `cfr_confirmation`。常规分析只需 SQLite 和 boutlist。
 3. `experiment_time.mode` 使用 `original`（原速）、`fixed`（恒定变速）、`mapped`（逐帧或分段映射）或 `unknown`。实验经过时间等于播放经过时间乘以 `factor`。例如 100 fps 采集、25 fps 播放的逐帧慢放，倍率为 0.25。逐帧映射示例为 `{"experiment_us":[0,10000,30000],"source_frames":[1,2,4]}`。分段映射示例为 `{"knots":[[1,0],[51,500000],[101,1500000]]}`，节点按一基帧号和实验微秒给出，覆盖首末帧，段内按帧号线性插值。抽帧可记录 `source_frames`，转码可记录 `duration_preserved`。仅记录来源帧号或时长是否保持，仍需核实实验时间。需要计入末帧时，可用 `experiment_end_us` 记录映射的实验结束时刻（微秒），必须晚于末帧起点。
-4. `playback_time_s` 为播放时间，计算时长和速度用 `analysis_time_s`。核验 `attrs["time_verified"]` 和 `attrs["time_diagnostics"]`。后者分别保留调用说明、保存说明、采用的时钟、被忽略的声明及覆盖理由。不确定时保留空间结果，秒指标留空。外部 `time_s` 或 `timestamp_s` 列需提供 `time_evidence`。
-5. 每个样本可在清单中填写 `confirmed_fps,frame_origin,time_evidence,fps_override_reason`。出现任一时间列时，空白行不继承批次时间配置。确认原速 CFR 时可调用 `read_sqlite(path, assume_cfr=True, fps=25, frame_origin=1, time_evidence="采集记录确认原速恒定 25 fps")`。与标称率不符时另填覆盖理由。保存的 PTS 优先。冲突的指纹、尺寸、确认帧率或帧编号须回查。
-6. 复核 `geometry_review_states` 中 Scale、Camera、Origin 的人工确认和指纹。在分析窗口中检查缺帧、重复和提前结束。缺失观测不计为静止。窗口首末帧均包含，1000 到 2500 共 1501 帧，仅有 1500 个间隔。
+4. `playback_time_s` 是播放时间。用 `attrs["time_available"]` 判断能否按 `analysis_time_s` 计算时长和速度。主动选“未知”或没有可用时基时保留空间结果，秒指标留空。`rate_verified` 描述播放节奏，`time_verified` 记录时间依据是否充分，均不作为分析开关。`time_diagnostics` 中的 `assumed_cfr`、`assumed_original` 和 `fps_differs` 分别提示推算帧率、默认原速和帧率差异。外部时间列 `time_s` 或 `timestamp_s` 可附 `time_evidence`。
+5. 每个样本可在清单中填写 `confirmed_fps,frame_origin,time_evidence,fps_override_reason`。出现任一时间列时，空白行不继承批次时间配置。确认原速 CFR 时可调用 `read_sqlite(path, assume_cfr=True, fps=25, frame_origin=1, time_evidence="采集记录确认原速恒定 25 fps")`。帧率覆盖理由可选。保存的 PTS 优先。冲突的指纹、尺寸、确认帧率或帧编号须回查。
+6. Scale、Camera、Origin 的核验勾选仅在 `geometry_review_states` 记录可选备注和指纹，未勾选也可分析。保存时仍按 Review fields 检查字段。在分析窗口中检查缺帧、重复和提前结束。缺失观测不计为静止。窗口首末帧均包含，1000 到 2500 共 1501 帧，仅有 1500 个间隔。
 
-先核对 `point_valid` 和纳入分母。显式排除、未注册或不适用的几何和重复身份会断开轨迹。像素示例只在可信时钟、限定缺帧数和限定时长内插值。注册坐标逐行需要几何证据，因此示例保留这类数据的缺口。`analysis_config.json` 的 `by_unit` 用于按单位设置阈值。
+先核对 `point_valid` 和纳入分母。显式排除、未注册或不适用的几何和重复身份会断开轨迹。像素示例只在可用时钟、限定缺帧数和限定时长内插值。注册坐标逐行需要几何证据，因此示例保留这类数据的缺口。`analysis_config.json` 的 `by_unit` 用于按单位设置阈值。
 
 ### 16.5.3 批量运行与追溯
 
@@ -357,9 +357,9 @@ print(steps[["frame", "step_distance", "step_dt_s", "speed"]])
 | 输出 | 核对项 |
 | --- | --- |
 | `run_manifest.json`、`sample_manifest.json` | 输入哈希、后端版本与指纹、运行配置、输入/有效点数、空间/时间间隔分母、坐标合同及时间证据。 |
-| `processed_trajectory.csv` | 原始及实际使用的位置、排除或修复状态、连续段、可信时间和有效步长。 |
+| `processed_trajectory.csv` | 原始及实际使用的位置、排除或修复状态、连续段、分析时间和有效步长。 |
 | `individual_summary.csv` | 样本内逐轨迹指标和分母。 |
-| `quality_control.csv`、`movement_bouts.csv`、`zone_occupancy.csv` | 二维和像素输入的质量或运动报告；区域时长须配置区域并具有可信时钟。 |
+| `quality_control.csv`、`movement_bouts.csv`、`zone_occupancy.csv` | 二维和像素输入的质量或运动报告；区域时长须配置区域并具有可用时钟。 |
 | `statistics/` | 轨迹表、等权样本均值、分维度与单位的描述性统计。核对 `__n_tracks`、`count`、`samples_total` 和 `samples_missing`，空单元格表示缺失。 |
 
 ## 16.6 核验并记录方法

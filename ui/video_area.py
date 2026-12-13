@@ -13,6 +13,7 @@ class VideoAreaMixin:
         self.canvas.mouseVideoMoved.connect(self.update_mouse_coord)
         self.canvas.mouseVideoClicked.connect(self.handle_canvas_click)
         self.canvas.mouseVideoDoubleClicked.connect(self.handle_preview_double_click)
+        self.canvas.scaleSegmentDoubleClicked.connect(self.handle_scale_double_click)
         self.canvas.mouseVideoRightClicked.connect(self.handle_canvas_right_click)
         self.canvas.confirmRequested.connect(self.handle_canvas_confirm_requested)
         self.canvas.wheelFrame.connect(self.step_frame)

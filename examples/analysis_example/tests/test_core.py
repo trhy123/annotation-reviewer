@@ -19,7 +19,7 @@ def test_csv_reader_sidecar(tmp_path):
     p=tmp_path/"a.csv"
     pd.DataFrame({"frame":[1,2],"track_id":[7,7],"x":[10,11],"y":[20,21],"w":[3,3],"h":[4,4]}).to_csv(p,index=False,encoding="utf-8-sig")
     p.with_suffix(".metadata.json").write_text(json.dumps({"fps":10,"frame_numbering":"decoded_order_1_based","coordinate_format":"xywh_center_pixels"}))
-    assert load_trajectory(p).time_s.isna().all()
+    assert load_trajectory(p).time_s.tolist()==[0.,.1]
     d=load_trajectory(p, assume_cfr=True, time_evidence='native synthetic rate')
     assert d.time_s.tolist()==[0.,.1]
     assert d.coordinate_unit.iloc[0]=="pixel"
@@ -89,7 +89,7 @@ def test_sqlite_reader_is_read_only_and_uses_dynamic_columns(tmp_path):
     before=p.read_bytes()
     d=load_trajectory(p)
     assert d.track_id.tolist()==["3","3"]
-    assert d.time_s.isna().all()  # fps alone does not establish SQLite frame origin
+    assert d.time_s.tolist() == [0., .1] and not d.attrs['time_verified']
     assert p.read_bytes()==before
 
 
@@ -209,7 +209,7 @@ def test_ruler_summary_uses_elapsed_time_and_class_identity(tmp_path, monkeypatc
         ruler_speed_cm_s=[None,10.,1/.3,None], ruler_direction=[None,1.,1.,None],
         ruler_displacement_cm=[None,1.,1.,None], ruler_reversal=[False]*4))
     raw['class'] = ['bee','bee','bee','hornet']
-    raw.attrs['time_basis'] = 'pts'
+    raw.attrs.update(time_basis='pts', time_available=True, time_verified=True)
     monkeypatch.setattr(analyze_samples, 'load_trajectory', lambda *args, **kwargs: raw.copy())
     source = tmp_path / 'input.sqlite'
     source.touch()

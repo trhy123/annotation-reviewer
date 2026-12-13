@@ -53,6 +53,7 @@ class _VideoCanvasMixin:
     mouseVideoMoved = Signal(int, int)
     mouseVideoClicked = Signal(float, float, bool, bool)
     mouseVideoDoubleClicked = Signal(int, int)
+    scaleSegmentDoubleClicked = Signal(float, float)
     mouseVideoRightClicked = Signal(float, float, bool, bool)
     confirmRequested = Signal()
     wheelFrame = Signal(int)
@@ -2189,6 +2190,12 @@ class _VideoCanvasMixin:
                 painter.save()
                 painter.setPen(QPen(blue, 1.5, Qt.PenStyle.DashLine))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
+                # A length guide lies on the ruler. Offset it so the solid stroke cannot cover it.
+                if guide[0] == first and guide[-1] == last:
+                    offset = QPoint(round(-nx*18), round(-ny*18))
+                    for point in guide:
+                        painter.drawLine(point, point + offset)
+                    guide = [p + offset for p in guide]
                 painter.drawLine(guide[0], guide[-1])
                 for point in guide:
                     painter.drawEllipse(point, 7., 7.)
@@ -2782,6 +2789,14 @@ class _VideoCanvasMixin:
             coord = self.widget_to_video(event.position().toPoint(), allow_outside=True)
             if coord is not None:
                 self.mouseVideoDoubleClicked.emit(int(coord[0]), int(coord[1]))
+            event.accept()
+            return
+        if self.scale_bar_edit_enabled and event.button() == Qt.MouseButton.LeftButton:
+            try:
+                source = self.widget_to_source_float(event.position(), allow_outside=True)
+            except ValueError:
+                return
+            self.scaleSegmentDoubleClicked.emit(*source)
             event.accept()
             return
         super().mouseDoubleClickEvent(event)

@@ -211,7 +211,6 @@ def test_gui_save_publishes_final_camera_to_current_session(tmp_path, session):
         from media.video_pts_index import VideoPtsIndex
         from ui.time_review import show_time_review
         from PySide6.QtWidgets import QCheckBox, QDialogButtonBox
-        from PySide6.QtCore import QTimer
         from ui.widgets import QComboBox
         from examples.analysis_example.utils.readers import read_sqlite
         session.video_path = tmp_path / 'clock-source.avi'
@@ -220,8 +219,11 @@ def test_gui_save_publishes_final_camera_to_current_session(tmp_path, session):
         session.working_analysis_start_frame, session.working_analysis_end_frame = 1, 3
         window.video_pts_index = VideoPtsIndex(str(session.video_path), (0., .04, .08), 25., True,
             raw_pts=(1., 1.04, 1.08), stream_clock=dict(time_base='1/25', avg_frame_rate='25/1', duration_ts=3))
+        dialog = show_time_review(window)
+        assert dialog.isVisible() and not dialog.isModal()
+        assert show_time_review(window) is dialog
+        assert dialog.findChild(QComboBox).currentData() == 'original'
         def approve():
-            dialog = _app.activeModalWidget()
             mode = dialog.findChild(QComboBox)
             mode.setCurrentIndex(mode.findData('original'))
             for field in dialog.findChildren(QCheckBox):
@@ -229,8 +231,7 @@ def test_gui_save_publishes_final_camera_to_current_session(tmp_path, session):
             from PySide6.QtWidgets import QLineEdit
             dialog.findChild(QLineEdit, 'experimentEvidence').setText('verified acquisition log')
             dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
-        QTimer.singleShot(20, approve)
-        show_time_review(window)
+        approve()
         window.save_annotations_as()
         deadline = time.monotonic() + 15
         while window.annotation_save_thread is not None and time.monotonic() < deadline:

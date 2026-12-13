@@ -408,7 +408,9 @@ class ResolvedComboBox(QComboBox):
         self._sync_content_tooltip(self.currentText())
         self.update()
         self.updateGeometry()
-        self.view().viewport().update()
+        # Resolve the popup viewport only while it is actually in use.
+        if self.isVisible() and self.view().isVisible():
+            self.view().viewport().update()
 
     def sizeHint(self):
         size = super().sizeHint()

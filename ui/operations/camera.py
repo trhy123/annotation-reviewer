@@ -2241,7 +2241,7 @@ class OperationsCameraMixin:
         if header is None:
             header = QTableWidgetItem()
             table.setHorizontalHeaderItem(column, header)
-        header.setText(f"Key {column + 1} ({frame}) [{count}]")
+        header.setText(f"Key {column + 1} [{frame}] ({count})")
         for anchor in range(table.rowCount() // 2):
             point = points[anchor] if anchor < len(points) else None
             before = previous[anchor] if anchor < len(previous) else None

@@ -20,6 +20,11 @@ SCALE_AREAS = (('coverage', 'Video coverage'), ('canvas', 'Expanded canvas'),
                ('view', 'Current view'), ('manual', 'Custom area'))
 
 
+class ScaleRoleComboBox(QComboBox):
+    def displayText(self, value):
+        return tr('Direction', context='Scale') if value == 'Direction' else super().displayText(value)
+
+
 class ScalePanel(QScrollArea):
     def __init__(self):
         super().__init__()
@@ -160,8 +165,8 @@ class ScalePanelMixin:
             widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             return widget
 
-        def combo(choices=(), width=45, resolved=False, *, width_labels=()):
-            box = flexible(ResolvedComboBox() if resolved else QComboBox(), width)
+        def combo(choices=(), width=45, resolved=False, *, width_labels=(), box_type=QComboBox):
+            box = flexible(ResolvedComboBox() if resolved else box_type(), width)
             box.setProperty('clipCurrentText', True)
             box.scale_minimum_width = width
             box.scale_width_labels = tuple(label for _, label in choices) + tuple(width_labels)
@@ -184,6 +189,7 @@ class ScalePanelMixin:
             return field
 
         self.point_scale_edit = edit(70)
+        self.point_scale_edit.validator().setDecimals(16)
         self.point_scale_edit.setReadOnly(True)
         self.point_scale_edit.textEdited.connect(self.scale_text_edited)
         self.scale_model_combo = combo((('auto', 'Auto'), ('uniform', 'Uniform'), ('ruler_1d', 'Ruler 1D'),
@@ -232,9 +238,8 @@ class ScalePanelMixin:
         self.scale_bar_combo = combo(width=48, width_labels=('L888 ×', 'Multiple…', '20 bars'))
         self.scale_bar_combo.activated.connect(self.select_scale_bar_from_panel)
         self.add_scale_bar_btn = button('Add bar', self.add_scale_bar)
-        self.scale_role_combo = combo(width=68, width_labels=('Metric', 'Direction'))
-        self.scale_role_combo.addItem(tr('Metric'), 'metric_ruler')
-        self.scale_role_combo.addItem(tr('Direction', context='Scale'), 'direction_only')
+        self.scale_role_combo = combo((('metric_ruler', 'Metric'), ('direction_only', 'Direction')),
+                                      width=68, box_type=ScaleRoleComboBox)
         self.scale_role_combo.activated.connect(lambda index: self.change_scale_role(self.scale_role_combo.itemData(index)))
         self.scale_enable_btn = button('Enable', lambda: self.set_scale_selection_enabled(True))
         self.scale_disable_btn = button('Disable', lambda: self.set_scale_selection_enabled(False))
@@ -415,7 +420,7 @@ class ScalePanelMixin:
             return
         self.scale_selected_point = None
         self.scale_selected_lines = [next(i for i, bar in enumerate(self.scale_pending_bars) if bar['id'] == name)]
-        self.refresh_scale_bar_overlay()
+        self.finish_scale_bar_selection()
 
     def select_scale_rulers(self):
         if not self.scale_edit_active or not self.scale_pending_bars:
@@ -436,7 +441,7 @@ class ScalePanelMixin:
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.scale_selected_point = None
             self.scale_selected_lines = [i for i, check in enumerate(checks) if check.isChecked()]
-        self.refresh_scale_bar_overlay()
+            self.finish_scale_bar_selection()
 
     def select_scale_point_from_panel(self, _index):
         if not self.scale_edit_active:
@@ -614,12 +619,7 @@ class ScalePanelMixin:
         if mapped is None:
             self.statusBar().showMessage(tr('Source frame · registration unavailable'), 3500)
         else:
-            bar['raw_observations'][point] = self.geometry_observation((x, y), source['frame'])
-            bar['points'][point] = list(mapped)
-            if 'raw_click_points' in bar:
-                bar['raw_click_points'][point] = list(mapped)
-            bar.pop('fit', None)
-            self.scale_evidence_changed()
+            self.move_scale_point_to(index, point, *mapped, source_point=(x, y), observation_frame=source['frame'])
         for field in self.scale_source_edits:
             field.setModified(False)
         self._scale_panel_key = None

@@ -59,6 +59,10 @@ class ImperfectRulerReviewTests(unittest.TestCase):
         result = w.scale_draft.request_now()
         self.assertEqual(result.state, 'accepted')
         self.assertIn('L1:P1–P2', w.scale_need_label.text())
+        w.scale_selected_lines = [0]
+        w.refresh_scale_bar_overlay()
+        self.assertEqual(w.canvas.scale_bar_overlay[0]['guide'][1], (100., 400.))
+        self.assertEqual(w.scale_pending_bars[0]['points'][1], [100., 405.])
         self.assertTrue(w.apply_scale_edit())
         self.assertEqual(w.canvas.scale_bar_overlay[0]['review_severity'], 'warning')
         self.assertIn('L1:P1–P2', w.scale_need_label.text())
@@ -67,6 +71,19 @@ class ImperfectRulerReviewTests(unittest.TestCase):
         self.assertIn('within', dialog.diagnostics.toPlainText())
         self.assertFalse(dialog.diagnostics.isHidden())
         dialog.reject()
+
+    def test_explicit_three_tick_projection_does_not_flatten_to_uniform(self):
+        from core.scale_calibration import fit_directional_scale, prepare_ruler_evidence
+        line = dict(id='L1', points=[[100., 0.], [100., 405.], [100., 700.]],
+                    lengths_cm=[dict(segment=0, cm=20.), dict(segment=1, cm=15.)])
+        lines, measured = prepare_ruler_evidence([line], [])
+        cal, model = fit_directional_scale(lines, measured, [], requested='restricted', click_sigma_px=4.,
+            pixel_corners=[[0,0],[900,0],[900,900],[0,900]])
+        self.assertEqual(model, 'restricted')
+        self.assertEqual(cal['type'], 'homography')
+        for row in cal['diagnostics']['length_residuals']:
+            self.assertEqual(row['severity'], 'ok')
+            self.assertAlmostEqual(row['error_cm'], 0., places=8)
 
     def test_large_wrong_click_remains_red_and_blocked(self):
         w = self.ruler(bad_click=True)
@@ -88,6 +105,28 @@ class ImperfectRulerReviewTests(unittest.TestCase):
         self.assertIn(('R', 1), actions)
         self.assertIn(('R', 2), actions)
         dialog.reject()
+
+    def test_direction_bar_guide_uses_selected_ray_and_preserves_length(self):
+        w = self.window
+        w.session.width, w.session.height = 900, 900
+        w.show_calibration_page(w.scale_tab_widget)
+        w.begin_scale_edit()
+        w.scale_model_combo.setCurrentIndex(w.scale_model_combo.findData('uniform'))
+        w.scale_pending_bars = [
+            dict(id='L', reference_frame=1, points=[[100., 100.], [700., 100.]],
+                 lengths_cm=[dict(segment=0, cm=30.)]),
+            dict(id='D', role='direction_only', reference_frame=1, points=[[100., 100.], [110., 700.]])]
+        w.scale_pending_constraints = [dict(type='angle', line_a='L', line_b='D', dir_a=1, dir_b=1, deg=90.)]
+        w.scale_evidence_changed()
+        from test_geometry_audit import wait_for_scale_result
+        wait_for_scale_result(w)
+        w.scale_selected_lines = [1]
+        w.refresh_scale_bar_overlay()
+        bar = w.canvas.scale_bar_overlay[1]
+        self.assertEqual(bar['review_severity'], 'warning')
+        self.assertAlmostEqual(bar['guide'][1][0], 100.)
+        self.assertAlmostEqual(bar['guide'][1][1], 100. + (600**2 + 10**2)**.5)
+        self.assertEqual(w.scale_pending_bars[1]['points'][1], [110., 700.])
 
     def test_directional_angle_conflict_highlights_both_bars_and_translates(self):
         from app.i18n import install

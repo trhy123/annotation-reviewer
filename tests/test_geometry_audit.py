@@ -465,7 +465,7 @@ class GeometryGuiTests(unittest.TestCase):
         self.assertEqual(dialog.model.currentData(), 'auto')
         dialog.reject()
 
-    def test_off_line_tick_is_retained_and_can_be_located_in_its_observation_frame(self):
+    def test_constrained_tick_stays_on_line_and_imported_off_line_evidence_is_locatable(self):
         w = self.window
         w.session.width, w.session.height = 320, 240
         w.begin_scale_edit()
@@ -477,8 +477,13 @@ class GeometryGuiTests(unittest.TestCase):
         w.set_scale_option('click_sigma_px', 1.)
         self.assertTrue(w.move_scale_point_to(0, 1, 70., 30., source_point=(70., 30.)))
         self.assertEqual(line['points'][1], [70., 20.])
-        self.assertEqual(line['raw_click_points'][1], [70., 30.])
+        self.assertEqual(line['raw_click_points'][1], [70., 20.])
+        self.assertEqual(line['raw_observations'][1]['source_px'], [70., 20.])
         self.assertEqual(line['raw_observations'][1]['frame'], 6)
+        # Independent, previously recorded observations must still be reviewable.
+        line['raw_click_points'][1] = [70., 30.]
+        line['raw_observations'][1] = w.geometry_observation((70., 30.), 6)
+        w.scale_evidence_changed()
         dialog = w.open_geometry_review('restricted')
         self.assertFalse(dialog.confirm_button.isEnabled())
         self.assertIn('L1', dialog.diagnostics.toPlainText())
@@ -511,9 +516,9 @@ class GeometryGuiTests(unittest.TestCase):
         x, y = line['points'][0]
         self.assertTrue(w.move_scale_point_to(0, 0, x, y + 1.))
         click = line['raw_observations'][1]
-        self.assertEqual(click['frame'], 3)
+        self.assertEqual(click['frame'], 1)
         self.assertEqual(click['derived'], 'endpoint_move')
-        np.testing.assert_allclose(click['source_px'], np.add(line['points'][1], [10.5, 5.25]))
+        np.testing.assert_allclose(click['source_px'], line['points'][1])
         registered, = w.scale_lines_at_reference([line], strict=True)
         np.testing.assert_allclose(registered['points'], line['points'])
         w.cancel_scale_edit()
@@ -891,7 +896,8 @@ class GeometryGuiTests(unittest.TestCase):
             enabled=True, model='translation', anchor_count=1, geometry_engine_version=CAMERA_ENGINE_V2,
             keyframes={'1': [[20., 10.]], '2': [[25.5, 10.]], '3': [[31., 10.]]},
         ))
-        canvas = dict(offset=(50., 10.), matrices={3: np.array([[1., 0., 39.], [0., 1., 10.], [0., 0., 1.]])})
+        canvas = dict(offset=(50., 10.), reference_to_canvas=np.array([[1.,0.,50.],[0.,1.,10.],[0.,0.,1.]]),
+                      matrices={3: np.array([[1., 0., 39.], [0., 1., 10.], [0., 0., 1.]])})
         with patch.object(window, 'camera_canvas_geometry', return_value=canvas) as geometry:
             matrix = window.camera_reference_matrix(2, 3, expanded=True)
             geometry.assert_called_once_with(frame_id=3, include_inactive=True)

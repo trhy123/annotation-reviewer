@@ -47,6 +47,16 @@ class PlaybackFocusFilter(QObject):
         kind=event.type()
         if kind not in (QEvent.Type.MouseButtonPress,QEvent.Type.KeyPress,QEvent.Type.ShortcutOverride):
             return False
+        # One application filter also covers modal dialogs, where main-window actions are inactive.
+        if (kind in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and isinstance(obj, QWidget)
+                and event.modifiers() == Qt.KeyboardModifier.AltModifier
+                and event.key() in (Qt.Key.Key_L, Qt.Key.Key_T) and obj.window() is not w
+                and not getattr(w, '_closing', False) and w.isVisible()
+                and (w.isAncestorOf(obj) or QApplication.activeWindow() is obj.window())):
+            event.accept()
+            if kind == QEvent.Type.KeyPress and not event.isAutoRepeat():
+                (w.cycle_ui_language if event.key() == Qt.Key.Key_L else w.cycle_ui_theme)()
+            return True
         if not isinstance(obj,QWidget) or obj.window() not in (w,w.canvas):
             return False
         if playback_input_popup(obj):

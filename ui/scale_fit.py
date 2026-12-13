@@ -147,7 +147,8 @@ def solve_scale_snapshot(inputs, rect):
             raise ValueError('Use one measured ruler for this model.')
         line, = measured
         direction = np.subtract(line['points'][-1], line['points'][0]) * (-1 if reverse else 1)
-        cal = ruler_line_calibration(line, positive_direction_px=direction, click_sigma_px=settings['click_sigma_px'])
+        cal = ruler_line_calibration(line, positive_direction_px=direction, click_sigma_px=settings['click_sigma_px'],
+                                    explicit_projection=True)
         cal.update(lines=lines, constraints=active_angles, dimension_intent='1d_only')
         result = dict(status=cal['diagnostics']['fit_status'], selected_mode=mode)
     elif mode == 'local_field':

@@ -2420,7 +2420,7 @@ def _refine_ruler_coefficients(real_cm, observed_px, coefficients):
     return [float(params[0] * span / length), float(params[1] * span), float(params[2] / length)]
 
 
-def fit_ruler_line(line, *, positive_direction_px, click_sigma_px=1.):
+def fit_ruler_line(line, *, positive_direction_px, click_sigma_px=1., explicit_projection=False):
     """Determine the signed along-ruler metric from measured consecutive ticks."""
     lines, measured = prepare_ruler_evidence([line], [])
     if not measured:
@@ -2438,7 +2438,10 @@ def fit_ruler_line(line, *, positive_direction_px, click_sigma_px=1.):
     direction = float(positive @ fit['unit_px'])
     if not math.isfinite(direction) or abs(direction) < 1e-10 or not math.isfinite(click_sigma_px) or click_sigma_px <= 0:
         raise ValueError('Supply an along-line positive direction and positive click uncertainty')
-    if np.max(np.abs(linear_residual)) <= math.sqrt(2.) * click_sigma_px:
+    # An explicit three-tick projection has enough observations to solve exactly.
+    # Auto still prefers uniform spacing within the declared click uncertainty.
+    tolerance = 1e-7 if explicit_projection and len(points) == 3 else math.sqrt(2.) * click_sigma_px
+    if np.max(np.abs(linear_residual)) <= tolerance:
         fit.update(type='uniform_1d', coeff=[q[-1] / s[-1], 0., 0.])
     elif len(points) > 3:
         fit['coeff'] = _refine_ruler_coefficients(s, q, fit['coeff'])
@@ -2490,8 +2493,9 @@ def ruler_cross_axis_preset(line, *, click_sigma_px=1.):
                 reference_px=points[0].tolist(), provisional=provisional)
 
 
-def ruler_line_calibration(line, *, positive_direction_px, click_sigma_px=1.):
-    ruler = fit_ruler_line(line, positive_direction_px=positive_direction_px, click_sigma_px=click_sigma_px)
+def ruler_line_calibration(line, *, positive_direction_px, click_sigma_px=1., explicit_projection=False):
+    ruler = fit_ruler_line(line, positive_direction_px=positive_direction_px, click_sigma_px=click_sigma_px,
+                           explicit_projection=explicit_projection)
     points = ruler['line']['points']
     mean = np.linalg.norm(np.subtract(points[-1], points[0])) / ruler['length_cm']
     return _DerivedCalibration(type='ruler_1d', space=DEFAULT_SPACE, lines=[ruler['line']], mean=float(mean),
@@ -2600,7 +2604,8 @@ def fit_directional_scale(lines, measured, constraints, *, pixel_corners, reques
     if main is None:
         raise ValueError('Ruler-based Scale requires measured parallel rulers.')
     direction = line_direction(main) * (-1 if reverse else 1)
-    ruler = ruler_line_calibration(main, positive_direction_px=direction, click_sigma_px=click_sigma_px)
+    ruler = ruler_line_calibration(main, positive_direction_px=direction, click_sigma_px=click_sigma_px,
+                                   explicit_projection=requested == 'restricted')
     ruler_reviews = [ruler['ruler_fit']['observation_review']]
     for check in measured:
         if check is not main:
