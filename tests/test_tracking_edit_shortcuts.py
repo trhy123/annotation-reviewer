@@ -29,6 +29,9 @@ class TrackingEditShortcutTests(unittest.TestCase):
             with patch.object(w.canvas,'request_mpv_direct_render_once') as publish:
                 w.sync_player_view_to_canvas();publish.assert_not_called()
                 self.assertAlmostEqual(properties['video-zoom'],1.)
+                w.canvas.mpv_source_size = (600,400)
+                self.assertEqual(w.canvas_view_values_for_mpv(), (0.,0.,0.))
+                w.canvas.mpv_source_size = None
                 before=(w.canvas.zoom,QPoint(w.canvas.pan))
                 w.set_widget_value_quietly(w.reverse_play_check,False)
                 with patch.object(w,'native_set_paused'):

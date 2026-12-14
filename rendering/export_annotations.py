@@ -41,7 +41,7 @@ def draw_export_axes(painter, rect, scene, transform, options):
     axes, ticks = metric_axis_geometry(
         scene['calibration'] if width > 0 else None, scene['origin'], transform, rect,
         lambda scale: nice_tick_step_cm(scale, target_px=tick_min_spacing), tick_len,
-        scope=scene.get('scope', 'canvas'),
+        scope=scene.get('scope', 'canvas'), axis_rotation=scene.get('axis_rotation'),
     )
     painter.setClipRect(rect)
     if width > 0:
@@ -68,13 +68,14 @@ def draw_export_axes(painter, rect, scene, transform, options):
 
 def finish_export_frame(frame, frame_id, video_info, details, options, bounds, source_to_output):
     x, y, width, height = bounds
+    local = options.get('local_view')
     grid = options.get('metric_grid') or {}
     axes = options.get('metric_axes')
     status = (details.get('camera_motion') or {}).get('camera_status')
     fallback = status in ('source_fallback', 'unregistered', 'review_unresolved')
     if (grid or axes) and not fallback:
         image = image_for_frame(frame)
-        rect = QRectF(x, y, width, height)
+        rect = QRectF(image.rect()) if local is not None else QRectF(x, y, width, height)
         painter = QPainter(image)
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -92,6 +93,8 @@ def finish_export_frame(frame, frame_id, video_info, details, options, bounds, s
                 draw_export_axes(painter, rect, axes, metric_export_transform(axes, details), options)
         finally:
             painter.end()
+    if local is not None:
+        frame = local.warp(frame)
     frame = np.ascontiguousarray(frame[y:y+height, x:x+width])
     if options.get('show_hud', True) or fallback:
         image = image_for_frame(frame)
@@ -103,7 +106,10 @@ def finish_export_frame(frame, frame_id, video_info, details, options, bounds, s
             if fallback:
                 video_info.update(scale=None, scale_px_per_cm=None)
                 scale = None
-            if scale is not None:
+            if local is not None and not fallback:
+                video_info.update(scale_calibration=local.scale, scale_px_per_cm=local.scale, scale_picture_size=(width, height))
+                video_info.pop('scale_content', None)
+            elif scale is not None:
                 shift = np.array([[1., 0., x], [0., 1., y], [0., 0., 1.]])
                 try:
                     calibration = rebase_calibration(scale['calibration'], np.linalg.inv(metric_export_transform(scale, details)) @ shift)

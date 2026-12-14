@@ -535,6 +535,7 @@ class MainWindow(
         self.video_pts_poll_timer = QTimer(self)
         self.video_pts_poll_timer.setInterval(80)
         self.video_pts_poll_timer.timeout.connect(self.poll_video_pts_index)
+        self.canvas_pick = None
         self.picking_marker_key = None
         self._marker_draft = None
         self._marker_origin_preview = None
@@ -600,6 +601,7 @@ class MainWindow(
         self._scale_drag_preview_timer.timeout.connect(self.refresh_scale_drag_preview)
         self.initialize_table_features()
         self.browse_history = BrowseHistory(self)
+        self.canvas.draw_marker_arrows = self.draw_marker_arrows
         self.marker_picking_filter = MarkerPickingFilter(self)
         QApplication.instance().installEventFilter(self.marker_picking_filter)
         from ui.export_crop import ExportCropController
@@ -890,6 +892,7 @@ class MainWindow(
             self.update_info_events_table()
 
     def edit_page_changed(self, _index: int) -> None:
+        self.end_canvas_pick()
         if self.picking_marker_key and self.edit_tabs.currentWidget() is not self.markers_tab_widget:
             self.clear_marker_draft()
         if hasattr(self, 'tracking_controller') and self.edit_tabs.currentWidget() is self.trajectory_panel:
@@ -919,6 +922,8 @@ class MainWindow(
     def command_mode_changed(self, _index: int) -> None:
         if hasattr(self, 'scale_draw_btn') and not self.scale_calibration_page_visible():
             self.scale_draw_btn.setChecked(False)
+        if self.command_mode_tabs.currentWidget() is not self.edit_tab_widget:
+            self.end_canvas_pick()
         if self.picking_marker_key and self.command_mode_tabs.currentWidget() is not self.edit_tab_widget:
             self.clear_marker_draft()
         # Entering a tab is navigation. Only an idle window can start a

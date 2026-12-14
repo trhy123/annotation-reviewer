@@ -9,6 +9,10 @@ from app.i18n import TranslatedText, display_text, tr
 
 def geometry_issue_text(code):
     code = str(code)
+    if code == 'some_rulers_not_independently_validated':
+        return tr('Some bars lack independent checks')
+    if code == 'held_out_prediction_uncertain':
+        return tr('Uncertain held-out prediction')
     if code == 'camera_coordinates_changed':
         return tr('The proposed Camera changes registered coordinates.')
     if code == 'review_scale_binding':
@@ -28,6 +32,26 @@ def geometry_issue_text(code):
     if match := re.fullmatch(r'missing_observation_(.+)_(\d+)', code):
         return tr('{ruler} point {point}: source observation is missing.', ruler=match[1], point=match[2])
     return tr(code)
+
+
+def holdout_notices(calibration):
+    """Identify the omitted observations, separately from residual errors."""
+    if not isinstance(calibration, dict):
+        return []
+    diag = calibration.get('diagnostics') or {}
+    selected = diag.get('selected_model') or calibration.get('type')
+    fit = (diag.get('candidates') or {}).get(selected) or diag
+    notices = []
+    if ids := fit.get('cv_uncertain_rulers'):
+        notices.append(tr('Unstable without {bars}', bars=', '.join(ids)))
+    if skipped := fit.get('cv_skipped_rulers'):
+        notices.append(tr('Insufficient constraints without {bars}',
+                          bars=', '.join(item['ruler_id'] for item in skipped)))
+    if ids := fit.get('cv_invalid_rulers'):
+        notices.append(tr('Cannot predict without {bars}', bars=', '.join(ids)))
+    elif fit.get('cv_invalid_holdouts'):
+        notices.append(tr('Some held-out predictions could not be computed.'))
+    return notices
 
 
 def ruler_warning(calibration):

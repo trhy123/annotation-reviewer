@@ -10,7 +10,7 @@ from unittest.mock import patch, PropertyMock
 
 import numpy as np
 from PySide6.QtWidgets import QApplication, QWidget
-from PySide6.QtCore import Qt, QPointF
+from PySide6.QtCore import QEvent, Qt, QPointF
 from PySide6.QtGui import QImage
 
 from ui.window import MainWindow
@@ -491,6 +491,8 @@ class TimelineGuiTests(unittest.TestCase):
         self.window.recovery_timer.stop()
         self.window.recovery_debounce_timer.stop()
         self.window.close()
+        self.window.deleteLater()
+        self.app.sendPostedEvents(self.window, QEvent.Type.DeferredDelete)
         self.app.processEvents()
         self.folder.cleanup()
 
@@ -768,23 +770,23 @@ class TimelineGuiTests(unittest.TestCase):
         self.assertFalse(self.window.defer_until_picture_index('save_annotations_as'))
 
 
-    def test_index_progress_blocks_edits_then_restores_controls_and_overlays(self):
+    def test_index_progress_allows_estimated_edits_but_waits_to_export(self):
         w = self.window
         w.video_pts_future = self.future
         w.video_pts_future_generation = w.video_pts_generation
         self.future.progress = {"stage": "scanning", "frames": 40}
         w.update_index_interface()
-        self.assertFalse(w.edit_tab_widget.isEnabled())
-        self.assertFalse(w.tracking_controller.panel.isEnabled())
+        self.assertTrue(w.edit_tab_widget.isEnabled())
+        self.assertTrue(w.tracking_controller.panel.isEnabled())
         self.assertTrue(w.ids_table_widget.isEnabled())
-        self.assertFalse(w.save_btn.isEnabled())
-        self.assertFalse(w.require_video_index())
+        self.assertTrue(w.save_btn.isEnabled())
+        self.assertTrue(w.require_video_index())
         self.assertIn("40", w.processing_label.text())
         self.assertEqual(w.processing_bar.maximum(), 100)
         self.assertEqual(w.processing_bar.value(), 50)
-        with patch.object(w.session, "frame_rows", side_effect=AssertionError("unverified annotations")):
-            w.show_frame(60, frame_override=np.zeros((100,100,3),np.uint8))
-        self.assertFalse(w.canvas.overlay_display_enabled)
+        self.assertFalse(w.export_btn.isEnabled())
+        w.show_frame(60, frame_override=np.zeros((100,100,3),np.uint8))
+        self.assertTrue(w.canvas.overlay_display_enabled)
         self.future.set_result(self.index)
         w.poll_video_pts_index()
         self.assertTrue(self.book.active)
@@ -823,7 +825,7 @@ class TimelineGuiTests(unittest.TestCase):
         self.future.partial_valid = True
         self.book.remember(41, seconds=2.36)
         w.update_index_interface()
-        self.assertFalse(w.edit_tab_widget.isEnabled())
+        self.assertTrue(w.edit_tab_widget.isEnabled())
         self.assertEqual(w.video_pts_to_frame(2.36), 41)
         self.assertAlmostEqual(w.frame_to_video_pts(41), 2.36)
         w.frame_cache[41] = np.zeros((100,100,3),np.uint8)
@@ -832,7 +834,7 @@ class TimelineGuiTests(unittest.TestCase):
         w.video_pts_future = self.future
         w.poll_video_pts_index()
         self.assertTrue(w.canvas.overlay_display_enabled)
-        self.book.remember(78, seconds=10.)
+        self.book.remember(78)
         w.show_frame(78, frame_override=np.zeros((100,100,3),np.uint8))
         self.assertFalse(w.canvas.overlay_display_enabled)
         self.assertFalse(w.require_video_index())
@@ -851,7 +853,7 @@ class TimelineGuiTests(unittest.TestCase):
         w.video_pts_future = self.future
         w.video_pts_future_generation = w.video_pts_generation
         w.update_index_interface()
-        self.assertFalse(w.save_btn.isEnabled())
+        self.assertTrue(w.save_btn.isEnabled())
         def complete():
             self.future.set_result(self.index)
             w.poll_video_pts_index()

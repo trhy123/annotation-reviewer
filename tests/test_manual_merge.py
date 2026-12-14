@@ -72,8 +72,6 @@ class ManualMergeTests(unittest.TestCase):
 
     def test_pixel_example_honors_explicit_exclusion_in_both_formats(self):
         chapters = [next((ROOT/'docs'/language).glob('16_*.md')) for language in ('en', 'zh')]
-        chapters.extend(ROOT/'examples/analysis_example'/name
-                        for name in ('ANALYSIS_GUIDE.md', 'ANALYSIS_GUIDE_zh.md'))
         for file in chapters:
             chapter = file.read_text(encoding='utf-8')
             section = chapter.split('### 16.2.2 ', 1)[1].split('### 16.2.3 ', 1)[0]

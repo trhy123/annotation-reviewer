@@ -38,6 +38,7 @@ PUBLIC_EXAMPLE_FILES = frozenset(f'{EXAMPLE_PROJECT}/{name}' for name in (
     'run_statistics.bat',
     'utils/__init__.py',
     'utils/backend.py',
+    'utils/demo_io.py',
     'utils/readers.py',
     'utils/preprocessing.py',
     'utils/movement.py',
@@ -61,6 +62,10 @@ BACKEND_MODULES = frozenset((
     'core/migration_rows.py', 'core/scale_binding.py', 'core/scale_calibration.py',
     'media/__init__.py', 'media/analysis_clock.py',
 ))
+UTILS = f'{EXAMPLE_PROJECT}/utils'
+SHARED_MODULES = {name: f'{UTILS}/{PurePosixPath(name).name}' for name in BACKEND_MODULES
+                  if not name.endswith('/__init__.py')}
+PUBLIC_EXAMPLE_FILES |= frozenset((*SHARED_MODULES.values(), f'{UTILS}/_release.json'))
 PUBLIC_BACKEND_FILES = frozenset((
     f'{BACKEND_PROJECT}/pyproject.toml',
     f'{BACKEND_PACKAGE}/__init__.py',
@@ -212,6 +217,19 @@ def description(source_description):
     return DESCRIPTION_PREFIX + ('。' + suffix if suffix else '')
 
 
+def standalone_utils(sources, helpers, version):
+    """Flatten only reviewed modules, preserving relative imports and provenance."""
+    files = dict(helpers)
+    for name, dest in SHARED_MODULES.items():
+        files[dest] = re.sub(rb'^([ \t]*from )(core|media)\.?([a-z_]*)(?= )',
+                             rb'\1.\3', sources[name], flags=re.MULTILINE)
+    digests = {PurePosixPath(name).name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+    release = dict(version=version, api_version=2, layout='utils', files=digests,
+                   sha256=hashlib.sha256(json.dumps(digests, sort_keys=True).encode()).hexdigest())
+    files[f'{UTILS}/_release.json'] = (json.dumps(release, indent=2, sort_keys=True) + '\n').encode()
+    return files
+
+
 def analysis_backend_files(source, commit):
     """Build the wheel source tree from an exact whitelist of tracked geometry modules."""
     templates = dict(tracked_files(source, commit, BACKEND_CONFIG))
@@ -263,6 +281,15 @@ def documents(source, commit, ref, tag, source_description):
         if len(content) >= 100 * 1024 * 1024:
             raise ValueError(f'Document is too large for Git; attach it to a Release: {name}')
         files[name] = content
+    if f'{UTILS}/backend.py' in files and f'{BACKEND_PACKAGE}/_release.json' in files:
+        sources = {name: git(source, 'cat-file', 'blob', blob).stdout
+                   for name, blob in tracked_files(source, commit, *SHARED_MODULES)}
+        helpers = {path: data for path, data in files.items() if path.startswith(UTILS + '/')
+                   and path.endswith('.py') and path not in SHARED_MODULES.values()}
+        version = json.loads(files[f'{BACKEND_PACKAGE}/_release.json'])['version'].split('+')[0]
+        for path, data in standalone_utils(sources, helpers, version).items():
+            if files.get(path) != data:
+                raise ValueError(f'Stale analysis utility {path}. Run python packaging/refresh_analysis_utils.py')
     source_readme = files.pop('README.md', None)
     chinese_readme = files.pop('README_zh.md', None)
     if source_readme is None or chinese_readme is None or MANUAL_ZH not in files or MANUAL_EN not in files:
@@ -311,7 +338,7 @@ def verify_analysis_example(files, *, wheel=None):
         root = Path(tmp)
         example = root / 'analysis_example'
         for name, content in files.items():
-            if name.startswith(prefix):
+            if name in PUBLIC_EXAMPLE_FILES:
                 path = example / name.removeprefix(prefix)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(content)
@@ -320,9 +347,15 @@ def verify_analysis_example(files, *, wheel=None):
         python = environment / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
         env = {key: value for key, value in os.environ.items() if key != 'PYTHONPATH'}
         subprocess.run([str(python), '-m', 'pip', 'install', '--disable-pip-version-check',
-                        str(wheel) if wheel else './backend', '-r', 'requirements.txt'],
+                        '-r', 'requirements.txt'],
                        cwd=example, env=env, check=True)
         subprocess.run([str(python), '-m', 'pytest', '-q'], cwd=example, env=env, check=True)
+        if wheel is not None:
+            subprocess.run([str(python), '-m', 'pip', 'install', '--no-deps', str(Path(wheel).resolve())],
+                           cwd=root, env=env, check=True)
+            subprocess.run([str(python), '-I', '-c',
+                            'import ar_analysis_geometry.core.annotation_geometry, ar_analysis_geometry.media.analysis_clock'],
+                           cwd=root, env=env, check=True)
 
 
 def backend_wheel_name(files):
@@ -337,7 +370,7 @@ def verify_analysis_assets(folder, files):
     """Only mirror the released example and backend generated from the selected source commit."""
     prefix = EXAMPLE_PROJECT + '/'
     example = {'analysis_example/' + path.removeprefix(prefix): files[path]
-               for path in PUBLIC_EXAMPLE_FILES | PUBLIC_BACKEND_FILES}
+               for path in PUBLIC_EXAMPLE_FILES}
     with ZipFile(folder / EXAMPLE_ARCHIVE) as archive:
         if sorted(archive.namelist()) != sorted(example):
             raise ValueError('Example archive differs from the public file list.')
@@ -380,7 +413,7 @@ def build_analysis_assets(source, commit, output):
                        env=dict(os.environ, SOURCE_DATE_EPOCH=timestamp), check=True)
         wheel.write_bytes((Path(tmp) / wheel.name).read_bytes())
     with ZipFile(zip_path, 'w') as archive:
-        for name in sorted(names):
+        for name in sorted(PUBLIC_EXAMPLE_FILES):
             entry = ZipInfo(name.removeprefix('examples/'))
             archive.writestr(entry, files[name], compress_type=ZIP_DEFLATED)
     verify_analysis_assets(output, files)
@@ -389,6 +422,8 @@ def build_analysis_assets(source, commit, output):
 
 
 def write_documents(public, files):
+    # Wheel build inputs are not an additional example project.
+    files = {name: data for name, data in files.items() if name not in PUBLIC_BACKEND_FILES}
     check_public_tree(public)
     if git(public, 'status', '--porcelain').stdout.strip():
         raise ValueError('The public checkout must be clean before syncing.')

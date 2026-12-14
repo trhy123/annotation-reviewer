@@ -18,7 +18,7 @@ class MarkerStylePreviewDelegate(ClipNoEllipsisDelegate):
 
     def paint(self, painter, option, index):
         foreground = index.data(Qt.ItemDataRole.ForegroundRole)
-        if foreground is None:
+        if foreground is None or index.data(Qt.ItemDataRole.CheckStateRole) is not None:
             return super().paint(painter, option, index)
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)

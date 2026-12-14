@@ -396,3 +396,13 @@ def test_local_field_batch_inverse_round_trip() -> None:
 
     assert np.isfinite(restored).all()
     assert np.max(np.linalg.norm(restored - pixels, axis=1)) < 0.5
+
+
+def test_longitudinal_grid_has_only_transverse_lines_at_real_tick_positions():
+    from core.scale_calibration import grid_polylines, ruler_line_calibration
+    bar = dict(id='A', points=[[50., 0.], [50., 60.], [50., 100.]],
+               lengths_cm=[dict(segment=0, cm=5.), dict(segment=1, cm=5.)])
+    cal = ruler_line_calibration(bar, positive_direction_px=[0., 1.])
+    lines = np.asarray(grid_polylines(cal, 100, 100, grid_cm=5.))
+    np.testing.assert_allclose(lines[:, :, 1], [[0., 0.], [60., 60.], [100., 100.]], atol=1e-8)
+    np.testing.assert_allclose(np.ptp(lines[:, :, 0], axis=1), 100.)

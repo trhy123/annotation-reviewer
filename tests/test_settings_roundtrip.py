@@ -280,6 +280,14 @@ class SettingsRoundtripTests(unittest.TestCase):
             self.assertEqual(w.inference_device_combo.currentText(),'auto')
             self.assertEqual(w.inference_device_combo.displayText('auto'),'auto (cpu)')
 
+    def test_mpv_software_opengl_avoids_multipass_video(self):
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder) / "settings.ini") as w:
+            with patch('media.decoding.video_color_metadata', return_value={}):
+                w.canvas.render_gpu_name = "llvmpipe (LLVM 3.6, 256 bits)"
+                self.assertEqual(w.native_preview_options(Path('synthetic.avi'))['gpu-dumb-mode'], 'yes')
+                w.canvas.render_gpu_name = "NVIDIA GeForce"
+                self.assertNotIn('gpu-dumb-mode', w.native_preview_options(Path('synthetic.avi')))
+
     def test_mpv_fallback_reports_the_applied_decode_mode(self):
         from unittest.mock import Mock
         with tempfile.TemporaryDirectory() as folder, self.window(Path(folder) / "settings.ini") as w:

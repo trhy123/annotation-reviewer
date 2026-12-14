@@ -40,7 +40,7 @@ Origin sets the zero point for the axes. Targets, trajectories, the grid and ref
 
 Place a coordinate marker on a fixed feature. Enter `${origin}` as its value to follow the position and observation frame of Origin.
 
-Select a placed coordinate marker such as a platform endpoint, click **Direction** and enter the endpoint as integer pixels `x, y` on the current picture. Leave the field blank to clear it. The record includes `direction_px` and the endpoint frame. The button is disabled for Origin, references, frame values and IDs. Analysis maps both points to the same plane and computes the reference bearing from the line joining them. This leaves the global axes unchanged. The Direction control in Scale assigns a bar to angle constraints.
+Click the **Direction** cell of a placed coordinate marker, then click the image to set its endpoint. Drag the arrow tip to adjust it, or double-click the cell to enter integer pixels `x, y` on the current frame. Leave it empty to clear. The active cell is highlighted and the lower-left hint describes the pick. Esc cancels. The endpoint is saved as `direction_px` with its observation frame. A marker direction is local to that point. The **+X** endpoint of Origin orients both orthogonal measurement axes in 2D. Raw boxes, keypoints and lengths stay unchanged.
 
 With Camera compensation enabled, Origin and other reference markers are registered from their own source observations into the project's common Camera reference space. After Camera changes, re-register from the original observations; do not treat a reference marker as a new coordinate origin.
 
@@ -69,7 +69,7 @@ You can also enter characters and short labels such as `+`, `×`, `★`, `H`, or
 
 1. In **Edit → Markers**, set **Origin** at a stable point on the measurement plane. Enable **Axis** in Display. A point outside the measurement rectangle can still be (0, 0) on a valid projection branch.
 2. In **Types**, add a coordinate marker for the left end of a platform. Place and confirm it in a clear frame.
-3. Select the marker and click **Direction**. If the platform runs from (100, 200) to (300, 200), enter `300, 200` to measure bearings relative to its left-to-right direction. Analysis uses both registered endpoints. Check `direction_status` in the export.
+3. Double-click its **Direction** cell. If the platform runs from (100, 200) to (300, 200), enter `300, 200` to measure bearings relative to its left-to-right direction. Analysis uses both registered endpoints. Check `direction_status` in the export.
 4. Move Origin, observe the change in global coordinates, then undo. Pairwise distances in one frame should stay constant under the same calibration.
 
 ## 11.4 Standard Procedure
@@ -121,6 +121,8 @@ Changing names and colors does not change stored event identifiers or frame inte
 With no event selected, clicking either Start or End creates a point event at the current frame. Single-frame events use start=end and share the interval structure, for example `{"type":"bee_slip","start":2301,"end":2301}`.
 
 Conspecific interference, pressure from other hornets, and loss_or_blur intervals may overlap in time; overlap means that different facts coexist and should not be forced into one mutually exclusive category.
+
+Click an event’s **Note** cell, then pick a box or coordinate marker in the image to append its ID or name. Double-click the cell to enter free text or clear it. Esc cancels picking. The event’s `note` field in `info_events` is independent of the review notes for the entire clip.
 
 ### 11.6.2 Editing an Existing Event
 

@@ -52,13 +52,24 @@ void main() {
 
 VIDEO_FRAGMENT = """
 uniform sampler2D u_video;
+uniform sampler2D u_lookup;
+uniform bool u_rectify;
+uniform highp vec2 u_output_size;
 uniform highp vec2 u_source_size;
 uniform highp vec3 u_output_to_source_0;
 uniform highp vec3 u_output_to_source_1;
 uniform highp vec3 u_output_to_source_2;
 varying highp vec2 v_output;
 void main() {
-    highp vec3 output_point = vec3(v_output, 1.0);
+    highp vec2 xy = v_output;
+    if (u_rectify) {
+        xy = texture2D(u_lookup, v_output / u_output_size).rg;
+        if (!(xy.x >= 0.0 && xy.y >= 0.0 && xy.x < u_output_size.x && xy.y < u_output_size.y)) {
+            gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+            return;
+        }
+    }
+    highp vec3 output_point = vec3(xy, 1.0);
     highp float denominator = dot(u_output_to_source_2, output_point);
     if (abs(denominator) <= 0.000001) {
         gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
@@ -93,6 +104,8 @@ class GlVideoFrameRenderer:
         self.quad_vbo: QOpenGLBuffer | None = None
         self.vao: QOpenGLVertexArrayObject | None = None
         self.texture: QOpenGLTexture | None = None
+        self._lookup_texture = None
+        self._lookup = None
         self.pbos: list[QOpenGLBuffer] = []
         self._pbo_index = 0
         self._texture_size = (0, 0)
@@ -188,6 +201,9 @@ class GlVideoFrameRenderer:
         )(address)
 
     def release(self) -> None:
+        if self._lookup_texture is not None:
+            self._lookup_texture.destroy()
+            self._lookup_texture = self._lookup = None
         if self.texture is not None:
             self.texture.destroy()
             self.texture = None
@@ -213,6 +229,9 @@ class GlVideoFrameRenderer:
         framebuffer: int,
         source_to_output: np.ndarray | None = None,
         output_size: tuple[int, int] | None = None,
+        external_texture: int | None = None,
+        external_size: tuple[int, int] | None = None,
+        lookup: np.ndarray | None = None,
         collect_metrics: bool = True,
     ) -> VideoRenderMetrics | None:
         self.initialize()
@@ -224,6 +243,11 @@ class GlVideoFrameRenderer:
             gl,
             viewport=(0, 0, max(1, int(viewport[0])), max(1, int(viewport[1]))),
         )
+        previous_lookup_binding = None
+        if lookup is not None:
+            gl.glActiveTexture(GL_TEXTURE0 + 1)
+            previous_lookup_binding = GlStateGuard._scalar(gl.glGetIntegerv(0x8069))
+            gl.glActiveTexture(GL_TEXTURE0)
         upload_bytes = 0
         upload_ms = 0.0
         draw_ms = 0.0
@@ -231,9 +255,12 @@ class GlVideoFrameRenderer:
             with self._lock:
                 frame = self._pending
                 serial = int(self._pending_serial)
-            if frame is None:
+            if external_texture is not None:
+                width, height = external_size
+            elif frame is None:
                 return VideoRenderMetrics() if collect_metrics else None
-            height, width = int(frame.shape[0]), int(frame.shape[1])
+            else:
+                height, width = int(frame.shape[0]), int(frame.shape[1])
             output_width, output_height = (
                 (width, height)
                 if output_size is None
@@ -246,7 +273,7 @@ class GlVideoFrameRenderer:
                 if not np.isfinite(matrix).all() or abs(float(np.linalg.det(matrix))) <= 1.0e-12:
                     raise ValueError("Video source-to-output matrix is singular or invalid.")
                 output_to_source = np.asarray(np.linalg.inv(matrix), dtype=np.float32)
-            if self.texture is None or self._texture_size != (width, height):
+            if external_texture is None and (self.texture is None or self._texture_size != (width, height)):
                 if self.texture is not None:
                     self.texture.destroy()
                 self.texture = QOpenGLTexture(QOpenGLTexture.Target.Target2D)
@@ -263,7 +290,7 @@ class GlVideoFrameRenderer:
                 self.texture.setWrapMode(QOpenGLTexture.WrapMode.ClampToEdge)
                 self._texture_size = (width, height)
                 self._uploaded_serial = -1
-            if serial != self._uploaded_serial:
+            if external_texture is None and serial != self._uploaded_serial:
                 started = time.perf_counter() if collect_metrics else 0.0
                 gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
                 gl.glPixelStorei(GL_UNPACK_ROW_LENGTH, 0)
@@ -337,8 +364,29 @@ class GlVideoFrameRenderer:
                     float(output_to_source[row, 2]),
                 )
             gl.glUniform1i(self.program.uniformLocation("u_video"), 0)
+            gl.glUniform1i(self.program.uniformLocation("u_rectify"), int(lookup is not None))
+            gl.glUniform1i(self.program.uniformLocation("u_lookup"), 1)
+            if lookup is not None:
+                if self._lookup is not lookup:
+                    if self._lookup_texture is not None:
+                        self._lookup_texture.destroy()
+                    texture = QOpenGLTexture(QOpenGLTexture.Target.Target2D)
+                    texture.setSize(output_width, output_height)
+                    texture.setFormat(QOpenGLTexture.TextureFormat.RG32F)
+                    texture.allocateStorage(QOpenGLTexture.PixelFormat.RG, QOpenGLTexture.PixelType.Float32)
+                    texture.setMinMagFilters(QOpenGLTexture.Filter.Linear, QOpenGLTexture.Filter.Linear)
+                    texture.setWrapMode(QOpenGLTexture.WrapMode.ClampToEdge)
+                    texture.bind(1)
+                    gl.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0)
+                    gl.glPixelStorei(GL_UNPACK_ROW_LENGTH, 0)
+                    gl.glPixelStorei(GL_UNPACK_SKIP_ROWS, 0)
+                    gl.glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0)
+                    self._gl_tex_sub_image_2d(GL_TEXTURE_2D, 0, 0, 0, output_width, output_height,
+                                              0x8227, GL_FLOAT, ctypes.c_void_p(lookup.ctypes.data))
+                    self._lookup_texture, self._lookup = texture, lookup
+                self._lookup_texture.bind(1)
             gl.glActiveTexture(GL_TEXTURE0)
-            self.texture.bind(0)
+            gl.glBindTexture(GL_TEXTURE_2D, external_texture if external_texture is not None else self.texture.textureId())
             location = self.program.attributeLocation("a_unit")
             # A fresh offscreen context has no caller vertex array. Own the
             # video draw state just like the overlay draw paths.
@@ -351,11 +399,14 @@ class GlVideoFrameRenderer:
             self.program.disableAttributeArray(location)
             self.quad_vbo.release()
             self.vao.release()
-            self.texture.release()
+            gl.glBindTexture(GL_TEXTURE_2D, 0)
             self.program.release()
             if collect_metrics:
                 draw_ms = (time.perf_counter() - started) * 1000.0
         finally:
+            if previous_lookup_binding is not None:
+                gl.glActiveTexture(GL_TEXTURE0 + 1)
+                gl.glBindTexture(GL_TEXTURE_2D, previous_lookup_binding)
             guard.restore()
         if not collect_metrics:
             return None

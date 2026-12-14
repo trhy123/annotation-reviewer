@@ -64,11 +64,29 @@ class TimelineMixin:
         book = get_video_timeline(self.session.video_path)
         return book is not None and not book.active
 
-    def require_video_index(self):
-        if not self.video_index_pending():
+    def preview_frame_editable(self, book):
+        if book is None or book.active or book.preview_picture_known(self.current_frame):
             return True
-        self.statusBar().showMessage(tr("Video indexing must finish before annotation editing."), 4000)
+        return not getattr(self, '_timeline_index_error', '') and book.can_edit(self.current_frame)
+
+    def require_video_index(self):
+        book = get_video_timeline(self.session.video_path)
+        if self.preview_frame_editable(book):
+            return True
+        self.statusBar().showMessage(tr("No picture timestamp yet. Wait for indexing or seek again."), 4000)
         return False
+
+    def picture_save_choice(self):
+        from ui.widgets import QMessageBox
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(tr("Frame mapping pending"))
+        dialog.setText(tr("Indexing is in progress. Wait to save with exact frame numbers, or save a separate SQLite copy using the current estimates. The copy will not be corrected automatically."))
+        wait = dialog.addButton(tr("Wait and save"), QMessageBox.ButtonRole.AcceptRole)
+        snapshot = dialog.addButton(tr("Save estimated copy"), QMessageBox.ButtonRole.ActionRole)
+        dialog.addButton(QMessageBox.StandardButton.Cancel)
+        dialog.setDefaultButton(wait)
+        dialog.exec()
+        return 'wait' if dialog.clickedButton() is wait else 'copy' if dialog.clickedButton() is snapshot else 'cancel'
 
     def stop_video_index(self):
         from media.video_pts_index import cancel_video_pts_index
@@ -81,18 +99,21 @@ class TimelineMixin:
 
     def update_index_interface(self, *, force=False):
         pending = self.video_index_pending()
-        if force or pending != getattr(self, "_index_ui_pending", None):
-            self._index_ui_pending = pending
+        book = get_video_timeline(self.session.video_path) if pending else None
+        editable = self.preview_frame_editable(book)
+        state = (pending, editable)
+        if force or state != getattr(self, "_index_ui_pending", None):
+            self._index_ui_pending = state
             for name in ("edit_tab_widget", "filter_tab_widget", "match_tab_widget", "calibrate_tab_widget"):
                 widget = getattr(self, name, None)
                 if widget is not None:
-                    widget.setEnabled(not pending)
-            self.tracking_controller.panel.setEnabled(not pending)
+                    widget.setEnabled(editable)
+            self.tracking_controller.panel.setEnabled(editable)
             saving = getattr(self, "annotation_save_thread", None) is not None
             for name in ("save_btn", "save_current_btn", "export_btn"):
                 widget = getattr(self, name, None)
                 if widget is not None:
-                    widget.setEnabled(not pending and not saving)
+                    widget.setEnabled(not saving and (name != 'export_btn' or not pending))
         future = self.video_pts_future
         error = getattr(self, "_timeline_index_error", "")
         if hasattr(self, "index_retry_btn"):
@@ -111,9 +132,11 @@ class TimelineMixin:
         else:
             value = min(99., frames * 100. / max(1, self.session.max_frame))
             text = tr("Indexing video: {v0:.1f}% ({v1:,} frames)", v0=value, v1=frames)
+        if book is not None and not book.preview_picture_known(self.current_frame):
+            text += ' · ' + tr("Estimated frames")
         self.set_background_progress("video-index", text, value=value)
         self.processing_label.setToolTip(error or (tr(
-            "Annotations appear for verified pictures during indexing. Editing is disabled until the complete index is ready.")
+            "Frame numbers may be estimates. Edits follow the picture when indexing finishes. Exact export waits for indexing.")
             + "\n" + tr("Index workers: {v0}", v0=getattr(future, "index_workers", 1))))
 
     def reconcile_picture_timeline(self, book, index):
@@ -366,7 +389,9 @@ class TimelineMixin:
             self.video_pts_poll_timer.stop()
             return
         # Publish between gestures/results, never halfway through a mouse drag.
-        if QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+        if (QApplication.mouseButtons() != Qt.MouseButton.NoButton
+                or getattr(self, 'annotation_save_snapshot_pending', False) or getattr(self, '_processing_depth', 0)
+                or getattr(self, 'scale_edit_active', False) or getattr(self, 'picking_marker_key', None) or getattr(self, 'canvas_pick', None)):
             return
         controller = getattr(self, 'tracking_controller', None)
         if controller is not None and (controller.busy or controller.curve_busy):

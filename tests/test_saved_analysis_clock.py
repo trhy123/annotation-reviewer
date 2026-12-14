@@ -22,6 +22,14 @@ def test_saved_cfr_confirmation_survives_an_older_camera_clock():
     assert meta == old
 
 
+def test_estimated_positions_are_distinct_from_a_verified_playback_clock():
+    saved = dict(clock(), frame_mapping='provisional', experiment_time=dict(mode='original', evidence='recording log'))
+    timeline = resolve_analysis_timeline(dict(geometry_timeline=saved))
+    assert timeline['rate_verified'] and timeline['experiment_available']
+    assert timeline['time_diagnostics']['provisional_frames']
+    assert not timeline['experiment_verified']
+
+
 def test_pts_remain_authoritative_for_variable_intervals():
     meta = dict(geometry_timeline=dict(clock(), pts_us=[0, 40000, 160000]))
     timeline = resolve_analysis_timeline(meta, confirmed_cfr_fps=50.)

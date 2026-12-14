@@ -16,6 +16,15 @@ def sample(tmp_path, timeline):
     return path
 
 
+def test_provisional_frames_report_uncertainty_even_with_playback_pts(tmp_path):
+    path = sample(tmp_path, dict(frame_mapping='provisional', pts_us=[0, 40000, 80000],
+                                experiment_time=dict(mode='original', evidence='source card')))
+    data = load_trajectory(path)
+    assert data.attrs['time_available'] and not data.attrs['time_verified']
+    assert data.attrs['time_diagnostics']['provisional_frames']
+    assert data.analysis_time_s.tolist() == pytest.approx([0., .04, .08])
+
+
 def test_confirmed_cfr_records_actual_evidence_and_diagnoses_conflicts(tmp_path):
     path = sample(tmp_path, {})
     args = dict(assume_cfr=True, fps=25, frame_origin=1, time_evidence='source card, native recording')

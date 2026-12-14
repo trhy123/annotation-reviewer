@@ -289,7 +289,7 @@ class SaveButtonsTests(unittest.TestCase):
                 failed.assert_not_called()
                 saved_rows, meta = load_annotations(source)
                 self.assertFalse(window.session.dirty)
-                self.assertNotIn('Camera canvas', window.unsaved_settings_groups)
+                self.assertNotIn('View Geometry', window.unsaved_settings_groups)
                 styles = meta[PROJECT_DISPLAY_STYLE_KEY]
                 self.assertEqual(styles['id_colors'], {'1': [35, 83, 171]})
                 self.assertEqual(styles['manual_id_colors'], {})

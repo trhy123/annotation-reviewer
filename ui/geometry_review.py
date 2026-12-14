@@ -61,11 +61,14 @@ class GeometryReviewDialog(QDialog):
                    ('ruler_1d', 'Ruler 1D'), ('restricted', 'Ruler-based 2D'), ('affine', 'Affine'),
                    ('homography', 'Homography'), ('local_field', 'Local field')]
         camera = None if not report else report.get('camera_candidate') or (report.get('candidate') or {}).get('camera_anchor_keyframes')
-        if camera and camera != window.compact_camera_state():
-            choices += [('camera', 'Reviewed Camera')]
+        self.camera_preview = QPushButton(tr('Preview Camera'), self)
+        self.camera_preview.setCheckable(True)
+        self.camera_preview.setVisible(bool(camera and camera != window.compact_camera_state()))
+        self.camera_preview.clicked.connect(lambda checked: self.select_model('camera' if checked else 'saved'))
         for key, label in choices:
             self.model.addItem(label, key)
         modes.addWidget(self.model, 1)
+        modes.addWidget(self.camera_preview)
         self.edit_evidence = QPushButton(tr('Edit bars'), self)
         self.edit_evidence.clicked.connect(self.open_rulers)
         modes.addWidget(self.edit_evidence)
@@ -163,7 +166,7 @@ class GeometryReviewDialog(QDialog):
         self.watch.timeout.connect(self.watch_evidence)
         self.watch.start(350)
         self.model.currentIndexChanged.connect(self.choose_model)
-        self.model.activated.connect(lambda _: self.viewing_saved and self.choose_model())
+        self.model.activated.connect(lambda _: (self.viewing_saved or self.camera_preview.isChecked()) and self.choose_model())
         self.finished.connect(self.clear_preview)
         window.canvas.installEventFilter(self)
 
@@ -187,17 +190,20 @@ class GeometryReviewDialog(QDialog):
                 and not w._closing and getattr(w, '_geometry_review_dialog', None) is self)
 
     def review_mode(self):
+        if self.camera_preview.isChecked():
+            return 'camera'
         return 'saved' if self.viewing_saved else self.model.currentData()
 
     def select_model(self, key):
-        selected = saved_scale_mode(self.reviewer.current_committed_scale_calibration()) if key == 'saved' else key
+        selected = saved_scale_mode(self.reviewer.current_committed_scale_calibration()) if key in ('saved', 'camera') else key
         index = self.model.findData(selected)
         if index >= 0:
             with QSignalBlocker(self.model):
                 self.model.setCurrentIndex(index)
-            self.choose_model(saved=key == 'saved')
+            self.choose_model(saved=key == 'saved', camera=key == 'camera')
 
-    def choose_model(self, *_args, saved=False):
+    def choose_model(self, *_args, saved=False, camera=False):
+        self.camera_preview.setChecked(camera)
         self.viewing_saved = saved
         self.reset_preview.setEnabled(not saved)
         mode = self.review_mode()
@@ -727,6 +733,12 @@ class GeometryReviewDialog(QDialog):
                                   rulers=item['cv_n_rulers'], angles=len(item.get('cv_angle_predictions', ()))))
             if name != focus:
                 continue  # Do not paint evidence red for an unselected simpler model.
+            for skipped in item.get('cv_skipped_rulers', []):
+                details.append(dict(text=tr('Without {bar}, the remaining constraints cannot independently determine the model.', bar=skipped['ruler_id']), severity='warning'))
+            if invalid := item.get('cv_invalid_rulers'):
+                details.append(dict(text=tr('Cannot predict without {bars}', bars=', '.join(invalid)), severity='warning'))
+            elif item.get('cv_invalid_holdouts'):
+                details.append(dict(text=tr('Some held-out predictions could not be computed.'), severity='warning'))
             for ruler in item.get('cv_uncertain_rulers', []):
                 details.append(dict(text=tr('Without {ruler}, the model prediction is uncertain. This is not evidence of an incorrect bar. Keep it; additional independent evidence improves validation.', ruler=ruler), severity='warning'))
             for row in item.get('cv_length_predictions', []) + item.get('cv_angle_predictions', []):

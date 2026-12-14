@@ -1873,7 +1873,62 @@ class OperationsCameraMixin:
             return bool(review['camera'] and review['camera'].get('enabled', True))
         return bool(hasattr(self, 'camera_motion_enable_check') and self.camera_motion_enable_check.isChecked())
 
+    def rectifiable_scale(self):
+        from rendering.view_geometry import can_rectify
+        cal = self.current_committed_scale_calibration()
+        if can_rectify(cal) and not self.scale_revision_stale(cal):
+            return cal
+        return None
+
+    def update_rectify_control(self):
+        if hasattr(self, 'canvas_rectify_check'):
+            available = self.camera_canvas_mode() == 'fixed_canvas' and self.rectifiable_scale() is not None
+            self.canvas_rectify_check.setEnabled(available)
+
+    def rectified_scale(self):
+        control = getattr(self, 'canvas_rectify_check', None)
+        if control is not None and control.isChecked() and self.camera_canvas_mode() == 'fixed_canvas':
+            return self.rectifiable_scale()
+        return None
+
+    def scale_view_reference(self, cal):
+        lines = cal.get('lines', ()) if isinstance(cal, dict) else ()
+        return int((lines[0].get('reference_frame') if lines else None) or self.camera_geometry_reference_frame() or 1)
+
+    def origin_canvas_angle(self):
+        from core.markers import marker_value
+        point = marker_value(self.session, 'origin')
+        if not isinstance(point, dict) or not point.get('direction_px'):
+            return None
+        # Use the unrotated camera reference directly to avoid a canvas-cache cycle.
+        def stable(xy, frame):
+            if not self.camera_enabled_for_display():
+                return xy
+            motion = self.camera_motion_matrix_for_frame(frame)
+            if not np.isfinite(motion).all():
+                return None
+            matrix = inverse_camera_matrices([motion], strict=True)[0]
+            return self.camera_canvas_transform_point(matrix, *xy)
+        start = stable((point['x'], point['y']), point.get('frame') or 1)
+        end = stable(point['direction_px'], (point.get('direction_observation') or point).get('frame') or 1)
+        if start is None or end is None or math.dist(start, end) < 1e-9:
+            return None
+        cal = self.rectified_scale()
+        if cal is not None:
+            from core.scale_calibration import pixels_to_metric
+            from core.camera_geometry import transform_points_homography
+            xy = np.array([start, end])
+            if self.camera_enabled_for_display():
+                xy = transform_points_homography(xy, self.camera_motion_matrix_for_frame(self.scale_view_reference(cal)))
+            start, end = pixels_to_metric(cal, xy, origin_px=xy[0])
+            if not np.isfinite([start, end]).all():
+                return None
+        return -math.degrees(math.atan2(end[1]-start[1], end[0]-start[0]))
+
     def canvas_rotation(self):
+        if (hasattr(self, 'canvas_level_check') and self.canvas_level_check.isChecked()
+                and self.camera_canvas_mode() == 'fixed_canvas'):
+            return self.origin_canvas_angle() or 0.
         control = getattr(self, 'canvas_rotate_check', None)
         if control is not None and control.isChecked() and self.camera_canvas_mode() == 'fixed_canvas':
             return self.canvas_angle_spin.value()
@@ -1886,7 +1941,7 @@ class OperationsCameraMixin:
                          [s, c, (height*(1-c)-width*s)/2], [0., 0., 1.]])
 
     def camera_expanded_canvas_enabled(self) -> bool:
-        if self.canvas_rotation():
+        if self.canvas_rotation() or self.rectified_scale() is not None:
             return True
         review = getattr(self, '_display_geometry_review', None)
         motion = None if review is None else review.get('motion')
@@ -1927,8 +1982,15 @@ class OperationsCameraMixin:
             self.camera_interpolator_signature(),
             legacy_motion,
             self.canvas_rotation(), self.camera_enabled_for_display(),
+            id(self.session.scale_calibration) if self.rectified_scale() is not None else None,
             motion,
         )
+
+    def _cancel_rectification(self, frame_id, include_inactive):
+        with QSignalBlocker(self.canvas_rectify_check):
+            self.canvas_rectify_check.setChecked(False)
+        self.statusBar().showMessage(tr('Cannot rectify the view safely. Check the Scale domain and Camera reference.'), 6000)
+        return self.camera_canvas_geometry(frame_id=frame_id, include_inactive=include_inactive)
 
     def camera_canvas_geometry(self, *, frame_id: int | None = None, include_inactive=False) -> dict[str, Any] | None:
         if not include_inactive and not self.camera_expanded_canvas_enabled():
@@ -1938,7 +2000,8 @@ class OperationsCameraMixin:
         if cached and cached["signature"] == signature:
             return cached
         max_frame, width, height = signature[:3]
-        if frame_id is not None and (getattr(self, "_camera_anchor_drag_state", None) is not None
+        cal = self.rectified_scale()
+        if cal is None and frame_id is not None and (getattr(self, "_camera_anchor_drag_state", None) is not None
                 or getattr(getattr(self, "tracking_controller", None), "camera_anchor", None) is not None):
             return self.preview_camera_canvas_geometry(frame_id, signature, cached)
         frames = range(1, max_frame + 1)
@@ -1947,7 +2010,7 @@ class OperationsCameraMixin:
             self.compile_camera_motion_interpolator()
             samples = [(keys, points) for keys, points in self._camera_anchor_samples_cache if keys]
         preview_motion = signature[-1]
-        if self.canvas_rotation() and not self.camera_enabled_for_display():
+        if (self.canvas_rotation() or cal is not None) and not self.camera_enabled_for_display():
             inverses = np.repeat(np.eye(3)[None], max_frame, axis=0)
         elif preview_motion is not None:
             inverses = inverse_camera_matrices(preview_motion.matrices(frames), strict=True)
@@ -1962,12 +2025,23 @@ class OperationsCameraMixin:
         fallback = {frame for frame, ok in zip(frames, valid) if not ok}
         inverses[~valid] = np.eye(3)
         rotation = self.canvas_rotation_matrix(width, height)
-        if self.canvas_rotation():
+        local = isinstance(cal, dict) and cal.get('type') == 'local_field'
+        if cal is not None:
+            from rendering.view_geometry import plane_matrix
+            reference = self.scale_view_reference(cal)
+            if reference not in frames or reference in fallback:
+                return self._cancel_rectification(frame_id, include_inactive)
+            if not local:
+                rotation = rotation @ plane_matrix(cal) @ np.linalg.inv(inverses[reference-1])
+        if self.canvas_rotation() or cal is not None:
             inverses = rotation @ inverses
         try:
             min_x, min_y, max_x, max_y = expanded_motion_bounds(inverses, width, height,
+                                                               include_reference=cal is None or local,
                                                                max_pixels=max(64 * 1024 * 1024, width * height))
         except ValueError as exc:
+            if cal is not None:
+                return self._cancel_rectification(frame_id, include_inactive)
             self.statusBar().showMessage(str(exc), 5000)
             min_x, min_y, max_x, max_y = 0, 0, width, height
         offset = np.array([[1.0, 0.0, -min_x], [0.0, 1.0, -min_y], [0.0, 0.0, 1.0]], dtype=float)
@@ -1980,6 +2054,13 @@ class OperationsCameraMixin:
             "matrices": dict(zip(frames, offset @ inverses)),
             "source_fallback_frames": sorted(fallback),
         }
+        if local:
+            from rendering.view_geometry import local_view
+            try:
+                result['local_view'] = local_view(cal, result['matrices'][reference],
+                                                  (result['width'], result['height']), self.canvas_rotation())
+            except ValueError:
+                return self._cancel_rectification(frame_id, include_inactive)
         self._camera_canvas_cache = result
         return result
 
@@ -2042,7 +2123,7 @@ class OperationsCameraMixin:
             if not projection_domain_mask([matrix], corners)[0]:
                 return dict(out, x=math.nan, y=math.nan)
             pixels = transform_points_homography(corners, matrix)
-            if self.canvas_rotation():
+            if matrix[0, 1] or matrix[1, 0] or matrix[2, 0] or matrix[2, 1]:
                 out['projected_corners_px'] = pixels.tolist()
             left, top = pixels.min(axis=0)
             right, bottom = pixels.max(axis=0)
@@ -2071,9 +2152,9 @@ class OperationsCameraMixin:
         reference = int(reference_frame or 1)
         expanded = self.camera_expanded_canvas_enabled() if expanded is None else expanded
         if not self.camera_enabled_for_display():
-            if expanded and self.canvas_rotation():
+            if expanded and (self.canvas_rotation() or self.rectified_scale() is not None):
                 canvas = self.camera_canvas_geometry(frame_id=frame)
-                return canvas['reference_to_canvas']
+                return canvas['reference_to_canvas'] if canvas else np.eye(3)
             return np.eye(3)
         canvas = self.camera_canvas_geometry(frame_id=frame, include_inactive=True) if expanded else None
         key = (self.camera_interpolator_signature(), reference, frame, bool(expanded),

@@ -277,6 +277,39 @@ class ScaleContinuityTests(unittest.TestCase):
         self.assertGreaterEqual(table.viewport().height(), 4 * table.rowHeight(0),
             (w.command_mode_tabs.height(), table.height(), header.height(), table.viewport().height(), table.rowHeight(0)))
 
+    def test_applied_scale_reopens_with_holdout_ids_and_rectifies_metric_squares(self):
+        from core.scale_calibration import fit_planar_calibration, metrics_to_pixel, calibration_to_json_value
+        from core.camera_geometry import transform_points_homography
+        w = self.window
+        w.session.width, w.session.height, w.session.total_frames = 600, 440, 10
+        truth = np.array([[.2, .07], [.0, .22]])
+        lines = [dict(id=f'L{i}', points=[[0, 0], point],
+                      lengths_cm=[dict(segment=0, cm=float(np.linalg.norm(truth @ point)))])
+                 for i, point in enumerate(([100, 0], [0, 100], [100, 100]), 1)]
+        cal = fit_planar_calibration(lines, [], pixel_corners=[[0,0],[600,0],[600,440],[0,440]],
+                                     requested='affine')['calibration']
+        w.session.scale_calibration = calibration_to_json_value(cal)
+        w.set_camera_canvas_mode('fixed_canvas', refresh=False)
+        w.update_scale_status_labels()
+        self.assertTrue(w.canvas_rectify_check.isEnabled())
+        self.assertIn('L1', w.scale_need_label.text())
+        w.set_widget_value_quietly(w.canvas_rectify_check, True)
+        matrix = w.camera_reference_matrix(1)
+        xy = metrics_to_pixel(cal, np.array([[0.,0.],[1.,0.],[0.,1.]]), origin_px=(50., 50.))
+        pts = transform_points_homography(xy, matrix)
+        basis = pts[1:]-pts[0]
+        self.assertAlmostEqual(np.linalg.norm(basis[0]), np.linalg.norm(basis[1]))
+        self.assertAlmostEqual(np.dot(*basis), 0.)
+        w.begin_scale_edit()
+        w.update_scale_status_labels()
+        self.assertIn('L1', w.scale_need_label.text())
+        w.cancel_scale_edit()
+        from core.scale_calibration import ruler_line_calibration
+        w.session.scale_calibration = ruler_line_calibration(lines[0], positive_direction_px=(1., 0.))
+        w.update_scale_status_labels()
+        self.assertFalse(w.canvas_rectify_check.isEnabled())
+        self.assertIsNone(w.rectified_scale())
+
     def test_rotating_view_roundtrip_and_unmodified_source(self):
         w = self.start()
         w.cancel_scale_edit()
@@ -343,18 +376,78 @@ class ScaleContinuityTests(unittest.TestCase):
         self.assertAlmostEqual(np.ptp(np.asarray(w.scale_pending_bars[0]['points'])[:, 1]), 0.)
         self.assertIsNone(w.ruler_guide(dict(points=raw[:2])))
 
-    def test_marker_direction_requires_a_placed_coordinate(self):
+    def test_direction_cells_pick_clear_and_level_origin(self):
         w = self.window
-        self.assertFalse(w.marker_direction_button.isEnabled())
-        w.session.working_info_points.update(markers={'hive': dict(x=10, y=15, frame=1)})
+        self.assertFalse(hasattr(w, 'marker_direction_button'))
+        w.session.width = w.session.height = 200
+        w.session.working_info_points.update(markers={'origin': dict(x=20, y=15, frame=1),
+                                                       'hive': dict(x=10, y=15, frame=1)})
         w.update_marker_table()
-        w.marker_table.setCurrentCell(0, w._marker_columns.index('hive'))
-        self.assertTrue(w.marker_direction_button.isEnabled())
-        with patch('PySide6.QtWidgets.QInputDialog.getText', return_value=('25, 30', True)):
-            w.marker_direction_button.click()
+        col = w._marker_columns.index('hive')
+        w.marker_table.setCurrentCell(2, col)
+        w.marker_cell_clicked(2, col)
+        self.assertTrue(w.canvas.marker_pick_active)
+        self.assertTrue(w.canvas.pick_hint)
+        w.handle_canvas_click(25., 30., False, False)
         self.assertEqual(w.session.working_info_points['markers']['hive']['direction_px'], [25, 30])
-        w.marker_table.clearSelection()
-        self.assertFalse(w.marker_direction_button.isEnabled())
+        self.assertFalse(w.canvas.marker_pick_active)
+        with patch('PySide6.QtWidgets.QInputDialog.getText', return_value=('', True)):
+            w.edit_marker_direction('hive')
+        self.assertNotIn('direction_px', w.session.working_info_points['markers']['hive'])
+        w.set_marker_direction('origin', (20, 50))
+        self.assertAlmostEqual(w.origin_canvas_angle(), -90.)
+        with patch.object(w, 'camera_canvas_mode', return_value='fixed_canvas'):
+            w.canvas_level_check.setChecked(True)
+            self.assertAlmostEqual(w.canvas_rotation(), -90.)
+
+    def test_direction_arrow_paints_and_drags_in_source_pixels(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtTest import QTest
+        w = self.window
+        w.session.width = w.session.height = 200
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentWidget(w.markers_tab_widget)
+        w.session.working_info_points.update(markers={'origin': dict(x=20, y=15, frame=1)})
+        w.update_marker_table()
+        w.set_marker_direction('origin', (40, 15))
+        with patch.object(w, 'marker_widget_point', side_effect=lambda xy: QPoint(*map(int, xy))), \
+             patch.object(w.canvas, 'widget_to_video', return_value=(30, 55)):
+            image = QImage(80, 80, QImage.Format.Format_ARGB32)
+            image.fill(0)
+            painter = QPainter(image)
+            try:
+                w.draw_marker_arrows(painter)
+            finally:
+                painter.end()
+            self.assertGreater(image.pixelColor(35, 15).alpha(), 0)
+            QTest.mousePress(w.canvas, Qt.LeftButton, pos=QPoint(40, 15))
+            self.assertEqual(w.canvas_pick, ('direction', 'origin'))
+            QTest.mouseRelease(w.canvas, Qt.LeftButton, pos=QPoint(30, 55))
+            self.assertIsNone(w.canvas_pick)
+            self.assertEqual(w.marker_endpoint('origin', 1), [30, 55])
+
+    def test_event_note_pick_text_and_sqlite(self):
+        from core.annotation_store import load_annotations
+        w = self.window
+        w.session.total_frames = 10
+        event = dict(type='landing', start=1, end=4)
+        self.assertTrue(w.commit_info_events([event], note='test'))
+        self.assertEqual(w.info_events_table.rowCount(), 3)
+        w.info_event_cell_clicked(2, 0)
+        self.assertTrue(w.canvas.pick_hint)
+        with patch.object(w.session, 'hit_test', return_value=[dict(track_id=42)]):
+            w.handle_canvas_click(80., 45., False, False)
+        self.assertEqual(w.normalized_info_events()[0]['note'], 'ID 42')
+        self.assertFalse(w.canvas.pick_hint)
+        with patch('PySide6.QtWidgets.QInputDialog.getText', return_value=('gq 备注', True)):
+            w.info_event_cell_double_clicked(2, 0)
+        self.assertEqual(w.info_events_table.item(2,0).text(), 'gq 备注')
+        path = self.project_folder/'events.sqlite'
+        w.session.save_edited_as(path)
+        self.assertEqual(load_annotations(path)[1]['info_events'][0]['note'], 'gq 备注')
+        w.session.undo()
+        self.assertEqual(w.normalized_info_events()[0]['note'], 'ID 42')
 
 
 def test_matrix_conversion_is_idempotent_and_does_not_refit():

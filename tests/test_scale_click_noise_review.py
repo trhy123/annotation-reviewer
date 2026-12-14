@@ -125,6 +125,31 @@ class ScaleNoiseReviewTests(unittest.TestCase):
         self.assertIn('maximum_length_residual', report['rejection_reasons'])
         self.assertIsNone(result['calibration'])
 
+    def test_homography_view_has_square_grid(self):
+        from rendering.view_geometry import plane_matrix
+        from core.camera_geometry import transform_points_homography
+        lines, angles, _ = synthetic_plane(4.)
+        cal = scale.fit_planar_calibration(lines, angles, pixel_corners=ROI, requested='homography')['calibration']
+        square = np.array([[0., 0.], [1., 0.], [1., 1.], [0., 1.]])
+        points = scale.metrics_to_pixel(cal, square, origin_px=(800., 400.))
+        projected = transform_points_homography(points, plane_matrix(cal))
+        np.testing.assert_allclose(projected - projected[0], square * scale.calibration_mean_scale(cal), atol=1e-8)
+
+    def test_holdout_ids_survive_scale_storage(self):
+        import json
+        from ui.geometry_diagnostics import holdout_notices
+        lines, angles, _ = synthetic_plane(4.)
+        result = scale.fit_planar_calibration(lines, angles, pixel_corners=ROI, requested='homography')
+        cal = result['calibration']
+        selected = cal['diagnostics']['candidates']['homography']
+        self.assertTrue(selected['cv_skipped_rulers'])
+        selected.update(cv_uncertain_rulers=['L1', 'L2'], cv_invalid_holdouts=1, cv_invalid_rulers=['L4'])
+        restored = scale.normalize_calibration(json.loads(json.dumps(scale.calibration_to_json_value(cal))))
+        self.assertEqual(holdout_notices(cal), holdout_notices(restored))
+        text = ' '.join(map(str, holdout_notices(restored)))
+        for ruler in ['L1', 'L2', 'L4', *[s['ruler_id'] for s in selected['cv_skipped_rulers']]]:
+            self.assertIn(ruler, text)
+
     def test_holdout_error_reports_parameter_uncertainty_separately(self):
         lines, angles, _ = synthetic_plane(4.)
         result = scale.fit_planar_calibration(lines, angles, pixel_corners=ROI, requested='homography')

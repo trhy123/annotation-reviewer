@@ -52,6 +52,67 @@ class SavePictureIndexUiTests(unittest.TestCase):
         buffer.put(60, dict(x=20, y=20, w=5, h=5), 'manual_point')
         self.window.session.add_command(buffer.command())
 
+    def test_predicted_edit_is_replayed_when_vfr_index_arrives(self):
+        w = self.window
+        w.video_pts_future = self.future
+        w.current_frame = 60
+        w.update_index_interface(force=True)
+        self.assertTrue(w.require_video_index())
+        self.assertTrue(w.edit_tab_widget.isEnabled())
+        self.assertTrue(w.save_btn.isEnabled())
+        self.assertFalse(w.export_btn.isEnabled())
+        self.add_pending_point()
+        self.assertTrue(session_has_picture_refs(w.session))
+        self.future.set_result(self.index)
+        with patch.object(w, 'show_frame'):
+            w.poll_video_pts_index()
+        self.assertEqual(w.session.working_df.frame.tolist(), [41])
+        self.assertFalse(session_has_picture_refs(w.session))
+        self.assertTrue(w.export_btn.isEnabled())
+
+    def test_save_choice_waits_for_the_exact_edit_or_cancels(self):
+        w = self.window
+        w.video_pts_future = self.future
+        self.add_pending_point()
+        with patch.object(w, 'picture_save_choice', return_value='cancel'):
+            w.save_current_annotations()
+        self.assertFalse(getattr(w, '_pending_index_outputs', []))
+        with patch.object(w, 'picture_save_choice', return_value='wait'):
+            w.save_current_annotations()
+        self.assertEqual(w._pending_index_outputs, ['save_current_annotations'])
+        with patch.object(w, 'save_current_annotations') as save:
+            self.future.set_result(self.index)
+            w.poll_video_pts_index()
+            self.app.processEvents()
+            save.assert_called_once()
+            self.assertEqual(w.session.working_df.frame.tolist(), [41])
+
+    def test_predicted_copy_keeps_live_edits_pending(self):
+        from PySide6.QtTest import QTest
+        w = self.window
+        w.video_pts_future = self.future
+        w.current_frame = 60
+        self.add_pending_point()
+        out = Path(self.temp.name) / 'preview.sqlite'
+        w.verify_before_save_check.setChecked(False)
+        with patch.object(w, 'picture_save_choice', return_value='copy'), \
+             patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(out), '')), \
+             patch('ui.operations.file.QMessageBox.information'), \
+             patch('ui.operations.file.QMessageBox.critical') as error:
+            w.save_current_annotations()
+            for _ in range(300):
+                if w.annotation_save_thread is None:
+                    break
+                QTest.qWait(25)
+            error.assert_not_called()
+        self.assertTrue(out.exists())
+        rows, meta = load_annotations(out)[:2]
+        self.assertEqual(rows.frame.tolist(), [60])
+        self.assertEqual(meta['geometry_timeline']['frame_mapping'], 'provisional')
+        self.assertTrue(session_has_picture_refs(w.session))
+        self.assertTrue(w.session.dirty)
+        self.assertNotEqual(w.session.last_saved_path, out)
+
     def test_active_index_reconciles_stale_command_before_output(self):
         self.add_pending_point()
         self.future.set_result(self.index)

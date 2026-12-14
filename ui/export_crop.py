@@ -44,8 +44,8 @@ class ExportCropController(QObject):
         if not self.visible() or canvas.picture_size is None:
             return
         rect = self.rect()
-        outer = QRectF(canvas.video_to_widget_float(0, 0), canvas.video_to_widget_float(self.bounds().width(), self.bounds().height()))
-        inner = QRectF(canvas.video_to_widget_float(rect.left(), rect.top()), canvas.video_to_widget_float(rect.right(), rect.bottom()))
+        outer = QRectF(canvas.video_to_widget_float(0, 0, output=True), canvas.video_to_widget_float(self.bounds().width(), self.bounds().height(), output=True))
+        inner = QRectF(canvas.video_to_widget_float(rect.left(), rect.top(), output=True), canvas.video_to_widget_float(rect.right(), rect.bottom(), output=True))
         path = QPainterPath()
         path.setFillRule(Qt.FillRule.OddEvenFill)
         path.addRect(outer)
@@ -58,7 +58,7 @@ class ExportCropController(QObject):
         if self.active:
             painter.setBrush(QColor(255, 80, 80))
             for x, y in self.handles(rect).values():
-                point = canvas.video_to_widget_float(x, y)
+                point = canvas.video_to_widget_float(x, y, output=True)
                 painter.drawRect(QRectF(point.x()-4, point.y()-4, 8, 8))
         painter.restore()
 
@@ -80,14 +80,14 @@ class ExportCropController(QObject):
         if event.type() == QEvent.Type.MouseMove and self.drag is None:
             return False
         pos = event.position().toPoint()
-        x, y = canvas.widget_to_video_float(pos, allow_outside=True)
+        x, y = canvas.widget_to_video_float(pos, allow_outside=True, output=True)
         bounds = self.bounds()
         point = QPointF(max(0, min(bounds.width(), x)), max(0, min(bounds.height(), y)))
         if event.type() == QEvent.Type.MouseButtonPress:
             rect = self.rect()
             handle = None
             for name, xy in self.handles(rect).items():
-                target = canvas.video_to_widget_float(*xy)
+                target = canvas.video_to_widget_float(*xy, output=True)
                 if abs(target.x()-pos.x()) <= 8 and abs(target.y()-pos.y()) <= 8:
                     handle = name
                     break

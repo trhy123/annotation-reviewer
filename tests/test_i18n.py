@@ -300,7 +300,7 @@ class LanguageTests(unittest.TestCase):
             for language, expected in [('zh_CN', '方向尺'), ('en', 'Direction'), ('zh_CN', '方向尺')]:
                 install(self.app, language)
                 self.assertEqual(combo.displayText(combo.itemText(1)), expected)
-            self.assertEqual(w.marker_direction_button.text(), '方向')
+            self.assertEqual(w.marker_table.verticalHeaderItem(2).text(), '方向')
 
     def test_verification_type_labels_and_all_header_tips_are_chinese(self):
         install(self.app,'zh_CN')

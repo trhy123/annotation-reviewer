@@ -46,7 +46,7 @@ import copy
 import math
 import numpy as np
 from ui.widgets import QLineEdit
-from ui.geometry_diagnostics import ruler_warning
+from ui.geometry_diagnostics import holdout_notices, ruler_warning
 from ui.scale_review_state import (SCALE_MODE_KEYS, saved_scale_mode, saved_ruler_highlights, ruler_color,
                                    scale_click_sigma, scale_absolute_available, scale_selection_target, scale_rank_progress)
 
@@ -685,6 +685,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
     def update_scale_status_labels(self) -> None:
         if not hasattr(self, 'scale_need_label'):
             return
+        self.update_rectify_control()
         active = self.current_committed_scale_calibration()
         editing = self.scale_edit_active
         result = self.scale_draft.result if editing else None
@@ -717,6 +718,9 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         title = tr('{state} · {model} · {unit}', state=state, model=model, unit=unit)
         summary = join_text(' · ', [title, message, counts]) if message else join_text(' · ', [title, counts])
         warning = ruler_warning(calibration) if not editing or result is not None else None
+        notices = holdout_notices(calibration)
+        if notices and (result is None or result.state in ('conditional', 'accepted')):
+            summary = join_text(' · ', [state, *notices, model, counts])
         if warning and not message:
             summary = join_text(' · ', [state, warning])
         self.scale_need_label.setText(summary)
@@ -731,7 +735,9 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             self.set_scale_field_text(active)
             with QSignalBlocker(self.scale_model_combo):
                 self.scale_model_combo.setCurrentIndex(self.scale_model_combo.findData(saved_scale_mode(active)))
-        tips = [title, counts, self.scale_rank_label.text()]
+        tips = [title, *notices, counts, self.scale_rank_label.text()]
+        if notices:
+            tips.append(tr('Each bar is omitted separately along with its constraints. Limited prediction does not identify a misplaced bar.'))
         if warning:
             tips.extend([warning, tr('Open Review Scale to inspect all flagged measurements.')])
         if message:
@@ -746,7 +752,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
                 tips.append(help_message('operations.scale.line_frame', v0=line.get('id', f'L{i}'), v1=frame))
         set_help(self.scale_need_label, join_text('\n', tips))
         self.scale_need_label.setStyleSheet('color: #ef5350;' if result and result.state == 'conflict' else
-                                           'color: #d19b37;' if warning or result and result.state in ('conditional', 'incomplete', 'choice') else '')
+                                           'color: #d19b37;' if notices or warning or result and result.state in ('conditional', 'incomplete', 'choice') else '')
         self.scale_model_combo.setResolution('Auto', self.scale_auto_label(calibration, result))
         can_apply = (not editing or result is not None and result.state in ('accepted', 'conditional')
                      or not self.scale_draft.pending and result is None
@@ -1914,6 +1920,15 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         if not reviewed and self.scale_revision_stale(calibration):
             calibration = None
 
+        rotation = None
+        if point is not None and origin is not None and origin_override is None:
+            from core.scale_calibration import origin_axis_rotation
+            endpoint = self.marker_endpoint('origin', reference)
+            if legacy_canvas and endpoint is not None and source_to_canvas is not None:
+                endpoint = self.camera_canvas_transform_point(source_to_canvas, *endpoint)
+            if endpoint is not None:
+                rotation = origin_axis_rotation(calibration, origin, endpoint)
+        rotation = tuple(map(tuple, rotation)) if rotation is not None else None
         spacing = self.metric_grid_size_spin.value()
         scope = self.metric_grid_scope_combo.currentData()
         samples = 9 if preview else 33
@@ -1922,7 +1937,8 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             self._scale_grid_signature = cached = (calibration, compact_scale_json(calibration))
         return {
             'calibration': calibration,
-            'signature': (cached[1], origin, spacing, samples),
+            'signature': (cached[1], origin, spacing, samples, rotation),
+            'axis_rotation': rotation,
             'origin': (0., 0.) if origin is None else origin,
             'has_origin': point is not None and origin is not None,
             'spacing': spacing,
@@ -1960,35 +1976,59 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
                 scene['preview_bounds'] = calibration.get('measurement_roi_px') or calibration.get('field_domain_px')
         self.canvas.set_metric_overlay(scene)
 
-    def uniform_scale_guide(self, index, line):
-        # Only a similarity preserves both angle and interval ratios in the image.
-        result = self.scale_draft.result
-        cal = result.calibration if result else None
-        if not isinstance(cal, dict) or cal.get('type') != 'uniform':
-            return None
+    def scale_constraint_guide(self, line, lines, constraints, calibration, diagnostics):
+        """Hold the other ray fixed and rotate this one in the measured plane."""
+        from core.scale_calibration import planar_calibration_matrix
+        cal = calibration if isinstance(calibration, dict) else {}
+        model = diagnostics.get('selected_model') or cal.get('type') or diagnostics.get('requested_model')
+        report = diagnostics.get('candidates', {}).get(model) or diagnostics
+        points = np.asarray(line['points'], float)
+        for row in report.get('angle_residuals', []):
+            ids = (row['line_a'], row['line_b'])
+            if row.get('severity') not in ('warning', 'error') or line['id'] not in ids:
+                continue
+            pair = next((c for c in constraints if (c.get('line_a'), c.get('line_b')) == ids), None)
+            other = next((bar for bar in lines if bar['id'] in ids and bar is not line), None)
+            if not pair or not other:
+                continue
+            matrix = planar_calibration_matrix(calibration)
+            if matrix is None and report.get('matrix_px_to_cm') is not None:
+                matrix = np.asarray(report['matrix_px_to_cm'], float)
+            if matrix is None and model == 'uniform':
+                matrix = np.eye(3)
+            if matrix is None or np.linalg.matrix_rank(matrix) != 3:
+                return None
+            a, b = ('a', 'b') if line['id'] == ids[0] else ('b', 'a')
+            anchor = 0 if pair.get('dir_' + a, 1) > 0 else -1
+            other_points = np.asarray(other['points'], float)[[0, -1]]
+            if pair.get('dir_' + b, 1) < 0:
+                other_points = other_points[::-1]
+            from core.camera_geometry import transform_points_homography
+            projected = transform_points_homography(np.vstack((points, other_points)), matrix)
+            if not np.isfinite(projected).all():
+                continue
+            fixed = projected[-1] - projected[-2]
+            moving = (projected[-3] - projected[0]) * (1 if anchor == 0 else -1)
+            delta = math.atan2(*fixed[::-1]) - math.atan2(*moving[::-1])
+            turn = delta - math.copysign(math.radians(row['expected_deg']), math.sin(delta))
+            c, s = math.cos(turn), math.sin(turn)
+            base = projected[:-2][anchor]
+            rotated = base + (projected[:-2]-base) @ [[c, s], [-s, c]]
+            inverse = np.linalg.inv(matrix)
+            from core.camera_geometry import projection_domain_mask
+            if projection_domain_mask([inverse], rotated)[0]:
+                return transform_points_homography(rotated, inverse).tolist()
+        return None
+
+    def scale_interval_guide(self, line):
         points = np.asarray(line['points'], float)
         lengths = self.scale_length_map(line)
-        if line.get('role') != 'direction_only' and len(points) > 2 and len(lengths) == len(points) - 1:
+        if (line.get('role') != 'direction_only'
+                and len(points) > 2 and len(lengths) == len(points) - 1):
             distances = np.cumsum([0.] + [lengths[i] for i in range(len(points)-1)])
             expected = points[0] + distances[:, None] / distances[-1] * (points[-1] - points[0])
             if np.max(np.linalg.norm(expected - points, axis=1)) > 1.:
                 return expected.tolist()
-        for row in cal.get('diagnostics', {}).get('angle_residuals', []):
-            if row.get('severity') != 'warning' or line['id'] not in (row['line_a'], row['line_b']):
-                continue
-            other_id = row['line_b'] if row['line_a'] == line['id'] else row['line_a']
-            other = next((i for i, bar in enumerate(self.scale_pending_bars) if bar['id'] == other_id), None)
-            pair = self.scale_pair_existing_constraint(index, other) if other is not None else None
-            if not pair:
-                continue
-            constraint = pair[1]
-            a = self.scale_line_direction_pair(index, constraint.get('dir_a', 1))
-            b = self.scale_line_direction_pair(other, constraint.get('dir_b', 1))
-            if a and b:
-                delta = math.atan2(*b[1][::-1]) - math.atan2(*a[1][::-1])
-                turn = delta - math.copysign(math.radians(constraint['deg']), math.sin(delta))
-                c, s = math.cos(turn), math.sin(turn)
-                return (a[0] + (points-a[0]) @ [[c, s], [-s, c]]).tolist()
         return None
 
     def refresh_scale_bar_overlay(self, *, interactive: bool = False) -> None:
@@ -2024,6 +2064,9 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             self.refresh_metric_grid_overlay()
             return
         if self.scale_edit_active:
+            result = self.scale_draft.result
+            calibration = result.calibration if result else None
+            diagnostics = result.diagnostics if result else {}
             lines = self.scale_pending_bars if interactive else copy.deepcopy(self.scale_pending_bars)
             constraints = [] if interactive else copy.deepcopy(self.scale_pending_constraints)
             space = str(self.scale_pending_space or "source")
@@ -2032,6 +2075,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             excluded = set(self._excluded_scale_ids)
         else:
             calibration = self.current_display_scale_calibration()
+            diagnostics = calibration.get('diagnostics', {}) if isinstance(calibration, dict) else {}
             lines = calibration_lines(calibration)
             constraints = calibration_constraints(calibration)
             extra = calibration.get('excluded_lines', []) if isinstance(calibration, dict) else []
@@ -2118,15 +2162,23 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             if self.scale_edit_active and line.get('role') == 'metric_ruler' and len(self.scale_length_map(line)) < len(raw_points) - 1:
                 highlights[identity] = 'error'
             guide = None
-            if self.scale_edit_active and (line_index in selected_lines or (selected_point and selected_point[0] == line_index)):
+            angle_guide = False
+            selected = line_index in selected_lines or (selected_point is not None and selected_point[0] == line_index)
+            if highlights.get(identity) in ('warning', 'error') and not interactive:
+                proposal = self.scale_constraint_guide(line, lines, constraints, calibration, diagnostics)
+                angle_guide = proposal is not None
+                if not angle_guide and isinstance(calibration, dict) and calibration['type'] == 'uniform':
+                    proposal = self.scale_interval_guide(line)
+                if proposal:
+                    guide = [map_point(*point) for point in proposal]
+            if not guide and self.scale_edit_active and selected:
                 tick = selected_point[1] if selected_point and selected_point[0] == line_index else None
                 proposal = self.ruler_guide(line, tick)
-                if not proposal and highlights.get(identity) in ('warning', 'error'):
-                    proposal = self.uniform_scale_guide(line_index, line)
                 if proposal:
                     guide = [map_point(*point) for point in proposal]
             overlays.append({
                 "guide": guide if guide and all(guide) else None,
+                "angle_guide": angle_guide,
                 "points": display_points,
                 "ticks": ticks,
                 "dimensions": dimensions,

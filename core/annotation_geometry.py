@@ -14,7 +14,7 @@ from core.camera_geometry import camera_geometry_fingerprint, transform_points_h
 from core.camera_solution import analysis_camera_motion
 from core.scale_calibration import (calibration_measurement_domain, calibration_metric_evidence,
                                     calibration_to_json_value, pixels_to_metric, planar_calibration_matrix,
-                                    planar_metric_points, resolve_effective_scale_calibration,
+                                    planar_metric_points, resolve_effective_scale_calibration, origin_axis_rotation,
                                     scale_definition_fingerprint)
 
 
@@ -160,9 +160,19 @@ def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibi
         status[np.isfinite(ruler)] = 'valid_1d'
     planar = planar_calibration_matrix(calibration) is not None
 
+    origin_point = markers['origin']['observation'] or {}
+    directed = dimension == '2d' and origin_point.get('direction_px') is not None
+    rotation = None
+    if directed:
+        endpoint = marker_native(origin_point.get('direction_observation') or origin_point, origin_point['direction_px'])
+        rotation = origin_axis_rotation(calibration, origin, endpoint)
+
     def project_metric(points):
-        return (planar_metric_points(calibration, points, origin) if planar
-                else pixels_to_metric(calibration, points, origin_px=tuple(origin)))
+        result = (planar_metric_points(calibration, points, origin) if planar
+                  else pixels_to_metric(calibration, points, origin_px=tuple(origin)))
+        if directed:
+            return result @ rotation.T if rotation is not None else np.full_like(result, np.nan)
+        return result
 
     if dimension == '2d':
         inside = calibration_measurement_domain(calibration, native)
@@ -230,6 +240,9 @@ def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibi
                     scale_status=scale_error or 'available', extrapolation_policy='label_separately',
                     position='projected_source_box_center', smoothing='none',
                     source_save_revision=metadata.get('save_revision'), qc=dict(zip(tags.tolist(), counts.tolist())))
+    if directed:
+        contract['axes'] = 'origin_direction' if rotation is not None else 'unregistered_origin_direction'
+        contract['origin_axis_rotation'] = rotation.tolist() if rotation is not None else None
     if expected and expected != camera_hash and not scale_error:
         contract['scale_camera_binding'] = dict(fixed_source_scale_binding(cal),
             saved_camera_sha256=expected, effective_camera_sha256=camera_hash)

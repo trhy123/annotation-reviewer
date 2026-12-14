@@ -433,7 +433,7 @@ class SeekSlider(QSlider):
             return None  # Empty upper track positions are free seeks, never snaps.
         candidates = self.snap_candidates_at(pos.y(), bands, symbols, nearby)
         hits = [(round(abs(pos.x()-x), 6), abs(frame-self.value()), frame, layer)
-                for frame, x, radius, layer in candidates if abs(pos.x()-x) <= radius]
+                for frame, x, radius, layer in candidates if round(abs(pos.x()-x), 6) <= radius]
         return min(hits)[2] if hits else None
 
     def snap_candidates_at(self, y, bands, symbols, nearby):

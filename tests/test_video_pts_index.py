@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import media.video_pts_index as video_pts_index
@@ -176,7 +177,11 @@ class VideoPtsIndexTests(unittest.TestCase):
             "[showinfo] n: 2 pts: NOPTS pts_time:NOPTS iskey:0 type:P\n")
         process.wait.return_value = process.poll.return_value = 0
         progress = Mock()
-        with patch.object(video_pts_index.subprocess, "Popen", return_value=process) as start:
+        # Isolate the decoder spawn. Lazy imports may run Windows "ver" through subprocess.
+        start = Mock(return_value=process)
+        child = SimpleNamespace(**vars(subprocess))
+        child.Popen = start
+        with patch.object(video_pts_index, 'subprocess', child):
             raw, keys = video_pts_index._scan_picture_index("long.MTS", "ffmpeg",
                 hwaccel="none", threads=4, progress=progress)
         self.assertEqual(raw, [1.44, 1.48, None])
@@ -191,7 +196,9 @@ class VideoPtsIndexTests(unittest.TestCase):
         future = Future()
         future.cancel_requested = threading.Event()
         future.cancel_requested.set()
-        with patch.object(video_pts_index.subprocess, "Popen") as start:
+        child = SimpleNamespace(**vars(subprocess))
+        child.Popen = start = Mock()
+        with patch.object(video_pts_index, 'subprocess', child):
             with self.assertRaises(InterruptedError):
                 video_pts_index._scan_picture_index("long.MTS", "ffmpeg", job=future)
         start.assert_not_called()

@@ -162,7 +162,7 @@ class DisplayBoutlistTests(unittest.TestCase):
                 layout=tab.layout()
                 groups=[layout.itemAt(i).widget().title() for i in range(layout.count())
                     if isinstance(layout.itemAt(i).widget(),QGroupBox)]
-                subset=['Trajectory picking','Axis','Metric grid','Camera canvas','HUD']
+                subset=['Trajectory picking','Axis','Metric grid','View Geometry','HUD']
                 self.assertEqual(groups[groups.index('Trajectory picking'):groups.index('HUD')+1],subset)
                 group=w.default_boutlist_edit.parentWidget()
                 grid=group.layout()

@@ -123,6 +123,7 @@ class _VideoCanvasMixin:
         self.draw_mode = False
         self.allow_outside_click = False
         self.marker_pick_active = False
+        self.pick_hint = ''
         self.coordinate_markers = []
         self.marker_preview = None
         self.box_marker_styles = {}
@@ -200,6 +201,10 @@ class _VideoCanvasMixin:
         self.scale_bar_edit_enabled = False
         self._active_scale_point: tuple[int, int] | None = None
         self._active_scale_point_position: tuple[float, float] | None = None
+        self.local_view = None
+        self._local_scene = None
+        self._painting_local = False
+        self.mpv_source_size = None
         self.video_to_display_matrix: np.ndarray | None = None
         self.display_to_video_matrix: np.ndarray | None = None
         self.overlay_gpu_enabled = False
@@ -375,7 +380,8 @@ class _VideoCanvasMixin:
         self.mpv_stage_render_epoch = int(getattr(self, "mpv_stage_epoch", self.presentation_epoch))
         token = int(self.mpv_stage_render_token)
         serial = int(self.mpv_stage_render_serial)
-        if self.mpv_stage_auto_promote:
+        if self.mpv_stage_auto_promote and (
+                math.isfinite(self.mpv_stage_time_pos) or self.mpv_stage_estimated_frame is not None):
             self.promote_mpv_staging(token, request_update=False)
         # Queuing this avoids changing MainWindow state re-entrantly during
         # QOpenGLWidget.paintGL().
@@ -1139,6 +1145,7 @@ class _VideoCanvasMixin:
     def set_native_video_mode(self, enabled: bool) -> None:
         self.native_video_mode = bool(enabled)
         if not self.native_video_mode:
+            self.mpv_source_size = None
             self.exact_paused_video_active = False
             self._release_mpv_framebuffers()
         self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, False)
@@ -2113,7 +2120,7 @@ class _VideoCanvasMixin:
             plane['calibration'] if self.overlay_axis_width > 0 else None,
             plane['origin'], plane['transform'], bounds,
             lambda px_per_cm: self.nice_cm_step(px_per_cm * scale), self.overlay_axis_tick_len / scale,
-            scope=plane.get('scope', 'canvas'),
+            scope=plane.get('scope', 'canvas'), axis_rotation=plane.get('axis_rotation'),
         )
         return origin, axes, ticks
 
@@ -2166,6 +2173,8 @@ class _VideoCanvasMixin:
     def draw_scale_bar_overlay(self, painter: QPainter) -> None:
         if not self.scale_bar_overlay_visible or self.picture_size is None:
             return
+        focused = any(bar.get('angle_guide') and (bar.get('selected_line') or bar.get('selected_point') is not None)
+                      for bar in self.scale_bar_overlay)
         for bar in self.scale_bar_overlay:
             severity = bar.get('review_severity')
             blue = QColor(bar.get('color') or ('#ef5350' if severity == 'error' else '#facc15' if severity == 'warning' else '#38bdf8'))
@@ -2185,10 +2194,12 @@ class _VideoCanvasMixin:
             ux, uy = dx / length, dy / length
             nx, ny = -uy, ux
 
-            if bar.get('guide') and self._guide_timer.isActive():
+            selected = bar.get('selected_line') or bar.get('selected_point') is not None
+            show_guide = selected or (not focused if bar.get('angle_guide') else self._guide_timer.isActive())
+            if bar.get('guide') and show_guide:
                 guide = [self.video_to_widget_float(*p) for p in bar['guide']]
                 painter.save()
-                painter.setPen(QPen(blue, 1.5, Qt.PenStyle.DashLine))
+                painter.setPen(QPen(blue, 2., Qt.PenStyle.DashLine))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 # A length guide lies on the ruler. Offset it so the solid stroke cannot cover it.
                 if guide[0] == first and guide[-1] == last:
@@ -2386,12 +2397,15 @@ class _VideoCanvasMixin:
         if counts is None:
             counts = count_classes(self.overlay_items)
         painter.save()
-        bounds = (*self.widget_to_video_float(QPoint(0, 0), allow_outside=True),
-                  *self.widget_to_video_float(QPoint(self.width(), self.height()), allow_outside=True))
+        bounds = (*self.widget_to_video_float(QPoint(0, 0), allow_outside=True, output=True),
+                  *self.widget_to_video_float(QPoint(self.width(), self.height()), allow_outside=True, output=True))
         if not hasattr(self, '_scale_hud_memory'):
             self._scale_hud_memory = {}
         info = dict(self.overlay_video_info, scale_viewport=bounds, scale_picture_size=self.picture_size,
                     scale_hud_memory=self._scale_hud_memory)
+        if self.local_view is not None:
+            info.update(scale_calibration=self.local_view.scale, scale_px_per_cm=self.local_view.scale)
+            info.pop('scale_content', None)
         draw_hud(painter, self.width(), self.height(), self.overlay_frame_id, self.overlay_total_frames,
                  info, counts, self.overlay_camera_motion,
                  settings=self.overlay_video_info.get('hud'), display_scale=self.display_scale())
@@ -2435,6 +2449,8 @@ class _VideoCanvasMixin:
             self._draw_rect = QRectF()
             self._rects_key = None
             return
+        if self._painting_local:
+            return
         img_w, img_h = size
         widget_w, widget_h = self.width(), self.height()
         key = (img_w, img_h, widget_w, widget_h, self.zoom, self.pan.x(), self.pan.y())
@@ -2453,9 +2469,83 @@ class _VideoCanvasMixin:
         cy = self._base_rect.center().y() + self.pan.y()
         self._draw_rect = QRectF(cx - draw_w / 2.0, cy - draw_h / 2.0, draw_w, draw_h)
 
+    def _draw_mpv_canvas(self, context, fbo, width, height, direct):
+        """Keep the video-only, frame-identified mpv FBO separate from the view."""
+        sw, sh = self.mpv_source_size
+        if not self._ensure_mpv_framebuffers(sw, sh):
+            raise RuntimeError(self.mpv_gl_last_error)
+        source = self._mpv_committed_fbo
+        if direct:
+            self._restore_mpv_gl_state(context, int(source.handle()), sw, sh)
+            self.mpv_gl_renderer.render(int(source.handle()), sw, sh)
+            self.mpv_committed_serial += 1
+            self.mpv_direct_render_once = False
+        elif self.mpv_stage_requested:
+            self._render_mpv_staging(context, sw, sh)
+            source = self._mpv_committed_fbo
+        self._restore_mpv_gl_state(context, fbo, width, height)
+        if self.mpv_committed_serial > 0:
+            flip = np.array([[1., 0., 0.], [0., -1., sh], [0., 0., 1.]])
+            matrix = self.video_to_display_matrix
+            self.gl_video_renderer.render(
+                draw_rect=tuple(v*self.devicePixelRatioF() for v in self._draw_rect.getRect()),
+                viewport=(width, height), framebuffer=fbo, output_size=self.picture_size,
+                external_texture=source.texture(), external_size=(sw, sh),
+                source_to_output=flip if matrix is None else matrix @ flip, collect_metrics=False)
+
+    def _finish_local_scene(self, painter, image):
+        # Resample video, annotations, grid and trails together. HUD and crop
+        # controls remain in screen coordinates and are drawn afterwards.
+        self._painting_local = False
+        dpr = self.devicePixelRatioF()
+        x, y, w, h = (v*dpr for v in self._draw_rect.getRect())
+        self._update_rects()
+        if image is not None:
+            painter.end()
+            pixels = np.frombuffer(image.bits(), np.uint8).reshape(image.height(), image.width(), 4)
+            pixels = self.local_view.warp(pixels, (x, y, w, h))
+            painter.begin(self)
+            painter.fillRect(self.rect(), Qt.GlobalColor.black)
+            painter.drawImage(self._draw_rect, QImage(pixels.data, pixels.shape[1], pixels.shape[0],
+                                                      QImage.Format.Format_RGB32))
+            return
+        painter.beginNativePainting()
+        try:
+            width, height = self.physical_viewport(dpr)
+            if self._local_scene is None or self._local_scene.size().toTuple() != (width, height):
+                self._local_scene = QOpenGLFramebufferObject(width, height)
+            fbo = int(self.defaultFramebufferObject())
+            gl = QOpenGLContext.currentContext().extraFunctions()
+            gl.glDisable(0x0C11)
+            gl.glBindFramebuffer(0x8CA8, fbo)
+            gl.glBindFramebuffer(0x8CA9, int(self._local_scene.handle()))
+            gl.glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, 0x4000, 0x2600)
+            gl.glBindFramebuffer(0x8D40, fbo)
+            gl.glClearColor(0., 0., 0., 1.)
+            gl.glClear(0x4000)
+            sw, sh = self.picture_size
+            to_texture = np.array([[w/sw, 0., x], [0., -h/sh, height-y], [0., 0., 1.]])
+            self.gl_video_renderer.render(
+                draw_rect=tuple(v*dpr for v in self._draw_rect.getRect()),
+                viewport=(width, height), framebuffer=fbo, output_size=(sw, sh),
+                external_texture=self._local_scene.texture(), external_size=(width, height),
+                source_to_output=np.linalg.inv(to_texture), lookup=self.local_view.lookup,
+                collect_metrics=False)
+        finally:
+            painter.endNativePainting()
+
     def paint_canvas(self) -> None:
         native_render_error: Exception | None = None
-        painter = QPainter(self)
+        image = None
+        self._update_rects()
+        self._painting_local = self.local_view is not None and self.overlay_display_enabled and self.picture_size is not None
+        if self._painting_local:
+            self._draw_rect = self._base_rect
+            self._rects_key = None
+            if not isinstance(self, QOpenGLWidget):
+                image = QImage(self.size()*self.devicePixelRatioF(), QImage.Format.Format_RGB32)
+                image.setDevicePixelRatio(self.devicePixelRatioF())
+        painter = QPainter(image if image is not None else self)
         native_backend = bool(self.native_video_mode and self.mpv_gl_renderer is not None)
         display_exact_video = bool(
             native_backend
@@ -2481,7 +2571,9 @@ class _VideoCanvasMixin:
                         (self.mpv_direct_render or self.mpv_direct_render_once)
                         and not display_exact_video
                     )
-                    if direct_render:
+                    if self.mpv_source_size and not display_exact_video:
+                        self._draw_mpv_canvas(qt_context, fbo, physical_width, physical_height, direct_render)
+                    elif direct_render:
                         self.mpv_gl_renderer.render(fbo, physical_width, physical_height)
                         self._retain_direct_mpv_frame(
                             qt_context,
@@ -2612,6 +2704,8 @@ class _VideoCanvasMixin:
                 painter.setPen(QPen(QColor(255, 230, 0), 2, Qt.PenStyle.DashLine))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRect(rect)
+            if self._painting_local:
+                self._finish_local_scene(painter, image)
             self.draw_fixed_hud(painter)
             if hasattr(self, "tracking_overlay"):
                 self.tracking_overlay(painter)
@@ -2619,12 +2713,23 @@ class _VideoCanvasMixin:
                 self.export_crop_controller.paint(painter)
             if hasattr(self, 'identity_review_paint'):
                 self.identity_review_paint(painter)
+            if hasattr(self, 'draw_marker_arrows'):
+                self.draw_marker_arrows(painter)
+            if self.pick_hint:
+                painter.save()
+                rect = painter.fontMetrics().boundingRect(self.pick_hint).adjusted(-8, -5, 8, 5)
+                rect.moveBottomLeft(QPoint(8, self.height()-8))
+                painter.fillRect(rect, QColor(0, 0, 0, 215))
+                painter.setPen(QColor('#ffe600'))
+                painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.pick_hint)
+                painter.restore()
         finally:
+            self._painting_local = False
             painter.end()
             if self.picture_size is not None and native_render_error is None:
                 self.last_painted_frame = self.overlay_frame_id
 
-    def widget_to_video_float(self, pos: QPoint, *, allow_outside: bool = False) -> tuple[float, float]:
+    def widget_to_video_float(self, pos: QPoint, *, allow_outside: bool = False, output=False) -> tuple[float, float]:
         self._update_rects()
         size = self.picture_size
         if size is None or self._draw_rect.width() <= 0 or self._draw_rect.height() <= 0:
@@ -2634,6 +2739,12 @@ class _VideoCanvasMixin:
             raise ValueError("outside video")
         x = (pos.x() - self._draw_rect.x()) / self._draw_rect.width() * size[0]
         y = (pos.y() - self._draw_rect.y()) / self._draw_rect.height() * size[1]
+        if self.local_view is not None and not self._painting_local and not output:
+            try:
+                return self.local_view.inverse(x, y)
+            except ValueError:
+                if not allow_outside:
+                    raise
         return x, y
 
     def widget_to_source_float(self, pos: QPoint, *, allow_outside: bool = False) -> tuple[float, float]:
@@ -2653,10 +2764,12 @@ class _VideoCanvasMixin:
             y = min(max(0, y), max(0, source_h - 1))
         return int(round(x)), int(round(y))
 
-    def video_to_widget_float(self, x: float, y: float) -> QPoint:
+    def video_to_widget_float(self, x: float, y: float, *, output=False) -> QPoint:
         self._update_rects()
         if (size := self.picture_size) is None:
             return QPoint()
+        if self.local_view is not None and not self._painting_local and not output:
+            x, y = self.local_view.forward(x, y)
         wx = self._draw_rect.x() + float(x) / size[0] * self._draw_rect.width()
         wy = self._draw_rect.y() + float(y) / size[1] * self._draw_rect.height()
         return QPoint(int(round(wx)), int(round(wy)))
@@ -2677,7 +2790,7 @@ class _VideoCanvasMixin:
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         pos = event.position().toPoint()
-        if self.scale_bar_edit_enabled and self.scale_bar_overlay_visible:
+        if self.scale_bar_overlay_visible and any(bar.get("guide") for bar in self.scale_bar_overlay):
             if not self._guide_timer.isActive():
                 self.update()
             self._guide_timer.start(650)

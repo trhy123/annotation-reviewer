@@ -3223,6 +3223,8 @@ def export_annotated_video(
         output_width = int(expanded_canvas.get("width", width)) if expanded_canvas else int(width)
         output_height = int(expanded_canvas.get("height", height)) if expanded_canvas else int(height)
         bounds = crop_bounds(final_options.get('frame_rect'), output_width, output_height)
+        if expanded_canvas and expanded_canvas.get('local_view') is not None:
+            final_options['local_view'] = expanded_canvas['local_view']
         keep_fields = bool(clock and clock.scan_mode == 'source' and clock.scan_fields)
         if keep_fields and (expanded_canvas or encoder != 'libx264' or bounds[1] % 2 or bounds[3] % 4):
             raise ValueError('Keep source fields requires libx264, no expanded canvas, an even crop top, and a crop height divisible by four.')

@@ -247,6 +247,23 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(explicit.analysis_admission.tolist(), ['included', 'included_extrapolated'])
         self.assertEqual(default.attrs['analysis_geometry_qc']['excluded_extrapolated'], 1)
 
+    def test_origin_direction_rotates_registered_coordinates_and_markers_only(self):
+        from core.annotation_geometry import registered_annotation_rows
+        from core.camera_solution import freeze_camera_solution
+        cam = freeze_camera_solution(dict(camera_data({1: [[0., 0.]], 2: [[10., 0.]]}), geometry_reference_frame=1), 2)
+        rows = pd.DataFrame(dict(frame=[1, 2], x=[40., 30.], y=[20., 40.], track_id=[1, 1]))
+        markers = dict(origin=dict(x=20., y=20., frame=1, direction_px=[30., 40.],
+                                   direction_observation=dict(source_observation_frame=2)),
+                       feed=dict(x=20., y=40., frame=1))
+        values, contract = registered_annotation_rows(rows, dict(camera_anchor_keyframes=cam,
+            scale_calibration=10., info_points=dict(markers=markers)))
+        np.testing.assert_allclose(values['registered_x_cm'], [0., 2.], atol=1e-8)
+        np.testing.assert_allclose(values['registered_y_cm'], [-2., 0.], atol=1e-8)
+        np.testing.assert_allclose(values['registered_x_px'], [40., 20.])
+        np.testing.assert_allclose(contract['markers']['feed']['position_cm'], [2., 0.])
+        self.assertEqual(contract['markers']['origin']['direction_deg'], 0.)
+        self.assertEqual(rows.x.tolist(), [40., 30.])
+
     def test_markers_with_separate_direction_observation_and_missing_reference(self):
         from core.annotation_geometry import registered_annotation_rows
         from core.camera_solution import freeze_camera_solution

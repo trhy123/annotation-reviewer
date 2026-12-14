@@ -81,11 +81,11 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             self.assertTrue(w.camera_canvas_expand_check.isChecked())
             self.assertFalse(w.camera_canvas_fixed_video_check.isChecked())
             w.set_camera_canvas_mode('fixed_video', refresh=False)
-            with patch.object(w, 'stop_mpv_gl_player'), patch('ui.data.display.QMessageBox.question',
-                                                                           return_value=QMessageBox.No):
-                w.set_widget_value_quietly(w.render_mode_combo, 'mpv_gl')
-                w.camera_canvas_expand_check.click()
-            self.assertEqual(w.camera_canvas_mode(), 'fixed_video')
+            w.set_widget_value_quietly(w.render_mode_combo, 'mpv_gl')
+            w.camera_canvas_expand_check.click()
+            self.assertEqual(w.camera_canvas_mode(), 'fixed_canvas')
+            self.assertEqual(w.render_mode_combo.currentText(), 'mpv_gl')
+            self.assertTrue(w.render_mode_combo.isEnabled())
             self.assertEqual(int(w.camera_canvas_expand_check.isChecked()) +
                              int(w.camera_canvas_fixed_video_check.isChecked()), 1)
             w.set_camera_canvas_mode('fixed_canvas', refresh=False)
@@ -173,7 +173,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 self.assertTrue(w.hud_checks['camera'].isChecked())
                 w.hud_checks['camera'].setChecked(False)
                 self.assertFalse(w.camera_motion_hud_check.isChecked())
-                w.settings_scope_combo.setCurrentText('Camera canvas')
+                w.settings_scope_combo.setCurrentText('View Geometry')
                 w.save_display_settings()
                 self.assertFalse(w.setting_bool('display/hud_camera',True))
                 self.assertFalse(w.setting_bool('camera/show_hud',True))
@@ -199,10 +199,10 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                     w.show_calibration_page(w.camera_tab_widget)
                     self.assertEqual(w.slider.camera_keyframes, [1, 8])
                     self.assertEqual(bool(w.canvas.overlay_camera_markers), state != Qt.CheckState.Unchecked)
-                    w.save_display_settings(scope='Camera canvas')
+                    w.save_display_settings(scope='View Geometry')
                     self.assertEqual(int(w.settings.value('camera/show_anchor')), state.value)
                 marker.setCheckState(Qt.CheckState.PartiallyChecked)
-                w.settings_scope_combo.setCurrentText('Camera canvas')
+                w.settings_scope_combo.setCurrentText('View Geometry')
                 w.reset_display_settings()
                 self.assertEqual(marker.checkState(), Qt.CheckState.Checked)
             with self.window(path) as w:

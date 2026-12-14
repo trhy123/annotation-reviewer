@@ -91,17 +91,20 @@ Direction bars legitimately lack length: they provide angular rather than absolu
 
 1. Add a bar and place its points. Select the bar and use the role dropdown to choose **Metric** or **Direction**. Direction bars supply angle constraints. Check all interval lengths when switching back to Metric.
 
-   In Edit, select a bar or tick and move the pointer over the image. A dashed line and hollow circles show a proposed correction when available. They fade after about 0.65 seconds of inactivity. Interior ticks stay on the endpoint line. For three or more off-line observations, the guide minimizes perpendicular distances. When a tick is selected, the other points define the line. Use **Align selected tick** or **Align entire bar** in Settings.
+   Dashed angle suggestions and hollow ticks remain visible when available. Select an affected bar to isolate its suggested direction. Interval guides appear on pointer movement and fade after about 0.65 seconds. Select a bar or tick in Edit to keep its guide visible. Interior ticks stay on the endpoint line. For three or more off-line observations, the guide minimizes perpendicular distances. When a tick is selected, the other points define the line. Use **Align selected tick** or **Align entire bar** in Settings.
 
-   With Uniform, an interval warning can show suggested ticks beside the bar. An angle warning can show a direction consistent with the constraint. A two-point direction bar alone has no target angle. These guides leave the observations unchanged. A better fit does not establish that the intervals or lengths are correct.
+   Uniform uses the same pixels per centimetre everywhere and in every direction. An interval warning can show suggested ticks beside the bar. Angle warnings apply to both metric and direction bars. Each guide holds the other bar fixed, rotates the current ray about its starting point in the measurement plane, then projects it back. These are alternative adjustments. The constraint alone cannot identify the misplaced bar. A two-point direction bar alone has no target angle. A better fit does not establish that the intervals or lengths are correct, and these guides leave the observations unchanged.
 
 2. Click bars in turn, Ctrl-click them or check them in Select bars. Exactly two selected bars open the angle editor. Selecting a third retains all three. Deselect down to two to edit the angle again. You can also choose a pair with Add angle. Reverse a ray (↔) to distinguish an angle from its supplement.
+
 3. Enter a physical angle strictly between 0° and 180°, e.g. 90° for genuinely perpendicular edges. The image angle is not a measurement of the real angle. Clear removes the angle constraint.
 4. An independent real length or valid numeric scale is required for centimetres. Direction-only evidence without an absolute scale remains an incomplete/pixel model, not a missing-length metric ruler.
 
 ### 9.3.3 Independent plane constraints
 
 Distribute measured rulers, direction bars and independent physical angles across the study region. Auto compares compatible models live. Explicitly select Affine or Homography when the experimental design justifies it. A manual choice is retained; reasonable noise is jointly fitted. Diagnose conditional candidates, conflicts, missing rank and invalid domains as described in §9.5.
+
+Independent validation omits each named bar and its constraints in turn and predicts its measurements from the remaining evidence. Missing constraints, an unavailable prediction or an unstable prediction do not establish that the named bar was misplaced. Compare fitted residuals and held-out predictions in Review Scale.
 
 ## 9.4 All seven choices: scope, evidence and equations
 
@@ -292,7 +295,7 @@ Advanced bounds are `left, top, right, bottom` in Scale reference pixels. Manual
 
 In Display → Metric grid enable Grid; set Grid coverage to Entire canvas, Measurement area or Observation area. Set Size (cm), e.g. 5; Width, e.g. 1.5; Opacity (%), e.g. 80; Style, Color and Outline as needed. Zero is fully transparent, 100 fully opaque. Thin dotted lines can look faint at low opacity.
 
-Entire canvas extends along the valid projection branch, including black margins. Equal physical spacing can have varying pixel spacing. Invalid branches or folds must interrupt the grid; Local field is limited by its valid domain and Ruler 1D supplies no 2-D grid. The scale HUD responds to visible content, zoom and crop; see [Chapter 14](14_Settings_and_Performance.md).
+Entire canvas extends along the valid projection branch, including black margins. Equal physical spacing can have varying pixel spacing. Invalid branches or folds must interrupt the grid; Local field is limited by its valid domain and Ruler 1D draws guides perpendicular to the measured segment at the Grid spacing. A vertical ruler gives horizontal lines. Transverse distance remains uncalibrated. The scale HUD responds to visible content, zoom and crop; see [Chapter 14](14_Settings_and_Performance.md).
 
 ## 9.8 Review, saving and batch checks
 

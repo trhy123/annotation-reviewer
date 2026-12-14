@@ -1366,7 +1366,7 @@ class SelectionMixin:
                 self.append_avoid_color((int(r), int(g), int(b)))
                 self.statusBar().showMessage(tr('Added avoided color rgb({v0}, {v1}, {v2}).', v0=(int(r)), v1=(int(g)), v2=(int(b))))
             return
-        if self.pick_marker(x, y):
+        if self.accept_canvas_pick(x, y) or self.pick_marker(x, y):
             return
         if self.handle_scale_left_click(source_x, source_y, ctrl=bool(ctrl)):
             return

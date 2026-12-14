@@ -140,6 +140,14 @@ class PendingChangesTests(unittest.TestCase):
                 w.load_annotation(path, metadata_override={}, auto_open_video=False)
                 self.assertFalse(w.session.dirty)
 
+    def test_event_note_changes_appear_in_the_restore_description(self):
+        from ui.data.pending_changes import RestoreItem, event_differences
+        before = dict(type='landing', start=1, end=3)
+        after = dict(before, note='ID 8')
+        change = RestoreItem('event', 'info_events', 'Event', before, after)
+        self.assertIn('ID 8', change.description())
+        self.assertTrue(list(event_differences([before], [after], [])))
+
     def test_restore_marker_event_and_anchor_independently(self):
         from test_settings_roundtrip import SettingsRoundtripTests
         SettingsRoundtripTests.setUpClass()

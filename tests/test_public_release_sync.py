@@ -221,6 +221,22 @@ class PublicReleaseSyncTests(unittest.TestCase):
             self.sync()
         self.assertEqual(self.writes, [])
 
+    def test_flat_example_utils_match_the_allowlisted_sources(self):
+        def load(path):
+            return (ROOT / path).read_bytes().replace(b'\r\n', b'\n')
+
+        sources = {name: load(name) for name in syncer.SHARED_MODULES}
+        helpers = {path: load(path) for path in syncer.PUBLIC_EXAMPLE_FILES
+                   if path.startswith(syncer.UTILS + '/') and path.endswith('.py')
+                   and path not in syncer.SHARED_MODULES.values()}
+        version = syncer.tomllib.loads(load(syncer.BACKEND_CONFIG).decode())['project']['version']
+        expected = syncer.standalone_utils(sources, helpers, version)
+        self.assertFalse(syncer.PUBLIC_BACKEND_FILES & syncer.PUBLIC_EXAMPLE_FILES)
+        for path, content in expected.items():
+            self.assertEqual(load(path), content, path)
+            if path.endswith('.py'):
+                self.assertNotRegex(content, rb'(?m)^[ \t]*from (core|media)([. ])')
+
     def test_analysis_backend_contains_only_reviewed_modules(self):
         for name in (*syncer.BACKEND_MODULES, syncer.BACKEND_CONFIG):
             target = self.source / name
@@ -282,7 +298,7 @@ class PublicReleaseSyncTests(unittest.TestCase):
         files[f'{syncer.BACKEND_PACKAGE}/_release.json'] = json.dumps({'version': version}).encode()
         wheel_name = syncer.backend_wheel_name(files)
         dist = wheel_name.removesuffix('-py3-none-any.whl') + '.dist-info'
-        source = {name.removeprefix('examples/'): data for name, data in files.items()}
+        source = {name.removeprefix('examples/'): files[name] for name in syncer.PUBLIC_EXAMPLE_FILES}
         prefix = f'{syncer.BACKEND_PROJECT}/src/'
         wheel = {name.removeprefix(prefix): data for name, data in files.items() if name.startswith(prefix)}
         wheel.update({f'{dist}/{name}': b'metadata' for name in ('METADATA', 'WHEEL', 'RECORD', 'top_level.txt')})

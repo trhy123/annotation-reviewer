@@ -60,6 +60,49 @@ class TimelineTests(unittest.TestCase):
         recovered.redo()
         self.assertEqual(recovered.working_df.frame.tolist(), [41])
 
+    def test_ruler_observation_and_placement_follow_the_same_picture(self):
+        self.book.remember(60, seconds=2.36)
+        observed = dict(source_px=[20, 30], frame=60, source_observation_frame=60,
+                        source_observation_pts=2040000, timestamp_source='fps_derived')
+        line = dict(placement_frame=60, created_frame=60, last_edited_frame=60,
+                    reference_frame=1, created_timestamp_us=2040000, raw_observations=[observed])
+        params = dict(scale_calibration=dict(lines=[line]))
+        capture_picture_refs(params, self.book)
+        revised = resolve_picture_refs(params, self.book.mapper(self.index))['scale_calibration']['lines'][0]
+        self.assertEqual(revised['reference_frame'], 1)
+        for field in ('placement_frame', 'last_edited_frame', 'created_frame'):
+            self.assertEqual(revised[field], 41)
+        self.assertEqual(revised['created_timestamp_us'], 2360000)
+        self.assertEqual(revised['raw_observations'][0]['source_observation_pts'], 2360000)
+
+    def test_note_preserves_saved_interval_and_new_event_follows_its_picture(self):
+        original = dict(type='saved', start=60, end=63)
+        self.session.info_events = [original]
+        self.session.rebuild()
+        self.book.remember(60, seconds=2.36)
+        new = dict(type='new', start=60, end=60)
+        self.session.add_command(EditCommand('set_info_events', dict(events=[new, original])))
+        self.book.remember(60, seconds=2.4)
+        revised = dict(original, note='ID 3')
+        self.session.add_command(EditCommand('set_info_events', dict(events=[new, revised],
+            _event_replacements=[(original, revised)])))
+        reconcile_session(self.session, self.book, self.index)
+        self.assertEqual(self.session.working_info_events, [dict(new, start=41, end=41), revised])
+
+    def test_direction_pick_keeps_saved_origin_and_remaps_both_observation_fields(self):
+        origin = dict(x=20, y=30, frame=60)
+        self.session.working_info_points['markers'] = dict(origin=origin)
+        self.book.remember(60, seconds=2.36)
+        point = dict(origin, direction_px=[45, 50], direction_observation=dict(
+            source_observation_frame=60, source_observation_pts=2320000, frame=60))
+        command = EditCommand('set_info_points', dict(values=dict(markers=dict(origin=point))))
+        self.session.add_command(command)
+        reconcile_session(self.session, self.book, self.index)
+        saved = self.session.working_info_points['markers']['origin']
+        self.assertEqual(saved['frame'], 60)
+        obs = saved['direction_observation']
+        self.assertEqual((obs['frame'], obs['source_observation_frame'], obs['source_observation_pts']), (41, 41, 2360000))
+
     def test_existing_csv_is_not_renumbered_and_range_edit_is_replayed(self):
         self.session.base_df = pd.DataFrame([dict(frame=f, track_id=2, x=10, y=10,
                                                 w=4, h=4, **{'class':'bee'}) for f in (41, 60)])

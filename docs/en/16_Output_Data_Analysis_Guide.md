@@ -349,13 +349,14 @@ A latency to first entry or first action requires a defined start condition and 
 
 ### 16.5.1 Example analysis and statistics project
 
-Download `AnnotationReviewer-analysis-example.zip` from the matching Reviewer release and open the extracted `analysis_example` directory. You can also use `examples/analysis_example` from that release's tag in the public trial channel. Keep the complete example, including `backend/`, together. Use Python 3.11 or later. [Public trial channel releases](https://github.com/trhy123/annotation-reviewer-release/releases)
+Download `AnnotationReviewer-analysis-example.zip` from the matching Reviewer release and open the extracted `analysis_example` directory. You can also use `examples/analysis_example` from that release's tag in the public trial channel. Keep the complete example, including `utils/`, together. Use Python 3.11 or later. [Public trial channel releases](https://github.com/trhy123/annotation-reviewer-release/releases)
 
 | Path | Purpose |
 | --- | --- |
-| `README.md`, `README_zh.md`, `ANALYSIS_GUIDE.md`, `ANALYSIS_GUIDE_zh.md` | English and Chinese quick starts and full guides to readers, metrics, and statistics. |
+| `README.md`, `README_zh.md`, `ANALYSIS_GUIDE.md`, `ANALYSIS_GUIDE_zh.md` | Bilingual quick start and integration guide. |
 | `requirements.txt` | Dependencies of the example scripts and regression tests. |
-| `backend/pyproject.toml`, `backend/src/` | Shared backend build and dependency settings, installable module sources, and their release manifest. |
+| `utils/backend.py`, `utils/_release.json` | Load adjacent modules and check API version and file hashes. |
+| `utils/annotation_geometry.py`, `utils/analysis_clock.py` | Apply saved geometry and timing using adjacent Scale, Camera, marker and measurement-domain modules. |
 | `boutlist.csv`, `analysis_config.json` | Input paths and frame windows, and unit-specific thresholds and resource limits. |
 | `generate_demo.py`, `demo_geometry.py` | Generate synthetic inputs and check the geometry, timing, and measurements against known values. |
 | `analyze_samples.py`, `aggregate_statistics.py` | Analyze a batch with one or more workers and summarize a completed run. |
@@ -363,12 +364,12 @@ Download `AnnotationReviewer-analysis-example.zip` from the matching Reviewer re
 | `utils/`, `tests/` | Reusable reading and metrics utilities and the regression tests. |
 | `inputs/`, `output/` | Directories created locally for synthetic inputs and run results. |
 
-`pyproject.toml` tells `pip` how to build the backend, which Python versions it supports, and which libraries it needs. A `.whl` is the prebuilt installable backend. To use it, replace the first command below with `python -m pip install "path/to/the-downloaded-file.whl" -r requirements.txt`, using the actual filename from the same release. The example scripts and synthetic generator are in the ZIP. The example follows the Reviewer release, and the backend's wheel version and source commit identify the installed backend.
+The example imports geometry, time and reader modules from `utils/` after installing the requirements. For a separate client that imports `ar_analysis_geometry` directly, install the matching optional wheel with `python -m pip install "path/to/downloaded-file.whl"` in that environment.
 
 Run these commands in the example directory with your project's Python interpreter.
 
 ```bash
-python -m pip install ./backend -r requirements.txt
+python -m pip install -r requirements.txt
 python generate_demo.py
 python demo_geometry.py
 python analyze_samples.py --workers 1
@@ -392,7 +393,7 @@ The geometry verifier also checks the independently specified beacon distances, 
 
 ### 16.5.2 Reuse the reader and choose eligible metrics
 
-Copy `utils/` into a project, install the shared backend from the same release, and install the dependencies from `requirements.txt`. Use the saved Camera and Scale result for registration. Define your study's regions, behavioural metrics and statistical units on that coordinate contract. Keep project-specific tools separate. To update, replace the matching `utils/` and `backend/` directories, run `python -m pip install --force-reinstall --no-deps ./backend` from the example root and rerun the example tests. Copying the utilities alone works only with an unchanged backend and dependencies.
+Copy the entire `utils/` directory and install the dependencies in `requirements.txt`. Keep study-specific analysis and statistics outside this directory. Replace it as a unit on update, check for changed dependencies and record the module fingerprint for each run.
 
 ```python
 from utils import assign_segments, calculate_kinematics, load_trajectory
@@ -414,10 +415,12 @@ For an explicit ruler, use `ruler_s_cm` and the along-ruler step columns. For un
 
 1. Inspect the playback clock under File → Time. The saved `geometry_timeline` reports one-based decoded order, `decoded_picture_count`, dimensions, provenance and the available sampled video fingerprint. SHA-256 covers file size and up to 64 KiB at three offsets. Moving the file does not change its identity. A rational `decoded_fps` is used only when it reproduces every decoded microsecond. Otherwise the clock keeps zero-based `pts_us`. Look for the first timestamp in `first_pts_s`, stream time base and rates in `stream.time_base`, `avg_frame_rate`, and `r_frame_rate` when available. An available `end_us` marks the edge after the last picture.
 2. **Original speed** is the default. The non-modal Time dialog is optional. Playback uses saved PTS or decoded constant cadence first. With only a positive FPS, assume constant spacing at that rate. Constant cadence and recording speed are independent. Set a time factor for slow motion. An optional rate and its supporting notes are stored in `cfr_confirmation`. Routine analysis uses SQLite and the boutlist.
-3. `experiment_time.mode` accepts `original`, `fixed`, `mapped` or `unknown`. Multiply playback elapsed time by `factor` for experimental elapsed time. For 100 fps acquisition played frame for frame at 25 fps, use 0.25. A per-picture mapping can use `{"experiment_us":[0,10000,30000],"source_frames":[1,2,4]}`. For a piecewise linear map use `{"knots":[[1,0],[51,500000],[101,1500000]]}`. Each knot gives the one-based picture number and experimental microseconds. Include both ends and interpolate by frame within each segment. Record `source_frames` after subsampling and `duration_preserved` for transcoding. Verify timing independently of those descriptors. To include the final picture, supply the mapped terminal edge `experiment_end_us` in microseconds, strictly after its start.
+3. `experiment_time.mode` accepts `original`, `fixed`, `mapped` or `unknown`. Multiply playback elapsed time by `factor` for experimental elapsed time. For 100 fps acquisition played frame for frame at 25 fps, use 0.25. A per-picture mapping can use `{"experiment_us":[0,10000,30000],"source_frames":[1,2,4]}`. For a piecewise linear map use `{"knots":[[1,0],[51,500000],[101,1500000]]}`. Each knot gives the one-based picture number and experimental microseconds. Include both ends and interpolate by frame within each segment. Record `source_frames` after subsampling and `duration_preserved` for transcoding. Verify timing independently of those descriptors. To include the final picture, supply the mapped terminal edge `experiment_end_us` in microseconds, strictly after its start. Playback CFR describes file time. Capture is the acquisition rate. At 100 fps capture and 25 fps playback, one playback second represents 0.25 experiment seconds.
 4. Use `playback_time_s` for playback. When `attrs["time_available"]` is true, compute durations and speed with `analysis_time_s`. Choosing Unknown or lacking a usable clock leaves spatial results available and seconds blank. `rate_verified` describes playback evidence and `time_verified` describes experimental timing evidence. Neither is required for calculation. Inspect `assumed_cfr`, `assumed_original` and `fps_differs` in `time_diagnostics`. External `time_s` or `timestamp_s` columns may include optional `time_evidence`.
 5. Optionally supply `confirmed_fps,frame_origin,time_evidence,fps_override_reason` per manifest row. With any of these columns present, blank rows do not inherit batch clock settings. For documented original-speed CFR use `read_sqlite(path, assume_cfr=True, fps=25, frame_origin=1, time_evidence="Acquisition log confirms native 25 fps")`. An override reason is optional. Saved PTS take priority. Resolve conflicting fingerprints, dimensions, confirmed rates and frame numbering before analysis.
 6. Scale, Camera and Origin checkboxes record optional reviews and fingerprints in `geometry_review_states`. Analysis accepts unchecked settings. Review fields still applies when saving. Check for missing, duplicated and prematurely ending tracks. Missing observations do not count as rest. The inclusive window 1000–2500 has 1501 pictures and 1500 intervals.
+7. Estimated copies carry `geometry_timeline.frame_mapping = provisional`. The reader reports `time_diagnostics.provisional_frames`. Use the reconciled file for final analyses.
+8. A directed Origin sets `axes = origin_direction` and `origin_axis_rotation` in the 2D geometry contract. Coordinate components and bearings change with the axes. Source pixels and Euclidean distances stay unchanged.
 
 Review `point_valid` and the admission counts before computing metrics. Explicit exclusions, unregistered or unsupported geometry and duplicate identities split links. The pixel gap repair uses available time, a frame bound and a duration bound. Registered rows need individually verified geometry and the example retains their gaps. Set thresholds for each coordinate unit in `analysis_config.json` under `by_unit`.
 

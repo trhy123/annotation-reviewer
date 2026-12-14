@@ -905,7 +905,7 @@ class TrackingCanvasInteraction(QObject):
             if kind == QEvent.Type.MouseButtonPress:
                 ctrl.finish()
             return True
-        if event.button() != Qt.MouseButton.LeftButton or self.window.picking_marker_key:
+        if event.button() != Qt.MouseButton.LeftButton or self.window.picking_marker_key or self.window.canvas_pick:
             return False
         if hasattr(event, 'modifiers') and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             return self.tracking_input_active()

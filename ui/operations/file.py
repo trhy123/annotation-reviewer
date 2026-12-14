@@ -1643,6 +1643,8 @@ class OperationsFileMixin:
             self.update_info_events_table()
             self.update_window_title()
             self.statusBar().showMessage(tr('Loaded annotations: {v0} | {v1} {v2}', v0=(path.name), v1=(self.metadata_summary()), v2=(video_note)))
+            if (self.session.metadata.get('geometry_timeline') or {}).get('frame_mapping') == 'provisional':
+                QMessageBox.information(self, tr('Estimated frames'), tr('This copy uses estimated frame numbers. Reopen the original session for corrected positions.'))
             self.show_metadata_conflicts(resolved_meta, alternative_meta, annotation_meta, {**bout_record, **bout_meta})
             self.inspect_geometry_revision(path, scale_saved=scale_saved)
             QTimer.singleShot(250, lambda: self.schedule_recovery_snapshot("csv-loaded") if isValid(self) else None)
@@ -1851,6 +1853,7 @@ class OperationsFileMixin:
         self._box_selected_ranges = []
         if hasattr(self,'filter_controller'):
             self.filter_controller.reset_document()
+        self.end_canvas_pick()
         self.clear_marker_draft()
         self.anchor_a = self.anchor_b = None
         self._continuous_change_track_id = None
@@ -2478,11 +2481,20 @@ class OperationsFileMixin:
         from ui.preview_editing import editor
         if (preview := editor(self)) is not None:
             return preview.save()
-        if self.defer_until_picture_index("save_annotations_as" if save_as else "save_current_annotations"):
+        provisional = False
+        if getattr(self, 'video_index_pending', lambda: False)():
+            choice = self.picture_save_choice()
+            if choice == 'cancel':
+                return
+            if choice == 'copy':
+                save_as = True
+                provisional = self.video_index_pending()
+        action = "save_annotations_as" if save_as else "save_current_annotations"
+        if not provisional and self.defer_until_picture_index(action):
             return
         if not self.finish_tracking():
             return
-        if self.defer_until_picture_index("save_annotations_as" if save_as else "save_current_annotations"):
+        if not provisional and self.defer_until_picture_index(action):
             return
         has_annotation_source = bool(self.session.annotation_path or getattr(self.session, 'last_saved_path', None) or self.session.commands)
         if self.session.working_df.empty and not has_annotation_source:
@@ -2544,12 +2556,14 @@ class OperationsFileMixin:
         if target_only:
             suffix = f"{target_ranges[0][0]}_{target_ranges[0][1]}" if len(target_ranges) == 1 else "analysis_ranges"
             default_path = default_dir / f"{stem}_annotations_segment_{suffix}{stamp_suffix}.sqlite"
+        if provisional:
+            default_path = default_path.with_stem(default_path.stem + '_estimated')
         selected_filter = ""
         if not save_as and not target_only and previous and Path(previous).suffix.lower() in {'.sqlite', '.sqlite3', '.db'}:
             out_path = str(previous)
         else:
             filters = "SQLite result (*.sqlite)"
-            if save_as:
+            if save_as and not provisional:
                 filters += ";;Legacy CSV (*.csv);;Registered metric CSV (*.csv)"
             out_path, selected_filter = QFileDialog.getSaveFileName(self, tr("Save annotations"), str(default_path), tr(filters))
         if not out_path:
@@ -2560,6 +2574,9 @@ class OperationsFileMixin:
             out_path = str(Path(out_path).with_suffix('.csv'))
         elif Path(out_path).suffix.lower() not in {'.sqlite', '.sqlite3', '.db'}:
             out_path += '.sqlite'
+        if provisional and (csv_export or Path(out_path).exists()):
+            QMessageBox.warning(self, tr("Save failed"), tr("Choose a new SQLite filename for the estimated copy."))
+            return
         if self.session.is_geometry_revision_source(out_path):
             QMessageBox.warning(self, tr('Review Scale'), tr('Choose a separate file for the reviewed calibration.'))
             return
@@ -2627,6 +2644,8 @@ class OperationsFileMixin:
             from ui.time_review import timeline_for_save, review_states, track_warnings
             source_clock_fields = dict(geometry_timeline=timeline_for_save(self),
                                        geometry_review_states=review_states(self))
+            if provisional:
+                source_clock_fields['geometry_timeline']['frame_mapping'] = 'provisional'
             window_warning = track_warnings(saving_session, self.selected_track_ids)
             match_fields = self.saved_match_metadata()
             display_styles = self.remember_project_display_styles()
@@ -2638,11 +2657,11 @@ class OperationsFileMixin:
                 save_source.metadata = {**saving_session.metadata, PROJECT_DISPLAY_STYLE_KEY: display_styles}
             save_source._save_command_signatures = {}
             save_state = self.compact_save_check.checkState()
-            compact_save = csv_export or save_state == Qt.CheckState.Checked
+            compact_save = provisional or csv_export or save_state == Qt.CheckState.Checked
             history_entries = [] if compact_save else copy.deepcopy(self.history_entries_for_log())
             verification_fields = self.verification_keys()
             undo_state = (self.capture_saved_undo_state(copy_working=False)
-                          if save_state == Qt.CheckState.Unchecked and not (target_only or csv_export) else None)
+                          if save_state == Qt.CheckState.Unchecked and not (target_only or csv_export or provisional) else None)
             binding_model = copy.copy(self.manual_binding_model)
             for name in ('ignored_frames', 'manual_only_frames'):
                 setattr(binding_model, name, {key: set(values) for key, values in getattr(binding_model, name).items()})
@@ -2682,10 +2701,12 @@ class OperationsFileMixin:
             from matching.manual_binding_model import encode_ignored_frame_ranges
             save_gate.check()
             session_snapshot, save_token = save_source.prepare_save(
-                Path(out_path), history_entries=history_entries, force_full=target_only or csv_export,
+                Path(out_path), history_entries=history_entries, force_full=provisional or target_only or csv_export,
                 compact=compact_save, retain_commands=False,
             )
             save_gate.check()
+            if provisional:
+                session_snapshot.working_df.drop(columns=['_picture_refs'], errors='ignore', inplace=True)
             session_snapshot._verification_fields = verification_fields
             if undo_state is not None:
                 cow = int(pd.__version__.split('.')[0]) >= 3 or pd.options.mode.copy_on_write is True
@@ -2756,6 +2777,9 @@ class OperationsFileMixin:
                 return
             csv_out, log_out, metadata_out = result
             msg = f"Saved:\n{csv_out}" + (f"\n{log_out}" if log_out else "")
+            if provisional:
+                show_saved("Saved", msg + '\n' + tr("Estimated copy saved. Save again after indexing to keep corrected frames."))
+                return
             if window_warning:
                 msg += '\n' + window_warning
             if (not target_only and review_submission and getattr(self.session, 'review_queue_target', None) is review_target
@@ -2860,7 +2884,7 @@ class OperationsFileMixin:
 
         def on_finished(result: object) -> None:
             post_save["result"] = result
-            if (not target_only and not csv_export and not (review_target is not None and save_as)
+            if (not provisional and not target_only and not csv_export and not (review_target is not None and save_as)
                     and self.session is saving_session and getattr(self.session, '_document_generation', 0) == saving_document):
                 self.last_annotation_save_path = Path(result[0])
                 saving_session._save_command_signatures[save_token] = save_source._save_command_signatures[save_token]

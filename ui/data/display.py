@@ -53,7 +53,7 @@ from ui.file_picker import get_open_file_name
 
 
 DISPLAY_SETTINGS_GROUPS = ['Box', 'Trail before', 'Trail after', 'Trajectory picking',
-                           'Axis', 'Metric grid', 'Camera canvas', 'HUD', 'Overlay renderer',
+                           'Axis', 'Metric grid', 'View Geometry', 'HUD', 'Overlay renderer',
                            'Playback', 'Decoder', 'Color', 'Event types', 'Boutlist fields', 'Others']
 
 
@@ -88,7 +88,7 @@ def display_settings_group(key):
     if key.startswith('display/axis_'): return 'Axis'
     if key.startswith('display/metric_grid_'): return 'Metric grid'
     if key.startswith(('camera/', 'display/canvas_')) or key in ('display/camera_canvas_mode', 'display/camera_expanded_canvas'):
-        return 'Camera canvas'
+        return 'View Geometry'
     if key.startswith('decoder/') or key in ('playback/render_mode', 'playback/mpv_path', 'playback/libmpv_path'):
         return 'Decoder'
     if key.startswith('playback/'): return 'Playback'
@@ -595,7 +595,7 @@ class DataDisplayMixin:
         from ui.color_settings import ColorControls
         self.color_controls = ColorControls(self)
 
-        canvas_group = QGroupBox(tr("Camera canvas"))
+        canvas_group = QGroupBox(tr("View Geometry"))
         outer.insertWidget(outer.indexOf(self.hud_group),canvas_group)
         canvas_layout = QGridLayout(canvas_group)
         canvas_layout.setContentsMargins(6, 5, 6, 5)
@@ -622,6 +622,13 @@ class DataDisplayMixin:
         set_help(self.canvas_rotate_check, tr('Rotate the fixed canvas clockwise for display. Source pixels and measurement axes stay unchanged.'))
         canvas_layout.addWidget(self.canvas_rotate_check, 0, 2)
         canvas_layout.addWidget(self.canvas_angle_spin, 0, 3)
+        self.canvas_level_check = QCheckBox(tr('Align to Origin'))
+        canvas_layout.addWidget(self.canvas_level_check, 1, 0, 1, 2)
+        self.canvas_rectify_check = QCheckBox(tr('Rectify plane'))
+        canvas_layout.addWidget(self.canvas_rectify_check, 1, 2, 1, 2)
+        set_help(self.canvas_rectify_check, tr('Display the applied 2D calibration at equal scale in both directions on the fixed canvas.'))
+        self.canvas_rectify_check.toggled.connect(self.refresh_display)
+        self.canvas_level_check.toggled.connect(self.refresh_display)
         canvas_layout.setColumnStretch(4, 1)
         self.canvas_rotate_check.toggled.connect(self.refresh_display)
         self.canvas_angle_spin.valueChanged.connect(self.refresh_display)
@@ -1756,6 +1763,8 @@ class DataDisplayMixin:
         self.canvas_angle_spin.setValue(safe_float(value("display/canvas_angle", 0.), 0.))
         bool_items = [
             (self.canvas_rotate_check, "display/canvas_rotate", False),
+            (self.canvas_level_check, "display/canvas_level", False),
+            (self.canvas_rectify_check, "display/canvas_rectify", False),
             (self.ids_check, "display/show_ids", True),
             (self.track_labels_check, "display/show_labels", True),
             (self.track_ends_check, "display/show_track_ends", True),
@@ -2095,6 +2104,8 @@ class DataDisplayMixin:
         values = {
             "display/canvas_angle": self.canvas_angle_spin.value(),
             "display/canvas_rotate": int(self.canvas_rotate_check.isChecked()),
+            "display/canvas_level": int(self.canvas_level_check.isChecked()),
+            "display/canvas_rectify": int(self.canvas_rectify_check.isChecked()),
             "display/show_ids": int(self.ids_check.isChecked()),
             "display/show_labels": int(self.track_labels_check.isChecked()),
             "display/show_track_ends": int(self.track_ends_check.isChecked()),
@@ -2435,7 +2446,7 @@ class DataDisplayMixin:
             self.settings = restored
             try:
                 self.load_display_settings_from_ini()
-                if scope in ('All', 'Camera canvas'):
+                if scope in ('All', 'View Geometry'):
                     self.set_camera_marker_state(restored.value('camera/show_anchor', 1))
                     threshold = safe_int(restored.value('camera/threshold_px', 1), 1)
                     if threshold != self.camera_motion_threshold():
@@ -2554,7 +2565,7 @@ class DataDisplayMixin:
                 self.settings.remove(group)
         for key, value in values.items():
             self.settings.setValue(key, value)
-        if scope in ('All', 'Camera canvas'):
+        if scope in ('All', 'View Geometry'):
             self.settings.remove('camera/active_anchor')
         if scope in ('All', 'HUD'):
             for key in ('hud_font_size', 'hud_outline_width', 'hud_color', 'hud_outline_color'):
@@ -2851,10 +2862,13 @@ class DataDisplayMixin:
                 self.selection_arrow_always_check.blockSignals(False)
 
         expanded_canvas = self.camera_canvas_mode() == 'fixed_canvas'
-        self.canvas_rotate_check.setEnabled(expanded_canvas)
-        self.canvas_angle_spin.setEnabled(expanded_canvas and self.canvas_rotate_check.isChecked())
+        self.update_rectify_control()
+        self.canvas_level_check.setEnabled(expanded_canvas and (self.canvas_level_check.isChecked() or self.origin_canvas_angle() is not None))
+        manual = expanded_canvas and not self.canvas_level_check.isChecked()
+        self.canvas_rotate_check.setEnabled(manual)
+        self.canvas_angle_spin.setEnabled(manual and self.canvas_rotate_check.isChecked())
         if hasattr(self, "render_mode_combo"):
-            self.render_mode_combo.setEnabled(not expanded_canvas)
+            self.render_mode_combo.setEnabled(True)
         render_mode = self.render_mode_combo.currentText().strip().lower() if hasattr(self, "render_mode_combo") else "cpu_frames"
         mpv_gl = render_mode == "mpv_gl"
         backend = self.decoder_backend_combo.currentText().strip().lower() if hasattr(self, "decoder_backend_combo") else "opencv"
@@ -2895,7 +2909,7 @@ class DataDisplayMixin:
 
     def set_camera_canvas_mode(self, mode, *, refresh=True, force=False):
         if mode not in ('fixed_video', 'fixed_canvas'):
-            raise ValueError('Unknown Camera canvas mode')
+            raise ValueError('Unknown View Geometry mode')
         previous = self.camera_canvas_mode()
         self._camera_canvas_buttons.button(int(mode == 'fixed_canvas')).setChecked(True)
         if previous != mode or force:
@@ -2907,61 +2921,6 @@ class DataDisplayMixin:
     def camera_canvas_expand_changed(self) -> None:
         if not hasattr(self, "canvas"):
             return
-        expanded = self.camera_canvas_mode() == 'fixed_canvas'
-        current_mode = (
-            self.render_mode_combo.currentText().strip().lower()
-            if hasattr(self, "render_mode_combo")
-            else "cpu_frames"
-        )
-        loading = bool(getattr(self, "_loading_display_settings", False))
-        if expanded:
-            self._expanded_previous_renderer = None
-            if current_mode != "cpu_frames" and not loading:
-                answer = QMessageBox.question(
-                    self,
-                    tr("Fixed canvas requires cpu_frames"),
-                    tr("Fixed canvas cannot share mpv's native video surface.\n\n"
-                    "Switch the renderer to cpu_frames and use the OpenGL PBO/warp path?"),
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.Yes,
-                )
-                if answer != QMessageBox.StandardButton.Yes:
-                    self.set_camera_canvas_mode('fixed_video', refresh=False)
-                    self.sync_display_control_states()
-                    return
-                self._expanded_previous_renderer = current_mode
-            self.stop_mpv_gl_player()
-            if hasattr(self, "render_mode_combo"):
-                self.render_mode_combo.blockSignals(True)
-                self.render_mode_combo.setCurrentText("cpu_frames")
-                self.render_mode_combo.blockSignals(False)
-            self.canvas.set_native_video_mode(False)
-            self.show_canvas_surface()
-        else:
-            switch_to_mpv = False
-            if (current_mode == "cpu_frames" and not loading and self.session.video_path is not None
-                    and getattr(self, '_expanded_previous_renderer', None) is not None
-                    and not self.reverse_play_check.isChecked()):
-                answer = QMessageBox.question(
-                    self,
-                    tr("Keep cpu_frames renderer?"),
-                    tr("Switched to Fixed video.\n\n"
-                    "Keep using the cpu_frames renderer?"),
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.Yes,
-                )
-                switch_to_mpv = answer == QMessageBox.StandardButton.No
-                if not switch_to_mpv:
-                    self._reverse_previous_renderer = None
-            self._expanded_previous_renderer = None
-            if switch_to_mpv and hasattr(self, "render_mode_combo"):
-                self.render_mode_combo.blockSignals(True)
-                self.render_mode_combo.setCurrentText("mpv_gl")
-                self.render_mode_combo.blockSignals(False)
-                self.apply_render_mode(restart=True)
-            elif loading:
-                self.apply_render_mode(restart=True)
-        self.sync_display_control_states()
         self.refresh_display()
 
     def refresh_display(self, *_args) -> None:

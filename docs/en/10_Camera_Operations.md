@@ -149,14 +149,14 @@ After editing Anchors, models or parameters, inspect the resolved model and grid
 
 ## 10.5 Canvas display, Grid and Scale binding
 
-In Display → Camera canvas choose one:
+In Display → View Geometry choose one:
 
 - **Fixed video** keeps the original video fixed in the viewer; Axis, Grid and references follow the background. Useful for inspecting original imagery.
 - **Fixed canvas** uses a common expanded canvas to stabilize the background while video moves. Useful for arena-relative motion.
 
-Select Fixed canvas in Display → Camera canvas, then enable **Rotate**. Positive angles rotate clockwise. The image and overlays share a display transform, inverted for picking. Rotation uses `cpu_frames` and preserves source boxes, keypoints and measurement axes.
+Select **Fixed canvas** in Display → View Geometry. **Rotate** turns the picture clockwise for positive angles. **Align to Origin** points the Origin +X arrow to the right. The video, grid and overlays move together. Picking maps back to original pixels. Both `cpu_frames` and `mpv_gl` support the fixed canvas.
 
-Both use the same source coordinates and registration. View zoom/panning changes display; dragging Anchors changes registration. Padding outside the source image adds no captured imagery. With Render set to mpv_gl, selecting Fixed canvas prompts a switch to cpu_frames so video pictures can be transformed. This does not prohibit OpenGL overlay rendering.
+**Rectify plane** displays the applied 2D calibration with the same pixels per centimetre in both directions. A measured square on the calibrated plane appears square. Local field uses the invertible part of the saved domain. Unsupported pixels stay black. A 1D ruler cannot define the transverse scale, so this control is disabled. Rectification applies to the displayed and exported view. Source annotations, physical coordinates and registration stay unchanged. Zoom and pan affect viewing only.
 
 Grid requires a valid Scale and a valid mapping from the current picture to its defining plane. Merely changing a Camera model label should not erase a completed physical mapping defined wholly in one source picture: that pixel-to-cm mapping still belongs to the same immutable picture; Camera changes how to reach it. Rulers assembled from several source pictures, or with uncertain binding, must be re-registered from originals.
 

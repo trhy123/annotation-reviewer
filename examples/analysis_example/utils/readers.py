@@ -238,7 +238,7 @@ def normalize_rows(df, metadata, source_format, source_path, *, assume_cfr=False
         diagnostics['effective_basis'] = time_basis
         if assume_cfr:
             diagnostics['ignored_override'] = 'explicit_timestamp_column'
-        time_verified = bool(evidence)
+        time_verified = bool(evidence) and not diagnostics.get("provisional_frames")
         time_available = bool(out['time_s'].notna().any())
         diagnostics['assumed_cfr'] = False
     else:

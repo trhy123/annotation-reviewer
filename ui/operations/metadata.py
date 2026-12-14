@@ -672,7 +672,8 @@ class OperationsMetadataMixin:
                 continue
             if start > end:
                 start, end = end, start
-            events.append({"type": event_type, "start": int(start), "end": int(end)})
+            events.append({"type": event_type, "start": int(start), "end": int(end),
+                           **({"note": str(event["note"])} if event.get("note") else {})})
         events.sort(
             key=lambda event: (
                 int(event["start"]),
@@ -1108,6 +1109,8 @@ class OperationsMetadataMixin:
             if start > end:
                 start, end = end, start
             record = {"type": event_type, "start": start, "end": end}
+            if event.get("note"):
+                record["note"] = str(event["note"])
             normalized.append(record)
             normalized_by_index[index] = record
         normalized.sort(
@@ -1123,10 +1126,10 @@ class OperationsMetadataMixin:
         from collections import Counter
         definitions = self.event_type_map()
         def changed(items, other):
-            counts = Counter((event["type"],event["start"],event["end"]) for event in other)
+            counts = Counter((event["type"],event["start"],event["end"],event.get("note", "")) for event in other)
             result = []
             for event in items:
-                key = event["type"],event["start"],event["end"]
+                key = event["type"],event["start"],event["end"],event.get("note", "")
                 if counts[key]:
                     counts[key] -= 1
                 else:
@@ -1194,9 +1197,18 @@ class OperationsMetadataMixin:
             table.setItem(0, column, type_item)
             frame_text = str(event["start"]) if event["start"] == event["end"] else f"{event['start']}-{event['end']}"
             table.setItem(1, column, QTableWidgetItem(frame_text))
+            note = QTableWidgetItem(event.get("note", ""))
+            note.setToolTip(note.text() or tr("Click to pick a box or marker. Double-click to type a note."))
+            table.setItem(2, column, note)
             table.setColumnWidth(column, table._shared_column_width)
         table.blockSignals(False)
         self.select_info_event_columns(preserve_columns)
+        if self.canvas_pick and self.canvas_pick[0] == 'event':
+            _, column, event = self.canvas_pick
+            if column < len(events) and events[column] == event:
+                self.paint_pick_cell(True)
+            else:
+                self.end_canvas_pick()
         self.info_event_selection_changed()
         self._info_event_center_key = None
         self.update_info_event_focus(center=False)
@@ -1276,6 +1288,15 @@ class OperationsMetadataMixin:
         if not (0 <= int(column) < len(events)):
             return
         event = events[int(column)]
+        if _row == 2:
+            target = ('event', column, event)
+            if self.canvas_pick == target:
+                self.end_canvas_pick()
+            elif self.prepare_for_annotation_edit():
+                self.select_info_event_columns([column])
+                self.start_canvas_pick(target, tr("Pick an ID box or marker for the note. Esc cancels."))
+            return
+        self.end_canvas_pick()
         combo_index = self.info_event_type_combo.findData(event["type"])
         if combo_index >= 0:
             self.info_event_type_combo.blockSignals(True)
@@ -1285,8 +1306,16 @@ class OperationsMetadataMixin:
     def info_event_cell_double_clicked(self, row: int, column: int) -> None:
         events=self.normalized_info_events()
         if 0 <= column < len(events):
+            self.end_canvas_pick()
             self.select_info_event_columns([column])
             event=events[column]
+            if row == 2:
+                from PySide6.QtWidgets import QInputDialog
+                text, accepted = QInputDialog.getText(self, tr('Events'), tr('Note:'), text=event.get('note', ''))
+                if accepted and self.normalized_info_events() == events:
+                    event['note'] = text
+                    self.commit_info_events(events, note="Edit event note", edited_indices=(column,))
+                return
             target=max(int(event["start"]),min(int(self.current_frame),int(event["end"])))
             self.sync_video_to_frame(target,update_panels=True)
 
@@ -1315,6 +1344,9 @@ class OperationsMetadataMixin:
                 self.update_info_events_table(preserve_columns=[column])
                 return
             events[column]["type"] = event_type
+        elif item.row() == 2:
+            self.end_canvas_pick()
+            events[column]["note"] = item.text()
         else:
             try:
                 ranges = self.session.make_ranges(
@@ -1344,21 +1376,21 @@ class OperationsMetadataMixin:
     def set_selected_info_event_boundary(self, which: str) -> None:
         columns = self.selected_info_event_columns()
         events = self.normalized_info_events()
-        selected_keys: list[tuple[str, int, int]] = []
+        selected_keys: list[tuple[str, int, int, str]] = []
         if not columns:
             event_type = str(self.info_event_type_combo.currentData() or '')
             if not event_type:
                 return
             event = {"type": event_type, "start": int(self.current_frame), "end": int(self.current_frame)}
             events.append(event)
-            selected_keys.append((event_type, int(self.current_frame), int(self.current_frame)))
+            selected_keys.append((event_type, int(self.current_frame), int(self.current_frame), ""))
         else:
             for column in columns:
                 if 0 <= column < len(events):
                     events[column][which] = int(self.current_frame)
                     start = min(int(events[column]["start"]), int(events[column]["end"]))
                     end = max(int(events[column]["start"]), int(events[column]["end"]))
-                    selected_keys.append((str(events[column]["type"]), start, end))
+                    selected_keys.append((str(events[column]["type"]), start, end, events[column].get("note", "")))
         if not self.commit_info_events(events, note=f"Set information event {which}", edited_indices=columns):
             return
         if which == "end":
@@ -1368,7 +1400,7 @@ class OperationsMetadataMixin:
         remaining = list(selected_keys)
         selected_columns: list[int] = []
         for column, event in enumerate(normalized):
-            key = (str(event["type"]), int(event["start"]), int(event["end"]))
+            key = (str(event["type"]), int(event["start"]), int(event["end"]), event.get("note", ""))
             if key in remaining:
                 selected_columns.append(column)
                 remaining.remove(key)

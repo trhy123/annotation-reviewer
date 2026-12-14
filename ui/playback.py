@@ -523,10 +523,14 @@ class PlaybackMixin:
     def native_preview_options(self, path):
         from media.color import mpv_color_options
         from media.decoding import video_color_metadata
-        from media.gpu import mpv_device_options
+        from media.gpu import mpv_device_options, software_opengl
         info = video_color_metadata(path, resolve_ffprobe_executable(self.decoder_ffprobe_edit.text(), self.decoder_ffmpeg_edit.text()))
         options = {**mpv_color_options(stream=info),
                    **mpv_device_options(self.native_hwaccel_combo.currentText(), self.decoder_device_value(native=True))}
+        if software_opengl(getattr(self.canvas, "render_gpu_name", "")):
+            # The multipass libmpv shader can yield an empty video FBO on
+            # software OpenGL even with a correctly decoded, identified frame.
+            options["gpu-dumb-mode"] = "yes"
         if options.get("vf", "").startswith("lavfi="):
             options["hwdec"] = {"auto-safe":"auto-copy-safe", "videotoolbox":"videotoolbox-copy"}.get(options["hwdec"], options["hwdec"])
         return options

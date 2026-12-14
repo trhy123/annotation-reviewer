@@ -68,7 +68,6 @@ class Frame_PresenterMixin:
             and frame_override is None
             and self.native_playback_enabled()
             and self.mpv_available
-            and not self.camera_expanded_canvas_enabled()
         )
         if (frame_override is None and not native and isinstance(self.cap,OrdinalVideoCapture)
                 and frame_id not in self.frame_cache
@@ -81,9 +80,6 @@ class Frame_PresenterMixin:
                 source='ordinal-navigation',sync_native=False,
                 return_state=PlaybackState.PLAYING if self.playback_is_running() else PlaybackState.PAUSED)
             return
-        if self.camera_expanded_canvas_enabled() and getattr(self.canvas, "native_video_mode", False):
-            self.canvas.set_native_video_mode(False)
-            self.show_canvas_surface()
         frame = (
             np.ascontiguousarray(frame_override)
             if frame_override is not None
@@ -93,10 +89,13 @@ class Frame_PresenterMixin:
         self.current_frame = frame_id
         pending_index = self.video_index_pending()
         book = get_video_timeline(self.session.video_path) if pending_index else None
-        picture_known = book is not None and book.preview_picture_known(frame_id)
-        self.canvas.overlay_display_enabled = not pending_index or picture_known
-        if pending_index and not picture_known:
+        if pending_index:
+            self.update_index_interface()
+        self.canvas.overlay_display_enabled = not pending_index or self.preview_frame_editable(book)
+        if not self.canvas.overlay_display_enabled:
             self.canvas.clear_gl_overlay()
+            self.canvas.local_view = None
+            self.canvas.set_coordinate_transform(None)
             self.canvas.overlay_frame_id = frame_id
             if native:
                 self.canvas.set_video_dimensions(int(self.session.width or 1), int(self.session.height or 1))
@@ -111,8 +110,6 @@ class Frame_PresenterMixin:
             self.sync_camera_motion_table_current_key(center=True)
         if self.active_manual_track_name and any(str(name) == str(self.active_manual_track_name) and frame == frame_id for name, frame, _order in self.selected_manual_keys):
             self.active_manual_frame = int(frame_id)
-        if native:
-            self.canvas.set_video_dimensions(int(self.session.width or 1), int(self.session.height or 1))
         if frame is not None or native or annotation_only:
             playing = self.playback_is_running() and not update_panels
             revision = int(self._annotation_revision)
@@ -135,7 +132,7 @@ class Frame_PresenterMixin:
             gl_path = bool(self.opengl_overlay_requested())
             gl_video = self.opengl_video_requested() or (force_gl_video and not self.overlay_gl_disabled_for_session)
             expanded_canvas = self.camera_expanded_canvas_enabled()
-            expanded_gl_video = expanded_canvas and gl_video
+            expanded_gl_video = expanded_canvas and (gl_video or self.canvas.native_video_mode)
             if profile_on and gl_path:
                 jit_signature = (
                     int(revision),
@@ -330,6 +327,17 @@ class Frame_PresenterMixin:
                 w, h = self.session.annotation_view_size()
                 video_info['scale_content'] = transform_points_homography([[0,0],[w,0],[w,h],[0,h]], camera_canvas_matrix)
             self.canvas.set_coordinate_transform(camera_canvas_matrix)
+            geometry = self.camera_canvas_geometry(frame_id=frame_id) if camera_canvas_matrix is not None else None
+            self.canvas.local_view = geometry.get('local_view') if geometry else None
+            if self.canvas.native_video_mode:
+                source_size = (self.session.width, self.session.height)
+                texture_size = source_size if geometry else None
+                if self.canvas.mpv_source_size != texture_size:
+                    self.canvas.mpv_source_size = texture_size
+                    self.sync_player_view_to_canvas()
+            if native:
+                self.canvas.set_video_dimensions(*((geometry['width'], geometry['height'])
+                                                   if geometry else (self.session.width, self.session.height)))
             if annotation_only:
                 source_size = annotation_size if self.session.width > 0 and self.session.height > 0 else None
                 self.canvas.set_annotation_canvas((video_info['width'], video_info['height']), source_size)
@@ -340,7 +348,7 @@ class Frame_PresenterMixin:
             # trails in the picture when switching to an OpenGL overlay.
             profile_mark("trail")
             geometry_rasterized = False
-            if not gl_path and not expanded_gl_video and frame is not None and not self.canvas_rotation():
+            if not gl_path and not expanded_gl_video and frame is not None and not self.canvas_rotation() and self.rectified_scale() is None:
                 try:
                     frame, geometry_rasterized = self.preview_rasterize_geometry(
                         frame,

@@ -118,8 +118,9 @@ def show_time_review(window):
     rate = QLineEdit(str(confirmation.get('fps_fraction', confirmation.get('fps', ''))))
     rate.setPlaceholderText(tr('Blank uses the video frame rate'))
     rate.setEnabled(not (clock.get('pts_us') or clock.get('decoded_fps')))
-    layout.addRow(QLabel(tr('CFR (fps):')), rate)
+    layout.addRow(QLabel(tr('Playback CFR (fps):')), rate)
     capture = QLineEdit(str(previous.get('capture_fps', '')))
+    capture.setToolTip(tr('Acquisition rate. Recording at 100 fps and playing at 25 fps means 0.25 experiment seconds per playback second.'))
     layout.addRow(QLabel(tr('Capture (fps):')), capture)
     factor = QLineEdit(str(previous.get('factor', '')))
     factor.setPlaceholderText(tr('Experiment seconds / playback seconds'))
@@ -178,7 +179,7 @@ def show_time_review(window):
             if capture.isEnabled():
                 if capture.text().strip():
                     policy['capture_fps'] = float(capture.text())
-                playback = float((data.get('cfr_confirmation') or {}).get('fps') or data['fps'])
+                playback = resolve_analysis_timeline(dict(geometry_timeline=data))['fps']
                 policy['factor'] = float(factor.text()) if factor.text().strip() else playback / float(capture.text())
             if mapping.isEnabled() and mapping.toPlainText().strip():
                 extra = json.loads(mapping.toPlainText())

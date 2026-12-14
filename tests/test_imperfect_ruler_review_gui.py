@@ -127,6 +127,22 @@ class ImperfectRulerReviewTests(unittest.TestCase):
         self.assertAlmostEqual(bar['guide'][1][0], 100.)
         self.assertAlmostEqual(bar['guide'][1][1], 100. + (600**2 + 10**2)**.5)
         self.assertEqual(w.scale_pending_bars[1]['points'][1], [110., 700.])
+        w.scale_selected_lines = []
+        w.refresh_scale_bar_overlay()
+        self.assertTrue(all(b['angle_guide'] and b['guide'] for b in w.canvas.scale_bar_overlay))
+
+    def test_metric_bar_angle_hint_uses_the_selected_homography(self):
+        w = self.window
+        lines = [dict(id='L3', points=[[0., 0.], [100., 0.]]),
+                 dict(id='L5', points=[[0., 0.], [6., 100.]], role='metric_ruler')]
+        pair = dict(type='angle', line_a='L3', line_b='L5', deg=90.)
+        matrix = [[1., -.04, 0.], [0., 1., 0.], [0., .001, 1.]]
+        diagnostics = dict(selected_model='homography', candidates=dict(homography=dict(
+            angle_residuals=[dict(pair, expected_deg=90., severity='warning')])))
+        cal = dict(type='homography', matrix_px_to_cm=matrix, mean=1.)
+        guide = w.scale_constraint_guide(lines[1], lines, [pair], cal, diagnostics)
+        self.assertAlmostEqual(guide[1][0]/guide[1][1], .04)
+        self.assertEqual(lines[1]['points'][1], [6., 100.])
 
     def test_directional_angle_conflict_highlights_both_bars_and_translates(self):
         from app.i18n import install
@@ -143,5 +159,7 @@ class ImperfectRulerReviewTests(unittest.TestCase):
         with patch.object(dialog, 'recalculate') as solve:
             install(self.app, 'zh_CN')
             self.assertIn('检查两条方向棒', dialog.diagnostics.toPlainText())
+            from ui.geometry_diagnostics import geometry_issue_text
+            self.assertEqual(geometry_issue_text('some_rulers_not_independently_validated'), '部分标尺无法独立验证')
             solve.assert_not_called()
         dialog.reject()

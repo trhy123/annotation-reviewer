@@ -140,7 +140,7 @@ Existing `[id_groups]` are preserved where possible, and new classes are appende
 
 **Language** defaults to **English**, with **简体中文** (Simplified Chinese) also available. The change applies immediately to existing windows, tooltips, and status text, retaining the current document, selection, and editing drafts. Use **Save settings** for Others or All to retain the choice for the next run. It does not translate or rewrite user-entered classes, IDs, paths, notes, or annotation data. Verification-list titles, buttons, column names, and built-in statuses follow the same language setting, while internal CSV values remain unchanged.
 
-**Theme**, beside Language, selects Follow system (default), Light, or Dark for this application. It applies immediately; save Others or All to retain it. Classes appears before UI size in this group. Axis, Metric grid, and Camera canvas are between Trajectory picking and HUD.
+**Theme**, beside Language, selects Follow system (default), Light, or Dark for this application. It applies immediately; save Others or All to retain it. Classes appears before UI size in this group. Axis, Metric grid, and View Geometry are between Trajectory picking and HUD.
 
 The bottom-left **Frame: / Time:** selector changes the navigation input, total display, and timeline ticks together. The choice is saved/reset with Others or All (`ui/timeline_units`); it does not change the integer frame numbers used in annotations and edit ranges.
 

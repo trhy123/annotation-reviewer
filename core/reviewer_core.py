@@ -988,6 +988,7 @@ class AnnotationSession:
                 "type": str(event.get("type", "")).strip(),
                 "start": int(safe_int(event.get("start"), 1) or 1),
                 "end": int(safe_int(event.get("end"), 1) or 1),
+                **({"note": str(event["note"])} if event.get("note") else {}),
             }
             for event in list(raw_events or [])
             if isinstance(event, dict) and str(event.get("type", "")).strip()
@@ -1680,7 +1681,8 @@ class AnnotationSession:
                     continue
                 if start > end:
                     start, end = end, start
-                events.append({"type": event_type, "start": int(start), "end": int(end)})
+                events.append({"type": event_type, "start": int(start), "end": int(end),
+                               **({"note": str(event["note"])} if event.get("note") else {})})
             self.working_info_events = events
             return out
         return out

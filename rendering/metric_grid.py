@@ -41,6 +41,7 @@ def _grid_path_for_polygon(grid, polygon):
     return metric_grid_path(grid_polylines(
         grid['calibration'], width, height, origin_px=grid['origin'], grid_cm=grid['spacing'],
         samples=grid['samples'], pixel_corners=polygon, scope=grid.get('scope', 'canvas'),
+        axis_rotation=grid.get('axis_rotation'),
     ))
 
 
@@ -112,7 +113,7 @@ def _clip_axis(line, polygon):
     return (*points[along.argmin()], *points[along.argmax()])
 
 
-def metric_axis_geometry(calibration, origin, transform, rect, choose_step, tick_half, *, scope='canvas'):
+def metric_axis_geometry(calibration, origin, transform, rect, choose_step, tick_half, *, scope='canvas', axis_rotation=None):
     """Project the axes and their ticks from the same plane as the metric grid."""
     ox, oy = origin
     try:
@@ -135,9 +136,21 @@ def metric_axis_geometry(calibration, origin, transform, rect, choose_step, tick
             step = choose_step(scale)
     plane = planar_calibration_matrix(calibration)
     corners = np.asarray(_rect_corners(rect))
+    if axis_rotation is not None:
+        if plane is None:
+            # Local fields do not have a global affine map. Use the tangent at Origin for the axes.
+            from core.scale_calibration import pixels_to_metric
+            plane = np.eye(3)
+            if calibration is not None:
+                delta = pixels_to_metric(calibration, np.asarray(origin) + .01*np.eye(2), origin_px=origin)
+                if not np.isfinite(delta).all():
+                    return [], []
+                plane[:2, :2] = delta.T / .01
+        plane = plane.copy()
+        plane[:2] = np.asarray(axis_rotation) @ plane[:2]
     if plane is not None:
         version = calibration.get('geometry_engine_version') if isinstance(calibration, dict) else None
-        y_sign = 1 if version in {RULER_PLANE, PLANAR_SCALE, UNIFORM_SCALE} else -1
+        y_sign = 1 if axis_rotation is not None or version in {RULER_PLANE, PLANAR_SCALE, UNIFORM_SCALE} else -1
         visible = grid_display_polygon(calibration, visible, origin, scope)
         if len(visible) < 3:
             return [], []

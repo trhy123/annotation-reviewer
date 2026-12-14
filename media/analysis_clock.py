@@ -145,15 +145,18 @@ def resolve_analysis_timeline(metadata, camera_review=None, *, confirmed_cfr_fps
     mode = policy.get('mode', 'unknown')
     if mode not in ('unknown', 'original', 'fixed', 'mapped'):
         raise ValueError('Unknown experiment time mode.')
+    provisional = any(clock.get('frame_mapping') == 'provisional' for clock in clocks)
+    if provisional:
+        timeline['frame_mapping'] = 'provisional'
     saved = (policies[0].get('evidence') if policies else None) or (confirmations[0][1]['evidence'] if confirmations else '')
     verified = timestamp_source in ('pts', 'decoded_cfr', 'user_confirmed_cfr')
     available = mode == 'mapped' or (mode in ('original', 'fixed') and (verified or fps > 0))
     proof = bool((policy.get('evidence') or '').strip())
     timeline.update(fps=fps, timestamp_source=timestamp_source, rate_verified=verified,
                     experiment_available=available,
-                    experiment_verified=available and proof and (verified or mode == 'mapped'),
+                    experiment_verified=not provisional and available and proof and (verified or mode == 'mapped'),
                     experiment_time=policy,
-                    time_diagnostics=dict(nominal_fps=nominal if nominal > 0 else None,
+                    time_diagnostics=dict(provisional_frames=provisional, nominal_fps=nominal if nominal > 0 else None,
                         caller_fps=confirmed_cfr_fps, caller_evidence=supplied, saved_evidence=saved,
                         assumed_cfr=timestamp_source == 'fps_derived',
                         assumed_original=policy.get('source') == 'default',

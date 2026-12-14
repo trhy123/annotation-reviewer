@@ -63,7 +63,12 @@ class VideoTimeline:
         with self.lock:
             if self.active:
                 return {'ordinal': frame}
-            return dict(self.identities.get(frame, {'seconds': (frame-1)/self.fps, 'boundary': True}))
+            ref = self.identities.get(frame)
+            if ref is None:
+                if self.indexed_seconds(frame) is not None:
+                    return {'ordinal': frame}
+                return {'seconds': (frame-1)/self.fps, 'boundary': True}
+            return dict(ref)
 
     def mapper(self, index):
         return PictureMapper(index)
@@ -89,6 +94,11 @@ class VideoTimeline:
         if getattr(self.future, "partial_valid", False) and 1 <= frame <= size:
             return raw[frame-1]-raw[0]
         return None
+
+    def can_edit(self, frame):
+        # A decoded ordinal, measured timestamp or nominal boundary can be replayed.
+        # A decoder that explicitly failed to identify the picture must not be guessed.
+        return 'unresolved' not in self.reference(frame)
 
     def preview_picture_known(self, frame):
         with self.lock:
@@ -167,7 +177,8 @@ def begin_video_timeline(path, fps, future):
 
 
 _FRAME_KEYS = {'frame_a', 'frame_b', 'frame', 'start_frame', 'end_frame', 'capture_frame', 'template_frame',
-               'analysis_start_frame', 'analysis_end_frame', 'from_frame', 'to_frame'}
+               'analysis_start_frame', 'analysis_end_frame', 'source_observation_frame', 'from_frame', 'to_frame',
+               'placement_frame', 'created_frame', 'last_edited_frame'}
 _RANGE_KEYS = {'ranges', 'gap_ranges', 'curve_ranges'}
 
 
@@ -185,7 +196,7 @@ def picture_fields(value, path=(), parent=''):
         if path and _reference_list(value.get('_picture_refs')):
             return
         for key, child in value.items():
-            if key.startswith('_picture'):
+            if key.startswith('_picture') or key == 'geometry_change':
                 continue
             loc = path+(key,)
             if key in _FRAME_KEYS or (key in {'start', 'end'} and parent == 'events'):
@@ -227,9 +238,42 @@ def capture_picture_refs(params, timeline):
 def capture_command_pictures(session, command):
     timeline = get_video_timeline(getattr(session, 'video_path', None))
     # Imported detector output already counts decoded pictures independently.
-    if command.params.get('import_source_csv'):
+    params = command.params
+    if params.get('import_source_csv') or _reference_list(params.get('_picture_refs')):
         return
-    capture_picture_refs(command.params, timeline)
+    capture_picture_refs(params, timeline)
+    if not params.get('_picture_refs') or command.op not in ('set_info_events', 'set_info_points', 'set_scale_calibration'):
+        return
+    # Metadata commands contain the whole table. Editing a note or endpoint
+    # must not re-stamp unchanged observations with the current seek position.
+    if command.op == 'set_info_events':
+        previous = session.working_info_events
+        retained = {}
+        for i, event in enumerate(params['events']):
+            old = next((a for a, b in params.get('_event_replacements', ()) if b == event), event)
+            if old in previous:
+                j = previous.index(old)
+                for field in ('start', 'end'):
+                    if old[field] == event[field]:
+                        retained[('events', i, field)] = ('events', j, field)
+        prior = next((c.params for c in reversed(session.commands) if c.op == command.op), {})
+    else:
+        scale = command.op == 'set_scale_calibration'
+        previous = {'scale_calibration': session.scale_calibration} if scale else {'values': session.working_info_points}
+        old_fields = dict(picture_fields(previous))
+        retained = {path: path for path, frame in picture_fields(params) if old_fields.get(path) == frame}
+        prior = next((c.params for c in reversed(session.commands) if c.op == command.op
+                      and (scale or 'markers' in c.params.get('values', {}))), {})
+    frozen = {tuple(path): ref for path, ref in prior.get('_picture_refs', ())}
+    refs = []
+    for path, ref in params['_picture_refs']:
+        old_path = retained.get(tuple(path))
+        if old_path is not None:
+            if old_path not in frozen:
+                continue  # Existing decoded ordinal.
+            ref = frozen[old_path]
+        refs.append((path, ref))
+    params['_picture_refs'] = refs
 
 
 def has_picture_refs(value):
@@ -255,7 +299,17 @@ def resolve_picture_refs(params, mapper):
     result = copy.deepcopy(params)
     refs = _reference_list(result.pop('_picture_refs', None))
     for path, ref in refs:
-        result = _replace_at(result, path, mapper(ref))
+        frame = mapper(ref)
+        result = _replace_at(result, path, frame)
+        if path[-1] in ('source_observation_frame', 'created_frame') and mapper.index.seekable:
+            observed = result
+            for part in path[:-1]:
+                observed = observed[part]
+            timestamp = round(mapper.index.pts[frame-1] * 1e6)
+            if path[-1] == 'created_frame':
+                observed['created_timestamp_us'] = timestamp
+            else:
+                observed.update(source_observation_pts=timestamp, timestamp_source='pts')
     def children(value):
         if isinstance(value, dict):
             if '_picture_refs' in value:

@@ -28,7 +28,13 @@ class SeekSliderReviewRangeTests(unittest.TestCase):
         slider=SeekSlider();slider.resize(1600,70);slider.setRange(1,10000)
         wide=[(frame,text) for frame,text,major in slider.axis_ticks() if text and frame>1]
         self.assertTrue(wide)
-        self.assertTrue(all(frame%1000==0 and text==str(frame) for frame,text in wide))
+        # The font determines how many labels fit. Check a round major step
+        # and its multiples independently of the host's DPI and font family.
+        step = wide[0][0]
+        self.assertIn(str(step).rstrip('0'), ('1', '2', '5'))
+        self.assertTrue(all(frame == i*step and text == str(frame) for i,(frame,text) in enumerate(wide,1)))
+        width = slider.fontMetrics().horizontalAdvance('10000')
+        self.assertGreaterEqual(slider.x_for_frame(2*step)-slider.x_for_frame(step), width)
         slider.resize(300,70)
         narrow=[(frame,text) for frame,text,major in slider.axis_ticks() if text and frame>1]
         self.assertLess(len(narrow),len(wide))

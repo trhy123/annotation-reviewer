@@ -73,7 +73,8 @@ class RestoreItem:
     def description(self):
         def text(value):
             if self.field == "info_events" and value is not None:
-                return f"{value['type']} · {value['start']}–{value['end']}"
+                note = f" · {value['note']}" if value.get("note") else ""
+                return f"{value['type']} · {value['start']}–{value['end']}" + note
             if self.field == "camera_anchor_keyframes":
                 if isinstance(value, bool):
                     return tr("Present") if value else "—"
@@ -94,7 +95,7 @@ def marker_values(metadata):
 
 
 def event_identity(event):
-    return event["type"], event["start"], event["end"]
+    return (event["type"], event["start"], event["end"]) + ((event["note"],) if event.get("note") else ())
 
 
 def event_differences(before, after, operations):
@@ -130,7 +131,7 @@ def event_differences(before, after, operations):
             origins[target].append(origin)
 
     def record(identity):
-        return dict(zip(("type", "start", "end"), identity)) if identity is not None else None
+        return dict(zip(("type", "start", "end", "note"), identity)) if identity is not None else None
 
     # Only trust a pairing if both endpoints still exist on its corresponding
     # side of the saved/current comparison.

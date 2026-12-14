@@ -279,6 +279,10 @@ class InputMixin:
         return widget.objectName() or widget.__class__.__name__
 
     def canvas_view_values_for_mpv(self) -> tuple[float, float, float]:
+        if self.canvas.mpv_source_size:
+            # The retained source texture is unscaled. The shared draw rect
+            # applies pan and zoom exactly once to the picture and overlays.
+            return 0., 0., 0.
         zoom_value = max(-4.0, min(4.0, math.log(max(0.05, float(self.canvas.zoom)), 2.0)))
         self.canvas._update_rects()
         draw_w = max(1.0, float(self.canvas._draw_rect.width() or self.canvas.width() or 1))
@@ -359,6 +363,7 @@ class InputMixin:
             return False
         self.id_pick_mode = False
         self.id_pick_first = None
+        self.end_canvas_pick()
         self.clear_marker_draft()
         self.setting_camera_motion_anchor = False
         self.clear_camera_anchor_selection(refresh=False)

@@ -1959,7 +1959,7 @@ def _validate_plane_rulers(model, lengths, angles, lines, weights, support, seed
     is conservative review evidence, not a calibrated confidence interval.
     """
     ids = sorted({row['line_id'] for row in lengths} | {c[key] for c in angles for key in ('line_a', 'line_b')})
-    length_rows, angle_rows, rulers, invalid = [], [], [], 0
+    length_rows, angle_rows, rulers, invalid = [], [], [], []
     skipped, uncertain = [], []
     if len(ids) > 12:
         ids = [ids[i] for i in np.linspace(0, len(ids) - 1, 12, dtype=int)]
@@ -1989,18 +1989,18 @@ def _validate_plane_rulers(model, lengths, angles, lines, weights, support, seed
             fitted = _lm_fit(model, train, train_angles, lines, seed, weights=train_weights)
             if (not fitted['converged']
                     or _condition_label(fitted['condition'], fitted['rank'], required) not in ('Good', 'Weak')):
-                invalid += 1
+                invalid.append(ruler)
                 continue
             matrix = fitted['matrix']
             design = _finite_difference_jacobian(fitted['params'], model, train, train_angles, lines) * train_weights[:, None]
         if not _same_projection_branch(matrix, support, (0., 0.)).all():
-            invalid += 1
+            invalid.append(ruler)
             continue
         measured = [row for row, held in zip(lengths, length_held) if held]
         measured_angles = [row for row, held in zip(angles, angle_held) if held]
         validation = _constraint_fit_summary(matrix, measured, measured_angles, lines)
         if validation['invalid_count']:
-            invalid += 1
+            invalid.append(ruler)
             continue
         covariance = np.linalg.pinv(design.T @ design)
         if model == 'uniform':
@@ -2038,7 +2038,7 @@ def _validate_plane_rulers(model, lengths, angles, lines, weights, support, seed
             else:
                 angle_rows.append(decorated)
     return dict(cv_length_predictions=length_rows, cv_angle_predictions=angle_rows, cv_rulers=rulers,
-                cv_n_rulers=len(rulers), cv_invalid_holdouts=invalid, cv_n_holdouts=len(length_rows),
+                cv_n_rulers=len(rulers), cv_invalid_holdouts=len(invalid), cv_invalid_rulers=invalid, cv_n_holdouts=len(length_rows),
                 cv_skipped_rulers=skipped, cv_uncertain_rulers=uncertain,
                 cv_max_length_error_pct=max((row['error_pct'] for row in length_rows), default=None),
                 cv_max_angle_error_deg=max((abs(row['error_deg']) for row in angle_rows), default=None),
@@ -3651,6 +3651,23 @@ def _bounded_planar_ticks(lower, upper, centre, step, limit):
     return np.asarray(sorted(levels), dtype=float) * step
 
 
+def origin_axis_rotation(calibration, origin, endpoint):
+    """Rotate relative metric coordinates so the observed ray is positive X."""
+    if isinstance(calibration, dict) and calibration.get('type') in ('ruler_1d', 'scale_evidence'):
+        return None
+    if calibration is None:
+        direction = np.subtract(endpoint, origin)
+    elif planar_calibration_matrix(calibration) is not None:
+        direction = planar_metric_points(calibration, [endpoint], origin)[0]
+    else:
+        direction = pixels_to_metric(calibration, [endpoint], origin_px=origin)[0]
+    norm = np.linalg.norm(direction)
+    if not np.isfinite(norm) or norm < 1e-12:
+        return None
+    x, y = direction / norm
+    return np.array([[x, y], [-y, x]])
+
+
 def grid_polylines(
     value: Any,
     width_px: float,
@@ -3660,6 +3677,7 @@ def grid_polylines(
     grid_cm: float = 5.0,
     samples: int = 33,
     max_lines: int = 300,
+    axis_rotation=None,
     pixel_corners: np.ndarray | None = None,
     scope: str = 'canvas',
 ) -> list[list[list[float]]]:
@@ -3677,13 +3695,33 @@ def grid_polylines(
     step = _finite_float(grid_cm)
     if cal is None or not math.isfinite(step) or step <= 0:
         return []
-    if isinstance(cal, dict) and cal['type'] in {'ruler_1d', 'scale_evidence'}:
+    if isinstance(cal, dict) and cal['type'] == 'scale_evidence':
         return []
     w, h = max(1.0, float(width_px)), max(1.0, float(height_px))
     ox, oy = float(origin_px[0]), float(origin_px[1])
     if pixel_corners is None:
         pixel_corners = np.array([[0., 0.], [w, 0.], [w, h], [0., h]])
     pixel_corners = np.asarray(pixel_corners, dtype=float)
+    if isinstance(cal, dict) and cal['type'] == 'ruler_1d':
+        # Only longitudinal distance is known. Cross-lines are visual guides.
+        native, view = _calibration_view_parts(cal) if _INPUT_TO_SCALE in cal else (cal, np.eye(3))
+        fit = native['ruler_fit']
+        unit = np.asarray(fit['unit_px'])
+        basis = np.array([unit, [-unit[1], unit[0]]])
+        start = np.asarray(fit['origin_px'])
+        polygon = (_apply_matrix(view, pixel_corners) - start) @ basis.T
+        length = fit['length_cm']
+        a, b, c = fit['coeff']
+        along = np.dot(_apply_matrix(view, [[ox, oy]])[0] - start, unit)
+        shift = (along-b)/(a-c*along) if abs(a-c*along) > 1e-12 else 0.
+        if not 0 <= shift <= length:
+            shift = 0.
+        step *= max(1, math.ceil(length / step / max(1, max_lines-1)))
+        ticks = np.arange(math.ceil(-shift/step), math.floor((length-shift)/step)+1)*step + shift
+        positions = (a*ticks+b)/(1+c*ticks)
+        inverse = np.linalg.inv(view)
+        return [_apply_matrix(inverse, start + line @ basis).tolist()
+                for line in _planar_grid_segments(polygon, positions, ())]
     plane = planar_calibration_matrix(cal)
     pixel_corners = grid_display_polygon(cal, pixel_corners, (ox, oy), scope)
     if len(pixel_corners) < 3:
@@ -3709,6 +3747,8 @@ def grid_polylines(
         boundary = pixel_corners + t * (np.roll(pixel_corners, -1, axis=0) - pixel_corners)
     metric_boundary = (planar_metric_points(cal, boundary, (ox, oy)) if plane is not None
                        else pixels_to_metric(boundary_cal, boundary.reshape(-1, 2), origin_px=boundary_origin))
+    if axis_rotation is not None:
+        metric_boundary = metric_boundary @ np.asarray(axis_rotation).T
     valid = metric_boundary[np.isfinite(metric_boundary).all(axis=1)]
     if len(valid) == 0 or (plane is not None and len(valid) != len(pixel_corners)):
         return []
@@ -3723,6 +3763,8 @@ def grid_polylines(
         return []
     if plane is not None and ratio > 1:
         centre = planar_metric_points(cal, [pixel_corners.mean(axis=0)], (ox, oy))[0]
+        if axis_rotation is not None:
+            centre = np.asarray(axis_rotation) @ centre
         xs = _bounded_planar_ticks(xmin, xmax, centre[0], step, max(4, max_lines // 2))
         ys = _bounded_planar_ticks(ymin, ymax, centre[1], step, max(4, max_lines // 2))
     else:
@@ -3740,6 +3782,8 @@ def grid_polylines(
         metric_lines.extend(np.column_stack([x_samples, np.full(n, yv)]) for yv in ys)
     if not metric_lines:
         return []
+    if axis_rotation is not None:
+        metric_lines = [line @ axis_rotation for line in metric_lines]
     if plane is None:
         return adaptive_grid_segments(metric_lines, lambda pts: metrics_to_pixel(cal, pts, origin_px=(ox, oy)), .45)
     try:
