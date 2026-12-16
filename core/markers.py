@@ -186,10 +186,10 @@ def parse_marker_value(kind, text, frame):
     if kind == 'direction':
         if isinstance(text, dict):
             text = marker_text(text)
-        match = re.fullmatch(r'\s*(-?\d+)\s*,\s*(-?\d+)\s*(?:→|->|,|;)\s*(-?\d+)\s*,\s*(-?\d+)'
+        match = re.fullmatch(r'\s*(-?\d+)\s*,\s*(-?\d+)\s*(?:--|→|->|,|;)\s*(-?\d+)\s*,\s*(-?\d+)'
                              r'(?:\s*(?:,\s*(\d+)|\(Frame=(\d+)\)))?\s*', text, re.I)
         if not match:
-            raise ValueError('Enter x1, y1 → x2, y2 (Frame=n).')
+            raise ValueError('Enter x1, y1 -- x2, y2 (Frame=n).')
         x, y, u, v = map(int, match.groups()[:4])
         fid = int(match[5] or match[6] or frame)
         if fid < 1 or (x, y) == (u, v):
@@ -225,7 +225,7 @@ def marker_text(value):
     if isinstance(value, dict):
         if value.get('kind') == 'direction':
             u, v = value['direction_px']
-            return f"{value['x']}, {value['y']} → {u}, {v} (Frame={value['frame']})"
+            return f"{value['x']}, {value['y']} -- {u}, {v} (Frame={value['frame']})"
         return f"{value['x']}, {value['y']} (Frame={value.get('frame') or 1})"
     return '' if value is None else str(value)
 

@@ -2098,7 +2098,8 @@ class OperationsFileMixin:
                            and Path(self.session.video_path).resolve() == Path(path).resolve())
         if replace_bout:
             self.reset_loaded_bout_state(refresh_ui=False, preserve_browse=preserve_browse)
-        if not preserve_browse:
+        attaching_video = self.session.video_path is None and self.session.annotation_path is not None
+        if not preserve_browse and not attaching_video:
             self.reset_export_selection()
         self.seek_thumbnail.reset()
         self.cancel_exact_paused_request(clear_visible=True)
@@ -2364,11 +2365,17 @@ class OperationsFileMixin:
             return int(geometry['width']), int(geometry['height'])
         return self.session.annotation_view_size()
 
-    def reset_export_selection(self):
+    def reset_export_selection(self, saved=None):
         if self.export_settings_dialog is not None:
             self.export_settings_dialog.reject()
         self._export_request = None
-        self.export_selection = {'range_text': '', 'range_start_end': 0, 'frame_rect': None}
+        saved = saved if isinstance(saved, dict) else {}
+        rect = saved.get('frame_rect')
+        valid = (isinstance(rect, list) and len(rect) == 4 and all(isinstance(n, int) for n in rect)
+                 and min(rect[:2]) >= 0 and min(rect[2:]) > 0)
+        self.export_selection = dict(range_text=str(saved.get('range_text') or ''),
+                                     range_start_end=int(bool(saved.get('range_start_end'))),
+                                     frame_rect=tuple(rect) if valid else None)
         self.update_tracking_timeline()
         self.canvas.update()
 
@@ -2432,6 +2439,7 @@ class OperationsFileMixin:
         self.set_widget_value_quietly(self.overlay_export_workers_spin, workers)
         self.settings.sync()
         self.update_file_panel()
+        self.remember_project_display_styles()
         self.statusBar().showMessage(tr('Export settings saved.'), 3000)
 
     def accept_export_settings(self):

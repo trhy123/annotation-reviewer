@@ -27,7 +27,9 @@ class ImperfectRulerReviewTests(unittest.TestCase):
         self.assertEqual(dialog.preview['calibration']['type'], 'homography')
         self.assertEqual(dialog.review_highlights['R'], 'warning')
         dialog.advanced.setChecked(False)
-        self.assertFalse(dialog.diagnostics.isHidden())
+        self.assertTrue(dialog.diagnostics.isHidden())
+        self.assertFalse(dialog.next_step.isHidden())
+        self.assertIn('href=', dialog.next_step.text())
         self.assertIn('#e8a137', dialog.diagnostics.toHtml().lower())
         actions = [dialog.locate.itemData(i) for i in range(dialog.locate.count())]
         self.assertTrue(any(isinstance(a, tuple) and len(a) == 2 and a[0] == 'R' for a in actions))
@@ -59,6 +61,10 @@ class ImperfectRulerReviewTests(unittest.TestCase):
         result = w.scale_draft.request_now()
         self.assertEqual(result.state, 'accepted')
         self.assertIn('L1:P1–P2', w.scale_need_label.text())
+        self.assertIn('href="interval/L1/0"', w.scale_need_label.text())
+        w.scale_need_label.linkActivated.emit('interval/L1/0')
+        self.assertEqual(w.scale_segment_editor_target, (0, 0))
+        w.close_scale_segment_editor()
         w.scale_selected_lines = [0]
         w.refresh_scale_bar_overlay()
         self.assertEqual(w.canvas.scale_bar_overlay[0]['guide'][1], (100., 400.))
@@ -69,7 +75,11 @@ class ImperfectRulerReviewTests(unittest.TestCase):
         self.assertIn('0.25 cm', w.scale_need_label.text())
         dialog = w.open_geometry_review()
         self.assertIn('within', dialog.diagnostics.toPlainText())
-        self.assertFalse(dialog.diagnostics.isHidden())
+        self.assertTrue(dialog.diagnostics.isHidden())
+        self.assertFalse(dialog.next_step.isHidden())
+        self.assertIn('href="interval/L1/0"', dialog.next_step.text())
+        dialog.next_step.linkActivated.emit('interval/L1/0')
+        self.assertEqual(w.scale_segment_editor_target, (0, 0))
         dialog.reject()
 
     def test_explicit_three_tick_projection_does_not_flatten_to_uniform(self):

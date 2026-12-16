@@ -41,9 +41,9 @@ Origin sets the zero point for the axes. Targets, trajectories, the grid and ref
 
 Place a coordinate marker on a fixed feature. Enter `${origin}` as its value to follow the position and observation frame of Origin.
 
-Click a **Direction** value cell, then click the start and end on one frame. The highlighted cell and lower-left hint show the current step. Esc cancels. Drag either endpoint or double-click the cell and enter `100, 200 → 300, 200 (Frame=12)`. Clear the entry to remove it. The table shows the source-image angle from start to end and the frame. Right is 0° and clockwise is positive. Stored values include the start `x, y`, endpoint `direction_px` and shared frame.
+Click a **Direction** value cell to select it. Choose **Set**, then click the start and end on the same frame. The highlighted cell and lower-left hint show the current step. Esc cancels. Drag either endpoint or double-click the cell and enter `100, 200 -- 300, 200 (Frame=12)`. Clear the entry to remove it. The table shows the angle from start to end and the frame. Right is 0° and counterclockwise is positive. Stored values include the start `x, y`, endpoint `direction_px` and shared frame. Pixel y increases downward.
 
-+X defaults to right and +Y to down. After one axis is placed, the other displays an expression offset by 90°. Explicitly placing both keeps two observations. In the calibrated plane, +Y must be 90° clockwise from +X within 0.5°. Clear one axis to derive it automatically. Changing orientation rotates the axes about Origin. Moving Origin preserves the vectors. Analysis uses orthogonal axes and the original detection pixels.
++X defaults to the right and +Y upward. Placing one axis derives the other at 90°. When both are set explicitly, +Y must be 90° counterclockwise from +X in the calibrated plane within 0.5°. Clear either axis to derive it automatically. Changing orientation rotates the axes about Origin. Moving Origin preserves the vectors. Analysis uses the original detection pixels.
 
 With Camera compensation enabled, Origin and other reference markers are registered from their own source observations into the project's common Camera reference space. After Camera changes, re-register from the original observations; do not treat a reference marker as a new coordinate origin.
 

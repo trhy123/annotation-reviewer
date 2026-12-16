@@ -1222,6 +1222,11 @@ class _VideoCanvasMixin:
         self.annotation_canvas_size = self.annotation_source_size = None
         width = max(1, int(width or 1))
         height = max(1, int(height or 1))
+        # A paused libmpv surface can still be displaying the exact decoder's
+        # source texture. Reproject it even when no new picture was decoded.
+        if self.native_video_mode and self.exact_paused_video_active and self.gl_video_enabled:
+            self.gl_video_source_to_output = self.video_to_display_matrix
+            self.gl_video_output_size = (width, height)
         if self._image is None or self._image.width() != width or self._image.height() != height:
             self._image = QImage(width, height, QImage.Format.Format_RGB888)
             self._image.fill(QColor(0, 0, 0))
@@ -2182,7 +2187,7 @@ class _VideoCanvasMixin:
             painter.drawLine(a, b)
             for point in (a, b):
                 painter.drawEllipse(QPointF(point), 6., 6.)
-            painter.drawText(QPointF(a) + QPointF(6., -10.), tr('Suggested position'))
+            painter.drawText(QPointF(a) + QPointF(6., -10.), tr('Click or drag to add a bar'))
             painter.restore()
         focused = any(bar.get('angle_guide') and (bar.get('selected_line') or bar.get('selected_point') is not None)
                       for bar in self.scale_bar_overlay)
@@ -2790,16 +2795,18 @@ class _VideoCanvasMixin:
     def hit_scale_point_marker(self, pos: QPoint) -> tuple[int, int] | None:
         if not self.scale_bar_edit_enabled or not self.scale_bar_overlay_visible:
             return None
-        best: tuple[float, int, int] | None = None
+        best = None
         for bi, bar in enumerate(self.scale_bar_overlay):
+            preferred = bar.get("selected_line") or bar.get("selected_point") is not None
             for pi, raw in enumerate(list(bar.get("points", []) or [])):
                 if not isinstance(raw, (list, tuple)) or len(raw) < 2:
                     continue
                 wp = self.video_to_widget_float(float(raw[0]), float(raw[1]))
                 dist = math.hypot(float(pos.x()-wp.x()), float(pos.y()-wp.y()))
-                if dist <= 12.0 and (best is None or dist < best[0]):
-                    best = (dist, int(bi), int(pi))
-        return None if best is None else (best[1], best[2])
+                candidate = (not preferred, dist, bi, pi)
+                if dist <= 12.0 and (best is None or candidate < best):
+                    best = candidate
+        return None if best is None else best[2:]
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         pos = event.position().toPoint()

@@ -28,7 +28,7 @@ def geometry_issue_text(code):
     if code == 'exploratory_local_field':
         return tr('Exploratory local field. Independent planar measurements are needed to validate it.')
     if match := re.fullmatch(r'unregistered_frame_(\d+)', code):
-        return tr('The proposed Camera revision cannot register frame {frame}. This is a Camera support issue, not a ruler-length conflict.', frame=match[1])
+        return tr('Insufficient Camera support at frame {frame}. The proposed motion cannot map it to the reference frame. Check anchors there or keep the current Camera.', frame=match[1])
     if match := re.fullmatch(r'missing_observation_(.+)_(\d+)', code):
         return tr('{ruler} point {point}: source observation is missing.', ruler=match[1], point=match[2])
     return tr(code)
@@ -87,6 +87,32 @@ def residual_message(fit, severity):
     return None
 
 
+def evidence_label(target):
+    key, index, *kind = target
+    if kind == ['angle']:
+        return f'{key} ∠ {index}'
+    return f'{key}:P{index+1}' + (f'–P{index+2}' if kind else '')
+
+
+def evidence_links(text):
+    """Only local scale targets are links. All annotation text is escaped."""
+    def render():
+        pattern = r'([\w.-]+)(?::P(\d+)(?:[–-]P(\d+))?| ∠ ([\w.-]+))'
+        def link(match):
+            key, point, last, other = match.groups()
+            target = f'angle/{key}/{other}' if other else f'{"interval" if last else "point"}/{key}/{int(point)-1}'
+            return f'<a href="{target}">{match[0]}</a>'
+        return re.sub(pattern, link, escape(str(display_text(text))))
+    return TranslatedText(render)
+
+
+def evidence_target(link):
+    kind, key, value = link.split('/')
+    if kind == 'angle':
+        return key, value, kind
+    return (key, int(value), kind) if kind == 'interval' else (key, int(value))
+
+
 def diagnostic_html(entries):
     """Retain translation recipes, escape user IDs, and pair color with words."""
     entries = tuple(entries)
@@ -101,7 +127,7 @@ def diagnostic_html(entries):
             label = (str(display_text(prefix)) + ' · ') if prefix else ''
             style = f'color:{color};font-weight:600;' if color else ''
             paragraphs.append('<p style="margin:3px 0;' + style + '">' +
-                              escape(label + str(display_text(text))) + '</p>')
+                              str(evidence_links(label + str(display_text(text)))) + '</p>')
         return ''.join(paragraphs)
 
     return TranslatedText(render)

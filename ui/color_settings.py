@@ -56,11 +56,11 @@ class ColorControls(QGroupBox):
         return {"color/source":self.source.currentData(), "color/range":self.levels.currentData(),
                 "color/hdr":self.hdr.currentData(), "color/peak":self.peak.value()}
 
-    def load(self, settings):
+    def load(self, read):
         for key, widget in (("source",self.source), ("range",self.levels), ("hdr",self.hdr)):
-            widget.setCurrentIndex(max(0, widget.findData(str(settings.value("color/"+key, DEFAULTS[key])))))
+            widget.setCurrentIndex(max(0, widget.findData(str(read("color/"+key, DEFAULTS[key])))))
         from core.reviewer_core import safe_int
-        self.peak.setValue(safe_int(settings.value("color/peak", 0), 0))
+        self.peak.setValue(safe_int(read("color/peak", 0), 0))
         configure_color({key.split("/")[1]:value for key,value in self.values().items()})
         self.applied_values = self.values()
         self._info_path = None

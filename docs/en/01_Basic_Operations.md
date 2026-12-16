@@ -362,7 +362,7 @@ Deleting a recovery snapshot deletes only the selected snapshot. Directory clean
 | --- | --- |
 | Unchecked (default) | Complete result, concise log, row-level audit, and the Undo/Redo state for reopening the project. Reopening a valid undo archive selects this mode again. |
 | Partly checked | Result, concise log, and row-level audit. Saved history appears in gray after reopening. |
-| Checked | Current annotations and required metadata, including Markers, Events, Scale, Camera, and saved manual trajectory data. |
+| Checked | Current annotations and required metadata, including Markers, Events, Scale, Camera and saved manual trajectories. Omits display styles, export range and crop, including any previously saved settings in this file. |
 
 All three modes retain the current in-memory Undo/Redo stack and follow the existing Raw choice. With **Target only**, the unchecked and partly checked states save the segment with logs and audits. CSV always uses compact export. Compact SQLite saving reclaims unused space in the selected database. Save the two defaults to settings.ini using the Others scope in Display.
 
@@ -406,7 +406,7 @@ With an annotation file alone, Export uses a black background and draws the sele
 4. Check output resolution, source-picture identity, PTS, duration, field order, audio, colors, trail direction, text and compensated canvas.
 5. Export the complete range only after confirmation.
 
-**Save** remembers encoding settings, speed and the audio choice. The time range, picture selection and specified output frame rate persist only for this video session. **Export** uses the current values once. Reopening the window restores saved values after closing, cancelling or exporting.
+**Save** in Export settings remembers the encoding settings, speed and audio choice. The range and picture selection belong to this video. Save the annotation SQLite with Compact save unchecked or partly checked to restore them when reopening the project. Switching videos clears the selection. A specified output frame rate lasts for this video session. **Export** uses the current values once and leaves the saved defaults unchanged.
 
 Export follows the Overlay renderer in Display. The picture range crops the composed canvas, then the HUD is laid out inside the crop. With Fixed canvas, set rotation and rectification before selecting the range. W smaller than H produces portrait output with square pixels. YUV 4:2:0 pads an odd width or height by one pixel on the right or bottom.
 

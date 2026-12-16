@@ -623,13 +623,13 @@ class DataDisplayMixin:
         self.canvas_angle_spin.setKeyboardTracking(False)
         self.canvas_angle_spin.setSuffix('°')
         set_help(self.canvas_rotate_check, tr('Rotate the fixed canvas clockwise for display. Source pixels and measurement axes stay unchanged.'))
-        canvas_layout.addWidget(self.canvas_rotate_check, 0, 2)
-        canvas_layout.addWidget(self.canvas_angle_spin, 0, 3)
+        canvas_layout.addWidget(self.canvas_rotate_check, 1, 0)
+        canvas_layout.addWidget(self.canvas_angle_spin, 1, 1)
         self.canvas_level_check = QCheckBox(tr('Align to Origin'))
         set_help(self.canvas_level_check, tr('Select Fixed canvas and define +X or +Y in Markers. The X axis will point right.'))
-        canvas_layout.addWidget(self.canvas_level_check, 1, 0, 1, 2)
+        canvas_layout.addWidget(self.canvas_level_check, 1, 2)
         self.canvas_rectify_check = QCheckBox(tr('Rectify plane'))
-        canvas_layout.addWidget(self.canvas_rectify_check, 1, 2, 1, 2)
+        canvas_layout.addWidget(self.canvas_rectify_check, 1, 3)
         self.view_geometry_hint = QLabel()
         self.view_geometry_hint.setWordWrap(True)
         self.view_geometry_hint.hide()
@@ -1768,8 +1768,36 @@ class DataDisplayMixin:
         return ""
 
     def _load_display_styles(self, value) -> None:
+        self.color_controls.load(value)
+        if hasattr(self, 'camera_motion_marker_check'):
+            self.set_camera_marker_state(value('camera/show_anchor', 1))
+            self.set_widget_value_quietly(self.camera_motion_hud_scale_spin, safe_float(value('camera/hud_scale', 1.), 1.))
+        mode = str(value('display/overlay_render_mode', 'cpu')).strip().lower()
+        self.set_widget_value_quietly(self.overlay_render_mode_combo,
+            {'gpu': 'CUDA', 'cuda': 'CUDA', 'auto': 'Auto'}.get(mode, 'CPU'))
+        preview = str(value('display/overlay_preview_backend', 'OpenGL')).strip().lower()
+        self.set_widget_value_quietly(self.overlay_preview_backend_combo,
+            {'gl': 'OpenGL', 'opengl': 'OpenGL', 'cpu': 'Qt raster',
+             'qt/cpu': 'Qt raster', 'qt raster': 'Qt raster'}.get(preview, 'Auto'))
+        canvas_mode = str(value('display/camera_canvas_mode', ''))
+        if canvas_mode not in ('fixed_video', 'fixed_canvas'):
+            canvas_mode = 'fixed_canvas' if self.setting_bool('display/camera_expanded_canvas', False, read=value) else 'fixed_video'
+        self.set_camera_canvas_mode(canvas_mode, refresh=False)
         self.canvas_angle_spin.setValue(safe_float(value("display/canvas_angle", 0.), 0.))
         bool_items = [
+            (self.gpu_overlay_check, "display/gpu_overlay", False),
+            (self.gpu_tf32_check, "display/gpu_allow_tf32", True),
+            (self.gpu_trail_raster_check, "display/gpu_trail_raster", True),
+            (self.gpu_geometry_check, "display/gpu_geometry_primitives", False),
+            (self.gpu_canvas_warp_check, "display/gpu_canvas_warp", False),
+            (self.overlay_cache_layers_check, "display/overlay_cache_layers", True),
+            (self.overlay_gpu_text_check, "display/overlay_gpu_text", True),
+            (self.overlay_gpu_geometry_check, "display/overlay_gpu_geometry", True),
+            (self.overlay_gpu_trail_check, "display/overlay_gpu_trail", True),
+            (self.trail_shader_check, "display/trail_shader", True),
+            (self.pick_trail_check, "display/pick_trail", True),
+            (self.pick_progress_check, "display/pick_progress", False),
+            (self.pick_all_check, "display/pick_all", False),
             (self.canvas_rotate_check, "display/canvas_rotate", False),
             (self.canvas_level_check, "display/canvas_level", False),
             (self.canvas_rectify_check, "display/canvas_rectify", False),
@@ -1814,6 +1842,20 @@ class DataDisplayMixin:
             str(value('display/metric_grid_extent', 'canvas')))))
 
         numeric_items = [
+            (self.trail_alpha_bucket_spin, "display/trail_alpha_bucket_step", 16),
+            (self.trail_color_bucket_spin, "display/trail_color_bucket_step", 16),
+            (self.gpu_layer_cache_limit_spin, "display/gpu_layer_cache_limit", 32),
+            (self.overlay_preview_workers_spin, "display/overlay_preview_workers", 1),
+            (self.overlay_export_workers_spin, "display/overlay_export_workers", 1),
+            (self.overlay_preview_batch_spin, "display/overlay_preview_batch", 1),
+            (self.overlay_export_batch_spin, "display/overlay_export_batch", 24),
+            (self.overlay_export_decode_queue_spin, "display/overlay_export_decode_queue", 2),
+            (self.overlay_prefetch_frames_spin, "display/overlay_prefetch_frames", 0),
+            (self.overlay_packet_workers_spin, "display/overlay_packet_workers", 0),
+            (self.overlay_packet_prefetch_frames_spin, "display/overlay_packet_prefetch_frames", 12),
+            (self.overlay_packet_cache_mib_spin, "display/overlay_packet_cache_mib", PERFORMANCE_DEFAULTS["display/overlay_packet_cache_mib"]),
+            (self.pick_before_edit, "display/pick_before_frames", 500),
+            (self.pick_after_edit, "display/pick_after_frames", 500),
             (self.box_thickness_spin, "display/box_line", 1.0),
             (self.point_size_spin, "display/point_size", 6.0),
             (self.point_fill_alpha_spin, "display/point_fill_alpha", 150),
@@ -1922,11 +1964,33 @@ class DataDisplayMixin:
         self.trail_all_ids_changed("before")
         self.trail_all_ids_changed("after")
 
+    def _apply_overlay_styles(self):
+        self.gpu_overlay_check.blockSignals(True)
+        self.gpu_overlay_check.setChecked(self.overlay_render_mode_combo.currentText().strip().lower() in {"gpu", "cuda", "auto"})
+        self.gpu_overlay_check.blockSignals(False)
+        for widget in [
+            self.gpu_tf32_check,
+            self.gpu_trail_raster_check,
+            self.gpu_geometry_check,
+            self.gpu_canvas_warp_check,
+            self.overlay_preview_batch_spin,
+            self.overlay_export_batch_spin,
+            self.overlay_export_decode_queue_spin,
+            self.overlay_prefetch_frames_spin,
+        ]:
+            widget.setEnabled(self.gpu_overlay_check.isChecked())
+        self.apply_gpu_runtime_settings()
+
+        self.trail_all_ids_changed("before")
+        self.trail_all_ids_changed("after")
+        self.normalize_persistent_trail_text(None)
+        self.apply_trail_alpha_bucket_setting(refresh=False)
+        self.apply_gpu_layer_cache_limit_setting(refresh=False)
+
     def load_display_settings_from_ini(self) -> None:
         self._loading_display_settings = True
         s = self.settings
         try:
-            self.color_controls.load(s)
             compact_state = max(0, min(2, safe_int(s.value('display/compact_save', 0), 0)))
             self.compact_save_check.setCheckState(Qt.CheckState(compact_state))
             self.save_target_only_check.setChecked(self.setting_bool('display/save_target_only', False))
@@ -1946,23 +2010,9 @@ class DataDisplayMixin:
             bool_items = [
                 (self.auto_open_video_check, "paths/auto_open_video", True),
                 (self.seek_preview_check,"display/seek_preview_enabled",True),
-                (self.gpu_overlay_check, "display/gpu_overlay", False),
-                (self.gpu_tf32_check, "display/gpu_allow_tf32", True),
-                (self.gpu_trail_raster_check, "display/gpu_trail_raster", True),
-                (self.gpu_geometry_check, "display/gpu_geometry_primitives", False),
-                (self.gpu_canvas_warp_check, "display/gpu_canvas_warp", False),
-                (self.overlay_cache_layers_check, "display/overlay_cache_layers", True),
                 (self.idle_layer_cache_check, "display/idle_layer_cache", True),
-                (self.overlay_gpu_text_check, "display/overlay_gpu_text", True),
-                (self.overlay_gpu_geometry_check, "display/overlay_gpu_geometry", True),
-                (self.overlay_gpu_trail_check, "display/overlay_gpu_trail", True),
-                (self.trail_shader_check, "display/trail_shader", True),
                 (self.recovery_enabled_check, "recovery/enabled", True),
             ]
-            canvas_mode = str(s.value('display/camera_canvas_mode', ''))
-            if canvas_mode not in ('fixed_video', 'fixed_canvas'):
-                canvas_mode = 'fixed_canvas' if self.setting_bool('display/camera_expanded_canvas', False) else 'fixed_video'
-            self.set_camera_canvas_mode(canvas_mode, refresh=False)
             for widget, key, default in bool_items:
                 self.set_widget_value_quietly(widget, self.setting_bool(key, default))
             playback_policy = str(s.value("playback/frame_policy", "speed")).strip().lower()
@@ -1981,18 +2031,6 @@ class DataDisplayMixin:
                 (self.ui_window_height_spin, "ui/window_height", self.height()),
                 (self.ui_right_width_spin, "ui/right_panel_width", 550),
                 (self.ui_info_height_spin, "ui/info_panel_height", 240),
-                (self.trail_alpha_bucket_spin, "display/trail_alpha_bucket_step", 16),
-                (self.trail_color_bucket_spin, "display/trail_color_bucket_step", 16),
-                (self.gpu_layer_cache_limit_spin, "display/gpu_layer_cache_limit", 32),
-                (self.overlay_preview_workers_spin, "display/overlay_preview_workers", 1),
-                (self.overlay_export_workers_spin, "display/overlay_export_workers", 1),
-                (self.overlay_preview_batch_spin, "display/overlay_preview_batch", 1),
-                (self.overlay_export_batch_spin, "display/overlay_export_batch", 24),
-                (self.overlay_export_decode_queue_spin, "display/overlay_export_decode_queue", 2),
-                (self.overlay_prefetch_frames_spin, "display/overlay_prefetch_frames", 0),
-                (self.overlay_packet_workers_spin, "display/overlay_packet_workers", 0),
-                (self.overlay_packet_prefetch_frames_spin, "display/overlay_packet_prefetch_frames", 12),
-                (self.overlay_packet_cache_mib_spin, "display/overlay_packet_cache_mib", PERFORMANCE_DEFAULTS["display/overlay_packet_cache_mib"]),
             ]
             for widget, key, default in numeric_items:
                 self.set_widget_value_quietly(widget, safe_float(s.value(key, str(default)), float(default)))
@@ -2023,52 +2061,15 @@ class DataDisplayMixin:
                 (self.decoder_codec_combo, "decoder/video_codec", "auto"),
                 (self.decoder_seek_combo, "decoder/ffmpeg_seek", "fast"),
                 (self.render_mode_combo, "playback/render_mode", "cpu_frames"),
-                (self.overlay_render_mode_combo, "display/overlay_render_mode", "cpu"),
-                (self.overlay_preview_backend_combo, "display/overlay_preview_backend", "OpenGL"),
             ]
             for widget, key, default in combo_items:
                 value = s.value(key, default)
-                if key == "display/overlay_render_mode":
-                    raw = str(value or default).strip().lower()
-                    if raw == "gpu":
-                        raw = "cuda"
-                    value = {"cuda": "CUDA", "auto": "Auto"}.get(raw, "CPU")
-                elif key == "display/overlay_preview_backend":
-                    raw = str(value or default).strip().lower()
-                    value = {
-                        "auto": "Auto",
-                        "opengl": "OpenGL",
-                        "gl": "OpenGL",
-                        "cpu": "Qt raster",
-                        "qt/cpu": "Qt raster",
-                        "qt raster": "Qt raster",
-                    }.get(raw, "Auto")
                 self.set_widget_value_quietly(widget, value)
             self.reload_decoder_devices(str(s.value('decoder/device', 'auto')))
             self.reload_decoder_devices(str(s.value('decoder/native_device', 'auto')), native=True)
             from media.decoding import configure_preview_decoder
             configure_preview_decoder(self.preview_decoder_options())
-            self.gpu_overlay_check.blockSignals(True)
-            self.gpu_overlay_check.setChecked(self.overlay_render_mode_combo.currentText().strip().lower() in {"gpu", "cuda", "auto"})
-            self.gpu_overlay_check.blockSignals(False)
-            for widget in [
-                self.gpu_tf32_check,
-                self.gpu_trail_raster_check,
-                self.gpu_geometry_check,
-                self.gpu_canvas_warp_check,
-                self.overlay_preview_batch_spin,
-                self.overlay_export_batch_spin,
-                self.overlay_export_decode_queue_spin,
-                self.overlay_prefetch_frames_spin,
-            ]:
-                widget.setEnabled(self.gpu_overlay_check.isChecked())
-            self.apply_gpu_runtime_settings()
-
-            self.trail_all_ids_changed("before")
-            self.trail_all_ids_changed("after")
-            self.normalize_persistent_trail_text(None)
-            self.apply_trail_alpha_bucket_setting(refresh=False)
-            self.apply_gpu_layer_cache_limit_setting(refresh=False)
+            self._apply_overlay_styles()
             self.configure_runtime_caches()
             self.seek_preview_options_changed()
             self.reconfigure_overlay_packet_runtime()
@@ -2111,6 +2112,44 @@ class DataDisplayMixin:
 
     def display_style_settings_values(self) -> dict:
         values = {
+            "display/camera_canvas_mode": self.camera_canvas_mode(),
+            "display/camera_expanded_canvas": int(self.camera_canvas_mode() == 'fixed_canvas'),
+            "camera/show_anchor": self.camera_motion_marker_check.checkState().value,
+            "camera/hud_scale": f"{float(self.camera_motion_hud_scale_spin.value()):.3f}",
+            **self.color_controls.values(),
+            "display/overlay_render_mode": (
+                "auto"
+                if self.overlay_render_mode_combo.currentText().strip().lower() == "auto"
+                else ("cuda" if self.overlay_render_mode_combo.currentText().strip().lower() in {"gpu", "cuda"} else "cpu")
+            ),
+            "display/gpu_overlay": int(self.gpu_overlay_check.isChecked()),
+            "display/gpu_allow_tf32": int(self.gpu_tf32_check.isChecked()),
+            "display/gpu_trail_raster": int(self.gpu_trail_raster_check.isChecked()),
+            "display/gpu_geometry_primitives": int(self.gpu_geometry_check.isChecked()),
+            "display/gpu_canvas_warp": int(self.gpu_canvas_warp_check.isChecked()),
+            "display/trail_alpha_bucket_step": int(self.trail_alpha_bucket_spin.value()),
+            "display/trail_color_bucket_step": int(self.trail_color_bucket_spin.value()),
+            "display/gpu_layer_cache_limit": int(self.gpu_layer_cache_limit_spin.value()),
+            "display/overlay_preview_batch": int(self.overlay_preview_batch_spin.value()),
+            "display/overlay_export_batch": int(self.overlay_export_batch_spin.value()),
+            "display/overlay_export_decode_queue": int(self.overlay_export_decode_queue_spin.value()),
+            "display/overlay_prefetch_frames": int(self.overlay_prefetch_frames_spin.value()),
+            "display/overlay_preview_backend": self.preview_overlay_backend(),
+            "display/overlay_packet_workers": int(self.overlay_packet_workers_spin.value()),
+            "display/overlay_packet_prefetch_frames": int(self.overlay_packet_prefetch_frames_spin.value()),
+            "display/overlay_packet_cache_mib": int(self.overlay_packet_cache_mib_spin.value()),
+            "display/overlay_gpu_text": int(self.overlay_gpu_text_check.isChecked()),
+            "display/overlay_gpu_geometry": int(self.overlay_gpu_geometry_check.isChecked()),
+            "display/overlay_gpu_trail": int(self.overlay_gpu_trail_check.isChecked()),
+            "display/trail_shader": int(self.trail_shader_check.isChecked()),
+            "display/overlay_cache_layers": int(self.overlay_cache_layers_check.isChecked()),
+            'display/overlay_preview_workers': self.overlay_preview_workers_spin.value(),
+            'display/overlay_export_workers': self.overlay_export_workers_spin.value(),
+            'display/pick_trail': int(self.pick_trail_check.isChecked()),
+            'display/pick_progress': int(self.pick_progress_check.isChecked()),
+            'display/pick_all': int(self.pick_all_check.isChecked()),
+            'display/pick_before_frames': self.pick_before_edit.value(),
+            'display/pick_after_frames': self.pick_after_edit.value(),
             "display/canvas_angle": self.canvas_angle_spin.value(),
             "display/canvas_rotate": int(self.canvas_rotate_check.isChecked()),
             "display/canvas_level": int(self.canvas_level_check.isChecked()),
@@ -2211,15 +2250,10 @@ class DataDisplayMixin:
             **self.display_style_settings_values(),
             "display/trail_before_persistent_ids": "",
             "display/trail_after_persistent_ids": "",
-            "display/camera_canvas_mode": self.camera_canvas_mode(),
-            "display/camera_expanded_canvas": int(self.camera_canvas_mode() == 'fixed_canvas'),
             "camera/enabled": int(self.camera_motion_enable_check.isChecked()),
-            "camera/show_anchor": self.camera_motion_marker_check.checkState().value,
             "camera/show_hud": int(self.camera_motion_hud_check.isChecked()),
             "camera/anchor_count": int(self.camera_anchor_count),
             "camera/threshold_px": int(self.camera_motion_threshold_spin.value()),
-            "camera/hud_scale": f"{float(self.camera_motion_hud_scale_spin.value()):.3f}",
-            **self.color_controls.values(),
             "decoder/native_hwaccel": self.native_hwaccel_combo.currentText(),
             "decoder/native_device": self.decoder_device_value(native=True),
             "decoder/device": self.decoder_device_value(),
@@ -2253,32 +2287,6 @@ class DataDisplayMixin:
             "paths/relative_paths": self.use_relative_path_check.checkState().value,
             "display/seek_preview_enabled": int(self.seek_preview_check.isChecked()),
             "display/seek_preview_width": self.seek_preview_width.value(),
-            "display/overlay_render_mode": (
-                "auto"
-                if self.overlay_render_mode_combo.currentText().strip().lower() == "auto"
-                else ("cuda" if self.overlay_render_mode_combo.currentText().strip().lower() in {"gpu", "cuda"} else "cpu")
-            ),
-            "display/gpu_overlay": int(self.gpu_overlay_check.isChecked()),
-            "display/gpu_allow_tf32": int(self.gpu_tf32_check.isChecked()),
-            "display/gpu_trail_raster": int(self.gpu_trail_raster_check.isChecked()),
-            "display/gpu_geometry_primitives": int(self.gpu_geometry_check.isChecked()),
-            "display/gpu_canvas_warp": int(self.gpu_canvas_warp_check.isChecked()),
-            "display/trail_alpha_bucket_step": int(self.trail_alpha_bucket_spin.value()),
-            "display/trail_color_bucket_step": int(self.trail_color_bucket_spin.value()),
-            "display/gpu_layer_cache_limit": int(self.gpu_layer_cache_limit_spin.value()),
-            "display/overlay_preview_batch": int(self.overlay_preview_batch_spin.value()),
-            "display/overlay_export_batch": int(self.overlay_export_batch_spin.value()),
-            "display/overlay_export_decode_queue": int(self.overlay_export_decode_queue_spin.value()),
-            "display/overlay_prefetch_frames": int(self.overlay_prefetch_frames_spin.value()),
-            "display/overlay_preview_backend": self.preview_overlay_backend(),
-            "display/overlay_packet_workers": int(self.overlay_packet_workers_spin.value()),
-            "display/overlay_packet_prefetch_frames": int(self.overlay_packet_prefetch_frames_spin.value()),
-            "display/overlay_packet_cache_mib": int(self.overlay_packet_cache_mib_spin.value()),
-            "display/overlay_gpu_text": int(self.overlay_gpu_text_check.isChecked()),
-            "display/overlay_gpu_geometry": int(self.overlay_gpu_geometry_check.isChecked()),
-            "display/overlay_gpu_trail": int(self.overlay_gpu_trail_check.isChecked()),
-            "display/trail_shader": int(self.trail_shader_check.isChecked()),
-            "display/overlay_cache_layers": int(self.overlay_cache_layers_check.isChecked()),
             "display/compact_save": self.compact_save_check.checkState().value,
             "display/save_target_only": int(self.save_target_only_check.isChecked()),
             "display/idle_layer_cache": int(self.idle_layer_cache_check.isChecked()),
@@ -2298,14 +2306,7 @@ class DataDisplayMixin:
             "ui/info_panel_height": int(self.ui_info_height_spin.value()),
         }
         values.update({
-            'display/overlay_preview_workers': self.overlay_preview_workers_spin.value(),
-            'display/overlay_export_workers': self.overlay_export_workers_spin.value(),
             'export/render_workers': self.overlay_export_workers_spin.value(),
-            'display/pick_trail': int(self.pick_trail_check.isChecked()),
-            'display/pick_progress': int(self.pick_progress_check.isChecked()),
-            'display/pick_all': int(self.pick_all_check.isChecked()),
-            'display/pick_before_frames': self.pick_before_edit.value(),
-            'display/pick_after_frames': self.pick_after_edit.value(),
         })
         values['review/verify_before_save'] = int(self.verify_before_save_check.isChecked())
         from core.type_catalog import catalog_settings
@@ -2326,8 +2327,14 @@ class DataDisplayMixin:
                 for key, value in values.items()}
 
     def project_display_styles(self) -> dict:
+        selection = self._saved_export_selection if self.export_settings_dialog is not None else self.export_selection
+        rect = selection.get('frame_rect')
         return {
             'global': self.display_style_settings_values(),
+            'trail_ids': [self.before_persistent_trail_edit.text(), self.after_persistent_trail_edit.text()],
+            'export': dict(range_text=selection.get('range_text', ''),
+                           range_start_end=selection.get('range_start_end', 0),
+                           frame_rect=list(rect) if rect else None),
             'id_colors': {str(key): list(rgb) for key, rgb in self.id_color_overrides.items()},
             'manual_id_colors': {key: list(rgb) for key, rgb in self.manual_id_color_overrides.items()},
         }
@@ -2364,7 +2371,19 @@ class DataDisplayMixin:
 
         self._loading_display_settings = True
         try:
+            previous_color = self.color_controls.applied_values
             self._load_display_styles(value)
+            trails = stored.get('trail_ids')
+            if not isinstance(trails, list) or len(trails) != 2:
+                trails = ['', '']
+            for edit, text in zip((self.before_persistent_trail_edit, self.after_persistent_trail_edit), trails):
+                self.set_widget_value_quietly(edit, str(text))
+            self._apply_overlay_styles()
+            self.reconfigure_overlay_packet_runtime()
+            self.update_camera_keyframe_marks()
+            self.reset_export_selection(stored.get('export'))
+            if self.cap is not None and self.color_controls.applied_values != previous_color:
+                self.reload_preview_decoders()
             if not keep_recovered_colors:
                 self.id_color_overrides = self.saved_project_colors(stored.get('id_colors'), int)
                 self.manual_id_color_overrides = self.saved_project_colors(stored.get('manual_id_colors'), str)

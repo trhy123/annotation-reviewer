@@ -485,6 +485,8 @@ class MainWindow(
         self.mpv_gl_seek_origin_frame: int | None = None
         self.mpv_gl_queued_frame: int | None = None
         self.mpv_gl_queued_update_panels = True
+        self._exact_step_in_flight = False
+        self._queued_step_size = 1
         self.mpv_gl_step_timer = QTimer(self)
         self.mpv_gl_step_timer.setSingleShot(True)
         self.mpv_gl_step_timer.timeout.connect(self.flush_mpv_gl_step)

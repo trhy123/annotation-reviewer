@@ -47,8 +47,8 @@ import math
 import re
 import numpy as np
 from ui.widgets import QLineEdit
-from ui.geometry_diagnostics import holdout_notices, ruler_warning
-from ui.scale_review_state import (SCALE_MODE_KEYS, saved_scale_mode, saved_ruler_highlights, ruler_color,
+from ui.geometry_diagnostics import evidence_links, holdout_notices, ruler_warning
+from ui.scale_review_state import (SCALE_MODE_KEYS, scale_bar_role, saved_scale_mode, saved_ruler_highlights, ruler_color,
                                    scale_click_sigma, scale_absolute_available, scale_selection_target, scale_rank_progress)
 
 
@@ -715,7 +715,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         all_bars, all_angles, excluded = self.scale_panel_evidence()
         bars = [bar for bar in all_bars if bar['id'] not in excluded]
         ids = {bar['id'] for bar in bars}
-        lengths = sum(len(self.scale_length_map(bar)) for bar in bars if bar.get('role') != 'direction_only')
+        lengths = sum(len(self.scale_length_map(bar)) for bar in bars if scale_bar_role(bar, all_angles) != 'direction_only')
         angles = sum({con['line_a'], con['line_b']} <= ids for con in all_angles)
         counts = tr('{bars}/{total} bars · {lengths} lengths · {angles} angles', bars=len(bars), total=len(all_bars), lengths=lengths, angles=angles)
         title = tr('{state} · {model} · {unit}', state=state, model=model, unit=unit)
@@ -728,10 +728,10 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         notices = holdout_notices(calibration)
         if notices and (result is None or result.state in ('conditional', 'accepted')):
             summary = join_text(' · ', [state, *notices, model, counts])
-        if warning and not message:
+        if warning and (not message or notices):
             summary = join_text(' · ', [state, warning])
         self.scale_guide_btn.setEnabled(bool(editing and not self._scale_drag_active))
-        self.scale_need_label.setText(summary)
+        self.scale_need_label.setText(evidence_links(summary))
         absolute, affine, homography = scale_rank_progress(calibration, diag,
             result=result.diagnostics if result else None,
             pending=editing and result is None and self.scale_draft.pending, has_bars=bool(bars))
@@ -745,15 +745,17 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
                 self.scale_model_combo.setCurrentIndex(self.scale_model_combo.findData(saved_scale_mode(active)))
         tips = [title, *notices, counts, self.scale_rank_label.text()]
         if editing and result and (conflict or notices or warning or result.state == 'incomplete'):
-            missing = any(bar.get('role') != 'direction_only' and
-                          len(self.scale_length_map(bar)) < len(bar['points']) - 1 for bar in bars)
-            if missing:
-                hint = tr('Guide → enter missing interval lengths')
+            missing = next((f"{bar['id']}:P{i+1}–P{i+2}" for bar in bars
+                            if scale_bar_role(bar, all_angles) != 'direction_only'
+                            for i in range(len(bar['points'])-1) if i not in self.scale_length_map(bar)), None)
+            if missing and result.state == 'incomplete':
+                hint = tr('Enter the measured length for {interval}', interval=missing)
             elif conflict or warning:
-                hint = tr('Guide → check intervals and angles')
+                hint = tr('Check the highlighted measurements')
             else:
-                hint = tr('Guide → add a known length in another position or direction')
-            self.scale_rank_label.setText(join_text(' · ', [hint, self.scale_rank_label.text()]))
+                hint = tr('Keep the bars and add an independent length')
+            link = '<a href="guide">' + tr('Guide') + '</a>'
+            self.scale_rank_label.setText(join_text(' · ', [link, evidence_links(hint), self.scale_rank_label.text()]))
             tips.append(hint)
         if notices:
             tips.append(tr('Each bar is omitted separately along with its constraints. Limited prediction does not identify a misplaced bar.'))
@@ -845,13 +847,16 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             self.add_scale_bar_btn.setEnabled(True)
         self.refresh_scale_bar_overlay()
         self.update_scale_status_labels()
+        self.statusBar().showMessage(tr("Scale calibration edit mode: Apply commits all changes as one History operation."))
         if baseline is None or self.scale_revision_stale(baseline):
             self.scale_evidence_changed(record=False)
-        self.statusBar().showMessage(tr("Scale calibration edit mode: Apply commits all changes as one History operation."))
+        else:
+            self.offer_suggested_bar(baseline)
 
     def finish_scale_edit_ui(self) -> None:
         self._scale_rectify_preview = None
         self._suggested_bar = None
+        self._suggestion_drag = None
         self.scale_model_combo.setEnabled(False)
         self.scale_draft.clear()
         self._scale_drag_active = False
@@ -1016,7 +1021,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         self.update_scale_status_labels()
         self.refresh_scale_bar_overlay()
 
-    def add_scale_bar(self) -> None:
+    def add_scale_bar(self, *, suggested=None) -> None:
         if not self.scale_edit_active:
             return
         if not self.scale_pending_bars:
@@ -1029,6 +1034,14 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         # New calibration lines intentionally have no default real length.
         reference = self.scale_reference_frame()
         points = [[cx, top], [cx, bottom]]
+        if suggested is not None:
+            points = suggested
+            if self.scale_pending_space == "source":
+                matrix = self.camera_reference_matrix(reference, self.current_frame, expanded=False)
+                points = [self.camera_canvas_transform_point(matrix, *point) for point in suggested]
+                if any(point is None for point in points):
+                    self.statusBar().showMessage(tr('Source frame · registration unavailable'))
+                    return
         observations = [self.geometry_observation(p) for p in points]
         if self.scale_pending_space == "source":
             projected = [self.scale_space_point_from_source(x, y) for x, y in points]
@@ -1298,17 +1311,19 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         if not bars:
             return None
         threshold = 12.0 / max(0.05, float(self.canvas.display_scale()))
-        best_point: tuple[float, int, int] | None = None
+        preferred = set(self.scale_selected_bar_indexes()) if self.scale_edit_active else set()
+        best_point = None
         for bar_index, bar in enumerate(bars):
             points = list(bar.get("points", []) or [])
             for point_index, raw in enumerate(points):
                 if not isinstance(raw, (list, tuple)) or len(raw) < 2:
                     continue
                 dist = math.hypot(float(x) - float(raw[0]), float(y) - float(raw[1]))
-                if dist <= threshold and (best_point is None or dist < best_point[0]):
-                    best_point = (dist, bar_index, point_index)
+                candidate = (bar_index not in preferred, dist, bar_index, point_index)
+                if dist <= threshold and (best_point is None or candidate < best_point):
+                    best_point = candidate
         if best_point is not None:
-            _dist, bi, pi = best_point
+            _, _dist, bi, pi = best_point
             raw = bars[bi]["points"][pi]
             return "point", bi, pi, 0.0, (float(raw[0]), float(raw[1]))
         best_segment: tuple[float, int, int, float, tuple[float, float]] | None = None

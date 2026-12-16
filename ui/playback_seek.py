@@ -751,17 +751,30 @@ class Playback_SeekMixin:
         if self.mpv_gl_pending_frame is not None:
             self.clear_mpv_gl_pending_seek(clear_queued=False, release_repaint=False)
         self.mpv_gl_queued_frame = int(target)
+        self._queued_step_size = max(1, abs(int(delta)))
         self.mpv_gl_queued_update_panels = True
-        # Throttle, rather than restart a debounce for every wheel packet.
-        # Continuous/inertial scrolling must keep presenting frames while the
-        # newest accumulated position replaces obsolete queued positions.
+        # Collect single steps within this event loop turn. Keep the wheel
+        # throttle for larger jumps without delaying every frame by 12 ms.
         if not self.mpv_gl_step_timer.isActive():
-            self.mpv_gl_step_timer.start(12)
+            self.mpv_gl_step_timer.start(0 if self._queued_step_size == 1 else 12)
 
     def flush_mpv_gl_step(self) -> None:
         target = self.mpv_gl_queued_frame
         if target is None:
             return
+        # Only one exact step may be in flight. Replacing it on each key repeat
+        # invalidates every completed picture when decoding takes longer than
+        # the repeat interval. Accumulate the destination while it finishes.
+        if self.exact_paused_pending_frame is not None and self._exact_step_in_flight:
+            return
+        # Drain short bursts in order. Keep long scrubs bounded by coalescing
+        # positions outside the nearby-frame window.
+        remaining = None
+        distance = int(target) - int(self.current_frame)
+        stride = self._queued_step_size
+        if stride < abs(distance) <= 12:
+            remaining = target
+            target = int(self.current_frame) + (stride if distance > 0 else -stride)
         update_panels = bool(self.mpv_gl_queued_update_panels)
         self.mpv_gl_queued_frame = None
         self.mpv_gl_queued_update_panels = True
@@ -783,6 +796,7 @@ class Playback_SeekMixin:
             # seeking decoders for every wheel packet.
             sync_native=False,
         )
+        self.mpv_gl_queued_frame = remaining
 
     def exact_paused_seek_threshold(self) -> int:
         value = safe_int(
@@ -839,6 +853,7 @@ class Playback_SeekMixin:
         self.exact_paused_generation += 1
         generation = int(self.exact_paused_generation)
         self.exact_paused_pending_frame = int(frame_i)
+        self._exact_step_in_flight = source == "coalesced-step"
         self.exact_paused_update_panels = bool(update_panels)
         self.exact_paused_return_state = return_state
         self.exact_paused_fallback_generation = None
@@ -963,6 +978,8 @@ class Playback_SeekMixin:
         resuming_seek = self.playback_state in (PlaybackState.SEEKING, PlaybackState.STEPPING) or (
             frame_id == self.play_start_frame and self.decode_stop.is_set())
         self.exact_paused_pending_frame = None
+        if self._exact_step_in_flight and self.mpv_gl_queued_frame is not None:
+            self.mpv_gl_step_timer.start(0)
         if error or frame is None:
             if isinstance(self.cap, OrdinalVideoCapture):
                 if return_state != PlaybackState.PLAYING and getattr(self.session, 'video_frame_count_verified', False):

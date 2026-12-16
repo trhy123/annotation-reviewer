@@ -322,6 +322,39 @@ class OrdinalDecoderTests(unittest.TestCase):
         self.assertEqual(ffmpeg_hwaccel_args('none'),[])
         self.assertEqual(ffmpeg_hwaccel_args('videotoolbox'),['-hwaccel','videotoolbox'])
 
+    def test_backward_steps_can_use_verified_frames_while_the_previous_block_loads(self):
+        from threading import Event
+        from workers.decoding import ExactPausedFrameDecoder
+        started, release, ready = Event(), Event(), Event()
+        received = []
+        reader = OrdinalVideoCapture(self.path, prefer_ffmpeg=True)
+        reader.seekable = True
+        for i in range(20, 26):
+            reader._remember(i, self.pictures[i-1])
+        def read(frame):
+            if frame < 20:
+                started.set()
+                release.wait(3)
+            return self.pictures[frame-1]
+        with patch('workers.decoding.open_video_capture', return_value=reader), patch.object(reader, 'read_frame', read):
+            decoder = ExactPausedFrameDecoder(lambda *item: (received.append(item), ready.set()))
+            try:
+                for i in (25, 24):
+                    ready.clear()
+                    decoder.request(i, self.path, i)
+                    self.assertTrue(ready.wait(1))
+                self.assertTrue(started.wait(1))
+                for i in (23, 22, 21, 20):
+                    ready.clear()
+                    decoder.request(i, self.path, i)
+                    self.assertTrue(ready.wait(.5))
+                    np.testing.assert_array_equal(received[-1][2], self.pictures[i-1])
+                self.assertEqual([r[1] for r in received], [25, 24, 23, 22, 21, 20])
+                self.assertLessEqual(decoder._cache_bytes, decoder._cache_limit_bytes)
+            finally:
+                release.set()
+                decoder.close()
+
     def test_exact_sequential_requests_preserve_the_idle_capture(self):
         from threading import Event
         from workers.decoding import ExactPausedFrameDecoder
@@ -405,6 +438,8 @@ class OrdinalDecoderTests(unittest.TestCase):
                 decoder.request(1, self.path, 2)
                 self.assertTrue(ready.wait(10))
             self.assertFalse(frames[0][-1], frames[0][-1])
+            self.assertIn(1, reader.cache)
+            np.testing.assert_array_equal(reader.cache[1], self.pictures[0])
             process = reader.process
             self.assertIsNotNone(process)
             self.assertIsNone(decoder.take_sequential_capture(self.path, 4, reader.ffmpeg, []))
@@ -663,9 +698,12 @@ class OrdinalDecoderTests(unittest.TestCase):
             finally:decoder.close()
 
     def test_uncached_approximate_thumbnail_handles_timestamp_gap_without_identity_changes(self):
-        from PySide6.QtCore import QCoreApplication
+        import os
+        from PySide6.QtWidgets import QApplication
         from workers.seek_thumbnail import SeekThumbnailWorker
-        app=QCoreApplication.instance() or QCoreApplication([])
+        # Other tests may need widgets later in this same Qt process.
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        app = QApplication.instance() or QApplication([])
         worker=SeekThumbnailWorker();results=[]
         worker.completed.connect(results.append)
         try:

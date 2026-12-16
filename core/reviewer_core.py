@@ -2567,6 +2567,15 @@ class AnnotationSession:
             values.get('raw_cache'), self.annotation_path or csv_out,
             project=source, expected=values.get('raw_metadata'))
         compact = bool(getattr(self, 'compact_save', False))
+        if compact:
+            from core.display_settings import PROJECT_DISPLAY_STYLE_KEY
+            values.pop(PROJECT_DISPLAY_STYLE_KEY, None)
+            remove_metadata.add(PROJECT_DISPLAY_STYLE_KEY)
+            if isinstance(camera, dict) and 'hud_scale' in camera:
+                values['camera_anchor_keyframes'] = {k: v for k, v in camera.items() if k != 'hud_scale'}
+            if points.get('marker_types'):
+                definitions = [{k: v for k, v in row.items() if k != 'style'} for row in points['marker_types']]
+                values['info_points'] = dict(points, marker_types=definitions)
         with annotation_writer(csv_out, source=source if not replace_existing else None,
                                replace_existing=replace_existing and not same_target,
                                allow_existing=same_target or replace_shell or (replace_existing and target_exists),

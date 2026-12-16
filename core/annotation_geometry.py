@@ -167,7 +167,8 @@ def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibi
     rotation = None
     if directed:
         endpoint = marker_native(direction.get('direction_observation') or direction, direction['direction_px'])
-        rotation = origin_axis_rotation(calibration, markers[axis]['native'], endpoint, y_axis=axis == 'y_positive')
+        rotation = origin_axis_rotation(calibration, markers[axis]['native'], endpoint,
+                                        y_axis=axis == 'y_positive', y_up=axis in ('x_positive', 'y_positive'))
 
     def project_metric(points):
         result = (planar_metric_points(calibration, points, origin) if planar

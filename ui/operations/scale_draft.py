@@ -137,6 +137,7 @@ class ScaleDraftMixin:
             return
         self._scale_tick_fits = {}
         self._suggested_bar = None
+        self._suggestion_drag = None
         if record and not self._scale_drag_active:
             self.record_scale_draft_edit()
         self.scale_draft.invalidate(keep_preview=keep_preview)
@@ -161,6 +162,8 @@ class ScaleDraftMixin:
         if self._scale_drag_active:
             self.update_scale_status_labels()
             return
+        if result.state in ('conditional', 'accepted', 'incomplete') and result.error is None:
+            self.offer_suggested_bar(result.calibration, result.diagnostics)
         # Keep the pointer-to-source transform fixed during a drag.
         self._scale_rectify_preview = self.scale_draft.last_valid
         if self.canvas_rectify_check.isChecked() and self.camera_canvas_mode() == 'fixed_canvas':
@@ -188,6 +191,10 @@ class ScaleDraftMixin:
             if hasattr(error, 'missing_segments'):
                 return join_text(', ', [tr('{ruler}:P{first}–P{last} needs a length',
                     ruler=error.ruler_id, first=i+1, last=i+2) for i in error.missing_segments])
+            if hasattr(error, 'segment') and hasattr(error, 'ruler_id'):
+                return tr('Check {target}', target=f'{error.ruler_id}:P{error.segment+1}–P{error.segment+2}')
+            if hasattr(error, 'line_a') and hasattr(error, 'line_b'):
+                return tr('Check {target}', target=f'{error.line_a} ∠ {error.line_b}')
             if hasattr(error, 'point_index'):
                 return tr('{ruler}:P{point} exceeds its click-error limit', ruler=error.ruler_id, point=error.point_index+1)
         if result.state == 'conflict':

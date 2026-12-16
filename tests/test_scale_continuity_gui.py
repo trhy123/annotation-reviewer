@@ -113,6 +113,90 @@ class ScaleContinuityTests(unittest.TestCase):
         w.show_suggested_bar(None)
         self.assertIsNone(w.canvas.suggested_bar)
 
+    def test_step_burst_waits_for_pending_picture_and_drains_in_order(self):
+        w = self.window
+        w.session.total_frames = 100
+        w.current_frame = 72
+        w.exact_paused_pending_frame = 71
+        w._exact_step_in_flight = True
+        with patch.object(w, 'request_exact_paused_frame') as request:
+            for _ in range(4):
+                w.queue_mpv_gl_step(-1)
+                w.flush_mpv_gl_step()
+            request.assert_not_called()
+            self.assertEqual(w.mpv_gl_queued_frame, 67)
+            w.current_frame = 71
+            w.exact_paused_pending_frame = None
+            for frame in range(70, 66, -1):
+                w.flush_mpv_gl_step()
+                self.assertEqual(request.call_args.args[0], frame)
+                w.current_frame = frame
+            self.assertIsNone(w.mpv_gl_queued_frame)
+        w.mpv_gl_step_timer.stop()
+
+    def test_retained_paused_texture_tracks_switch_without_stepping(self):
+        c = self.window.canvas
+        c.set_native_video_mode(True)
+        c.set_frame_bgr(np.zeros((40, 80, 3), np.uint8))
+        c.set_exact_paused_video_active(True)
+        transform = np.array([[0., -1., 40.], [1., 0., 0.], [0., 0., 1.]])
+        for matrix, size in ((transform, (40, 80)), (None, (80, 40))):
+            c.set_coordinate_transform(matrix)
+            c.set_video_dimensions(*size)
+            self.assertEqual(c.gl_video_output_size, size)
+            np.testing.assert_equal(c.gl_video_source_to_output, matrix)
+        c.set_native_video_mode(False)
+
+    def test_suggested_bar_can_be_dismissed_dragged_and_undone(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        w = self.start()
+        c = w.canvas
+        c.set_video_dimensions(600, 440)
+        def pos(x, y):
+            return c.video_to_widget_float(x, y)
+        pair = [(40., 40.), (180., 40.)]
+        w.show_suggested_bar(pair)
+        QTest.mouseClick(c, Qt.LeftButton, pos=pos(220, 360))
+        self.assertIsNone(c.suggested_bar)
+        self.assertEqual(len(w.scale_pending_bars), 1)
+        w.show_suggested_bar([(100., 110.), (300., 110.)])
+        QTest.mouseClick(c, Qt.LeftButton, pos=pos(300, 110))
+        self.assertIsNone(c.suggested_bar)
+        self.assertEqual(len(w.scale_pending_bars), 1)
+        self.assertEqual(w.scale_selected_point, (0, 0))
+        w.show_suggested_bar(pair)
+        QTest.mouseClick(c, Qt.LeftButton, pos=pos(110, 40))
+        self.assertEqual(len(w.scale_pending_bars), 2)
+        self.assertFalse(w.scale_length_map(w.scale_pending_bars[-1]))
+        w.undo_scale_draft()
+        w.show_suggested_bar(pair)
+        QTest.mousePress(c, Qt.LeftButton, pos=pos(110, 40))
+        QTest.mouseMove(c, pos(110, 70))
+        QTest.mouseRelease(c, Qt.LeftButton, pos=pos(110, 70))
+        self.assertIsNone(c.suggested_bar)
+        self.assertEqual(len(w.scale_pending_bars), 2)
+        bar = w.scale_pending_bars[-1]
+        np.testing.assert_allclose(bar['points'], [[40., 70.], [180., 70.]], atol=2)
+        self.assertFalse(w.scale_length_map(bar))
+        w.undo_scale_draft()
+        self.assertEqual(len(w.scale_pending_bars), 1)
+        w.show_suggested_bar(pair)
+        QTest.mousePress(c, Qt.LeftButton, pos=pos(180, 40))
+        QTest.mouseRelease(c, Qt.LeftButton, pos=pos(180, 80))
+        np.testing.assert_allclose(w.scale_pending_bars[-1]['points'], [[40., 40.], [180., 80.]], atol=2)
+
+    def test_close_points_prefer_selected_line_in_both_hit_paths(self):
+        w = self.start()
+        w.canvas.set_video_dimensions(600, 440)
+        w.add_scale_bar()
+        w.scale_pending_bars[1]['points'][0][0] += 1
+        w.scale_selected_lines = [1]
+        w.refresh_scale_bar_overlay()
+        self.assertEqual(w.scale_hit_test(300., 110.)[1:3], (1, 0))
+        pos = w.canvas.video_to_widget_float(300., 110.)
+        self.assertEqual(w.canvas.hit_scale_point_marker(pos), (1, 0))
+
     def test_suggests_missing_directions_without_adding_evidence(self):
         from ui.scale_guidance import suggested_bars
         lines = [dict(id='L1', points=[[200., 10.], [200., 290.]], lengths_cm=[dict(segment=0, cm=14)])]
@@ -397,8 +481,11 @@ class ScaleContinuityTests(unittest.TestCase):
         basis = pts[1:]-pts[0]
         self.assertAlmostEqual(np.linalg.norm(basis[0]), np.linalg.norm(basis[1]))
         self.assertAlmostEqual(np.dot(*basis), 0.)
+        w.show_calibration_page(w.scale_tab_widget)
         w.begin_scale_edit()
         w.update_scale_status_labels()
+        self.assertTrue(w.canvas.suggested_bar)
+        self.assertEqual(len(w.scale_pending_bars), 3)
         self.assertIn('L1', w.scale_need_label.text())
         w.cancel_scale_edit()
         from core.scale_calibration import ruler_line_calibration
@@ -520,7 +607,10 @@ class ScaleContinuityTests(unittest.TestCase):
                                                        'hive': dict(x=10, y=15, frame=1)})
         w.update_marker_table()
         col = w._marker_columns.index('x_positive')
+        w.marker_table.setCurrentCell(0, col)
         w.marker_cell_clicked(0, col)
+        self.assertFalse(w.canvas.marker_pick_active)
+        w.marker_set_btn.click()
         self.assertTrue(w.canvas.marker_pick_active)
         self.assertTrue(w.canvas.pick_hint)
         w.handle_canvas_click(10., 15., False, False)

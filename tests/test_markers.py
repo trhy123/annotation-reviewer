@@ -38,14 +38,18 @@ class MarkerTests(unittest.TestCase):
         origin = next(row for row in w.visible_markers() if row['key'] == 'origin')
         w.apply_marker_value(origin, dict(x=40, y=50, frame=1))
         self.assertEqual(w.marker_table.rowCount(), 2)
-        w.marker_cell_clicked(0, w._marker_columns.index('x_positive'))
+        col = w._marker_columns.index('x_positive')
+        w.marker_table.setCurrentCell(0, col)
+        w.marker_cell_clicked(0, col)
+        self.assertFalse(w.canvas.marker_pick_active)
+        w.marker_set_btn.click()
         w.accept_canvas_pick(10, 20)
         w.accept_canvas_pick(50, 60)
         self.assertEqual(marker_value(w.session, 'origin'), dict(x=40, y=50, frame=1))
         self.assertAlmostEqual(w.origin_canvas_angle(), -45.)
         w.apply_marker_value(origin, dict(x=60, y=80, frame=1))
         self.assertAlmostEqual(w.origin_canvas_angle(), -45.)
-        self.assertIn('45.00°', w.marker_table.item(0, w._marker_columns.index('x_positive')).text())
+        self.assertIn('-45.00°', w.marker_table.item(0, w._marker_columns.index('x_positive')).text())
         self.assertIn('${x_positive}', w.marker_table.item(0, w._marker_columns.index('y_positive')).text())
         w.set_camera_canvas_mode('fixed_canvas', refresh=False)
         w.canvas_level_check.click()
@@ -58,7 +62,7 @@ class MarkerTests(unittest.TestCase):
 
     def test_independent_axis_must_be_orthogonal(self):
         w = self.select_marker('origin')
-        w.set_marker_vector('y_positive', (20, 30), (10, 40))
+        w.set_marker_vector('y_positive', (20, 30), (30, 20))
         self.assertAlmostEqual(w.origin_canvas_angle(), -45.)
         with self.assertRaisesRegex(ValueError, '90°'):
             w.set_marker_vector('x_positive', (80, 10), (90, 10))
@@ -89,7 +93,10 @@ class MarkerTests(unittest.TestCase):
         w.marker_types.append(dict(key='ledge', kind='direction', enabled=True, name='Ledge', style=style.style_values))
         w.update_marker_table()
         col = w._marker_columns.index('ledge')
+        w.marker_table.setCurrentCell(0, col)
         w.marker_cell_clicked(0, col)
+        self.assertFalse(w.canvas.marker_pick_active)
+        w.marker_set_btn.click()
         self.assertTrue(w.marker_set_btn.isChecked())
         w.accept_canvas_pick(125, 20)
         w.accept_canvas_pick(160, 25)
@@ -97,7 +104,8 @@ class MarkerTests(unittest.TestCase):
         self.assertIsNone(w.origin_canvas_angle())
         value = marker_value(w.session, 'ledge')
         self.assertEqual(parse_marker_value('direction', marker_text(value), 5)['direction_px'], [160, 25])
-        self.assertIn('8.13°', w.marker_table.item(0, col).text())
+        self.assertEqual(marker_text(value), f'125, 20 -- 160, 25 (Frame={w.current_frame})')
+        self.assertIn('-8.13°', w.marker_table.item(0, col).text())
 
     def test_marker_table_and_save_options(self):
         w = self.w

@@ -264,13 +264,13 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(contract['markers']['origin']['direction_deg'], 0.)
         self.assertEqual(rows.x.tolist(), [40., 30.])
 
-        for axis, end in [('x_positive', [70., 40.]), ('y_positive', [50., 20.])]:
+        for axis, end in [('x_positive', [70., 40.]), ('y_positive', [90., 20.])]:
             independent = {'origin': dict(x=20., y=20., frame=1),
                            axis: dict(kind='direction', x=70., y=20., frame=2, direction_px=end)}
             oriented, _ = registered_annotation_rows(rows, dict(camera_anchor_keyframes=cam,
                 scale_calibration=10., info_points=dict(markers=independent)))
-            for field in ('registered_x_cm', 'registered_y_cm'):
-                np.testing.assert_allclose(oriented[field], values[field], atol=1e-8)
+            np.testing.assert_allclose(oriented['registered_x_cm'], [0., 2.], atol=1e-8)
+            np.testing.assert_allclose(oriented['registered_y_cm'], [2., 0.], atol=1e-8)
 
     def test_markers_with_separate_direction_observation_and_missing_reference(self):
         from core.annotation_geometry import registered_annotation_rows

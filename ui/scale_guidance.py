@@ -37,6 +37,19 @@ def correction_rows(diagnostics):
     return list(rows.values())
 
 
+def needs_independent_bar(calibration, diagnostics=None):
+    from ui.geometry_diagnostics import holdout_notices
+    if holdout_notices(calibration):
+        return True
+    diag = diagnostics or (calibration.get('diagnostics') if isinstance(calibration, dict) else None) or {}
+    model = diag.get('selected_model') or diag.get('requested_model')
+    if model not in ('affine', 'homography'):
+        return False
+    fit = diag.get('candidates', {}).get(model, diag)
+    return (fit.get('rank', 0) < fit.get('required_rank', 0)
+            or fit.get('validation_status') == 'insufficient_validation')
+
+
 def suggested_bars(lines, size):
     # Prefer a missing direction, then distance from parallel measured rulers.
     # A direction-only line is not a known length.

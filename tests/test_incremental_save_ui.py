@@ -245,6 +245,7 @@ class SaveButtonsTests(unittest.TestCase):
     def test_sqlite_display_styles_follow_the_saved_project(self):
         from PySide6.QtGui import QColor
         from core.display_settings import PROJECT_DISPLAY_STYLE_KEY
+        from PySide6.QtCore import Qt
         from test_settings_roundtrip import SettingsRoundtripTests
 
         with tempfile.TemporaryDirectory() as folder:
@@ -277,6 +278,14 @@ class SaveButtonsTests(unittest.TestCase):
                 window.box_thickness_spin.setValue(2.5)
                 window.metric_grid_opacity_spin.setValue(43)
                 window.before_start_width_spin.setValue(7.5)
+                window.set_camera_marker_state(2)
+                window.set_camera_canvas_mode('fixed_canvas', refresh=False)
+                window.before_all_trail_btn.setChecked(False)
+                window.before_persistent_trail_edit.setText('1')
+                window.color_controls.peak.setValue(400)
+                window.overlay_gpu_geometry_check.setChecked(False)
+                window.overlay_packet_prefetch_frames_spin.setValue(7)
+                window.export_selection.update(range_text='1-2', frame_rect=(61, 49, 25, 42))
                 window.hud_checks['camera'].setChecked(False)
                 window.selected_track_ids = {1}
                 with patch('ui.data.display.QColorDialog.getColor', return_value=QColor(35, 83, 171)):
@@ -308,6 +317,8 @@ class SaveButtonsTests(unittest.TestCase):
 
                 window.playback_no_drop_check.click()
                 window.load_annotation(legacy, auto_open_video=False)
+                self.assertIsNone(window.export_selection['frame_rect'])
+                self.assertEqual(window.before_persistent_trail_edit.text(), '')
                 self.assertEqual(window.box_thickness_spin.value(), initial_box)
                 self.assertEqual(window.metric_grid_opacity_spin.value(), initial_grid)
                 self.assertTrue(window.hud_checks['camera'].isChecked())
@@ -319,11 +330,28 @@ class SaveButtonsTests(unittest.TestCase):
                 self.assertEqual(window.box_thickness_spin.value(), 2.5)
                 self.assertEqual(window.metric_grid_opacity_spin.value(), 43)
                 self.assertEqual(window.before_start_width_spin.value(), 7.5)
+                self.assertEqual(window.camera_motion_marker_check.checkState().value, 2)
+                self.assertEqual(window.camera_canvas_mode(), 'fixed_canvas')
+                self.assertIn(1, window.persistent_before_trail_ids)
+                self.assertEqual(window.color_controls.peak.value(), 400)
+                self.assertFalse(window.overlay_gpu_geometry_check.isChecked())
+                self.assertEqual(window.overlay_packet_prefetch_frames_spin.value(), 7)
+                self.assertEqual(window.export_selection['range_text'], '1-2')
+                self.assertEqual(window.export_selection['frame_rect'], (61, 49, 25, 42))
                 self.assertFalse(window.hud_checks['camera'].isChecked())
                 self.assertFalse(window.camera_motion_hud_check.isChecked())
                 self.assertEqual(window.id_color_overrides, {1: (35, 83, 171)})
                 self.assertEqual(window.playback_frame_policy(), 'complete')
                 self.assertFalse(window.session.dirty)
+                window.compact_save_check.setCheckState(Qt.CheckState.Checked)
+                window.save_current_annotations()
+                self.wait_for_save(window)
+                failed.assert_not_called()
+                compact = load_annotations(copy)[1]
+                self.assertNotIn(PROJECT_DISPLAY_STYLE_KEY, compact)
+                self.assertNotIn('hud_scale', compact.get('camera_anchor_keyframes', {}))
+                for row in compact['info_points'].get('marker_types', []):
+                    self.assertNotIn('style', row)
 
     def test_file_name_only_edit_saves_and_reopens(self):
         from PySide6.QtCore import Qt

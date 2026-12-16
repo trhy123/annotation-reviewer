@@ -85,6 +85,7 @@ class OrdinalVideoCapture:
         self.process = None
         self.pipe_position = None
         self.seek_margin = 1. if seek_mode == 'accurate' else .05
+        self.seek_lookbehind = 0
         self.decoder_info = {}
         self.cache = OrderedDict()
         self.cache_bytes = 0
@@ -506,7 +507,9 @@ class OrdinalVideoCapture:
             last_error = ''
             for margin in ((.05, 1.) if self.seek_margin < 1. else (1.,)):
                 try:
-                    self._start_pipe(frame, seek_margin=margin)
+                    # Paused navigation can cache earlier pictures from the same
+                    # verified seek. The requested ordinal still ends the read.
+                    self._start_pipe(max(1, frame - self.seek_lookbehind), seek_margin=margin)
                     while True:
                         if self.cancelled is not None and self.cancelled():
                             raise InterruptedError('Frame request cancelled.')

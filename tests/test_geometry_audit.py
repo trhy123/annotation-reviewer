@@ -316,12 +316,12 @@ class GridOutputTests(unittest.TestCase):
             else:
                 self.assertFalse(np.array_equal(*stable))
 
-    def test_scalar_y_ticks_increase_downward_like_positive_y_marker(self):
+    def test_scalar_y_ticks_increase_upward_like_positive_y_marker(self):
         from PySide6.QtCore import QRectF
         from rendering.metric_grid import metric_axis_geometry
 
         _, ticks = metric_axis_geometry(5., (50., 50.), np.eye(3), QRectF(0, 0, 100, 100), lambda scale: 5., 2.)
-        self.assertIn(((50., 75.), 5.), [(point, value) for _, point, value, horizontal in ticks if not horizontal])
+        self.assertIn(((50., 25.), 5.), [(point, value) for _, point, value, horizontal in ticks if not horizontal])
         self.assertFalse(any(value == 0 for _, _, value, _ in ticks))
 
 

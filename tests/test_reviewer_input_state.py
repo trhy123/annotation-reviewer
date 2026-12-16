@@ -78,6 +78,7 @@ class ReviewerInputStateTests(unittest.TestCase):
     def tearDown(self) -> None:
         # Unit tests intentionally mutate session data. Never let the normal
         # save/recovery prompts turn headless teardown into a modal wait.
+        self.window.remember_project_display_styles()
         self.window.session.dirty = False
         self.window.session.last_saved_path = None
         self.window._recovery_enabled = False

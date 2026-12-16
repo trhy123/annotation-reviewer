@@ -301,8 +301,17 @@ class BrowseWindowTests(unittest.TestCase):
             window.reset_loaded_bout_state(refresh_ui=False, preserve_browse=True)
             window.load_video(path, refresh=False, auto_open_csv=False, preserve_browse=True)
             self.assertEqual([e.frame for e in history.positions.entries], [1, 10])
+            # Attaching the first video to an open SQLite keeps the project's crop.
+            window.session.video_path = None
+            window.session.annotation_path = path.with_suffix('.sqlite')
+            window.export_selection.update(range_text='2-8', frame_rect=(5, 6, 70, 80))
+            window.load_video(path, refresh=False, auto_open_csv=False)
+            self.assertEqual(window.export_selection['frame_rect'], (5, 6, 70, 80))
+            self.assertEqual(window.export_selection['range_text'], '2-8')
             window.load_video(path.with_name('other.avi'), refresh=False, auto_open_csv=False)
             self.assertEqual(history.positions.entries, [])
+            self.assertIsNone(window.export_selection['frame_rect'])
+            self.assertEqual(window.export_selection['range_text'], '')
 
     def test_modifier_selection_browse_and_native_overlay_side_buttons(self):
         window = self.window

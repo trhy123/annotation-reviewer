@@ -3651,7 +3651,7 @@ def _bounded_planar_ticks(lower, upper, centre, step, limit):
     return np.asarray(sorted(levels), dtype=float) * step
 
 
-def origin_axis_rotation(calibration, origin, endpoint, *, y_axis=False):
+def origin_axis_rotation(calibration, origin, endpoint, *, y_axis=False, y_up=False):
     """Express a free two-point vector in the metric plane, independently of its datum."""
     if isinstance(calibration, dict) and calibration.get('type') in ('ruler_1d', 'scale_evidence'):
         return None
@@ -3666,8 +3666,8 @@ def origin_axis_rotation(calibration, origin, endpoint, *, y_axis=False):
         return None
     x, y = direction / norm
     if y_axis:
-        x, y = y, -x
-    return np.array([[x, y], [-y, x]])
+        x, y = (-y, x) if y_up else (y, -x)
+    return np.array([[x, y], [y, -x] if y_up else [-y, x]])
 
 
 def grid_polylines(

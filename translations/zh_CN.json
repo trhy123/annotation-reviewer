@@ -3758,7 +3758,7 @@
     "Guide → add a known length in another position or direction": "标定建议 → 在其他位置或方向补一根实长尺",
     "Guide → check intervals and angles": "标定建议 → 核对区段和夹角",
     "Hide suggestion": "隐藏建议位置",
-    "Keep the existing bars. Add independent measurements.": "保留现有标尺，补充独立实测值。",
+    "Keep the existing bars. Add independent measurements.": "保留现有标尺，补充独立实长尺。",
     "Pick the endpoint on the same frame. Esc cancels.": "在同一帧选取终点。按 Esc 取消。",
     "Pick the start of the vector. Esc cancels.": "选取向量起点。按 Esc 取消。",
     "Select Fixed canvas and define +X or +Y in Markers. The X axis will point right.": "选择固定画布，在标记中设置 +X 或 +Y，使 X 轴向右。",
@@ -3778,6 +3778,21 @@
     "{label} · input {a} · independent prediction {b}": "{label} · 输入 {a} · 独立预测 {b}",
     "horizontal": "横向",
     "vertical": "纵向",
-    "Guide → enter missing interval lengths": "标定建议 → 补全缺失的区段长度"
+    "Guide → enter missing interval lengths": "标定建议 → 补全缺失的区段长度",
+    "Insufficient Camera support at frame {frame}. The proposed motion cannot map it to the reference frame. Check anchors there or keep the current Camera.": "第 {frame} 帧的相机观测支持不足。候选方案无法将该帧对齐到参考帧。请检查该帧附近的锚点，或保留当前相机方案。",
+    "Check anchors at the affected frames, or keep the current Camera.": "检查相关帧附近的锚点，或保留当前相机方案。",
+    "Check the highlighted measurements": "核对高亮标记的测量值",
+    "Enter the measured length for {interval}": "填写 {interval} 的实测长度",
+    "Keep the bars and add an independent length": "保留现有标尺，补充独立实长尺",
+    "Click to check or edit {targets}": "点击核对或编辑 {targets}",
+    "Open Advanced to check the constraints and model options.": "展开高级设置，检查约束和模型选项。",
+    "Next step": "下一步",
+    "Click or drag to add a bar": "单击或拖动添加定标棒",
+    "Click or drag the green line to add a bar, then enter its measured length. Click elsewhere to dismiss.": "单击或拖动绿色虚线添加定标棒，再填写实测长度。点击其他位置可收起。",
+    "The positive Y direction must be 90° counterclockwise from positive X in the calibrated plane. Clear one direction to derive it automatically.": "在标定平面中，Y 正方向必须从 X 正方向逆时针旋转 90°。清空一个方向可自动推算。",
+    "Select Set to pick two points. Double-click to edit the endpoints.": "点击“设置”后依次拾取两点。双击可编辑端点。",
+    "x1, y1 -- x2, y2 (Frame=n)": "x1, y1 -- x2, y2 (Frame=n)",
+    "Enter x1, y1 -- x2, y2 (Frame=n).": "输入 x1, y1 -- x2, y2 (Frame=n)。",
+    "Check {target}": "核对 {target}"
   }
 ]

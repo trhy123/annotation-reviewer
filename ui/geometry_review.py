@@ -6,10 +6,11 @@ import math
 import numpy as np
 from PySide6.QtCore import QEvent, QPoint, QRect, QSignalBlocker, QTimer, Qt
 from PySide6.QtWidgets import (QAbstractItemView, QFormLayout, QHBoxLayout, QHeaderView,
-                               QRubberBand, QTableWidgetItem, QVBoxLayout)
+                               QRubberBand, QTableWidgetItem, QTextBrowser, QVBoxLayout)
 
-from app.i18n import display_text, join_text, tr
-from ui.geometry_diagnostics import diagnostic_html, geometry_issue_text
+from app.i18n import bind_text, display_text, join_text, tr
+from ui.geometry_diagnostics import (diagnostic_html, evidence_label, evidence_links, evidence_target,
+                                     geometry_issue_text)
 from ui.help_text import set_help
 from ui.scale_fit import conditional_scale_reasons
 from ui.scale_review_state import SCALE_MODE_KEYS, saved_scale_mode, saved_ruler_highlights, compatible_plane_choices
@@ -19,7 +20,13 @@ from core.camera_solution import freeze_camera_solution
 from core.scale_calibration import RULER_PLANE
 from core.scale_calibration import (RulerAngleConflict, RulerIntervalError, RulerLengthConflict, RulerObservationError, RulerPointError,
                                     calibration_to_json_value)
-from ui.widgets import QCheckBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton, QTableWidget, QTextEdit, QToolButton, ResolvedComboBox
+from ui.widgets import QCheckBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton, QTableWidget, QToolButton, ResolvedComboBox
+
+
+class ReviewDetails(QTextBrowser):
+    def setHtml(self, text):
+        super().setHtml(display_text(text))
+        bind_text(self, 'content', text, 'setHtml', 'toHtml')
 
 
 class GeometryReviewDialog(QDialog):
@@ -46,12 +53,8 @@ class GeometryReviewDialog(QDialog):
         self.status = QLabel()
         self.status.setWordWrap(True)
         body.addWidget(self.status)
-        self.preview_hint = QLabel(tr('A valid candidate is previewed on the main canvas. This window is for choosing a model and reviewing diagnostics; previewing does not change the saved calibration.'))
-        self.preview_hint.setWordWrap(True)
-        body.addWidget(self.preview_hint)
-        legend = QLabel(tr('Bar IDs: normal colours identify bars; yellow = observation review; red = conflict or missing evidence; grey × = excluded.'))
-        legend.setWordWrap(True)
-        body.addWidget(legend)
+        self.status.setToolTip(tr('A valid candidate is previewed on the main canvas. This window is for choosing a model and reviewing diagnostics; previewing does not change the saved calibration.'))
+        self.status.setStyleSheet('font-weight: 600')
         modes = QHBoxLayout()
         body.addLayout(modes)
         modes.addWidget(QLabel(tr('Model:')))
@@ -127,8 +130,14 @@ class GeometryReviewDialog(QDialog):
         self.locate.activated.connect(self.locate_ruler)
         self.form.addRow(self.locate)
 
-        self.diagnostics = QTextEdit()
-        self.diagnostics.setReadOnly(True)
+        self.next_step = QLabel()
+        self.next_step.setWordWrap(True)
+        self.next_step.setTextFormat(Qt.TextFormat.RichText)
+        self.next_step.linkActivated.connect(self.follow_link)
+        body.addWidget(self.next_step)
+        self.diagnostics = ReviewDetails()
+        self.diagnostics.setOpenLinks(False)
+        self.diagnostics.anchorClicked.connect(lambda url: self.follow_link(url.toString()))
         self.diagnostics.setMinimumHeight(125)
         body.addWidget(self.diagnostics, 1)
         self.findings = QTableWidget(0, 2)
@@ -139,12 +148,15 @@ class GeometryReviewDialog(QDialog):
         self.findings.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.findings.setMinimumHeight(95)
         self.findings.hide()
-        self.findings.cellDoubleClicked.connect(
+        self.findings.cellClicked.connect(
             lambda row, _: self.locate_target(self.findings.item(row, 0).data(Qt.ItemDataRole.UserRole)))
         self.diagnostic_rows = []
         body.addWidget(self.findings)
         self.summary = QLabel()
         self.summary.setWordWrap(True)
+        self.summary.setTextFormat(Qt.TextFormat.RichText)
+        self.summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        self.summary.linkActivated.connect(self.follow_link)
         body.addWidget(self.summary)
         footer = QHBoxLayout()
         body.addLayout(footer)
@@ -292,9 +304,7 @@ class GeometryReviewDialog(QDialog):
     def advanced_changed(self, *_):
         self.set_field_visibility(self.solve_mode())
         self.advanced.setArrowType(Qt.ArrowType.DownArrow if self.advanced.isChecked() else Qt.ArrowType.RightArrow)
-        self.diagnostics.setVisible(self.advanced.isChecked() or bool(self.review_highlights)
-                                    or getattr(self, '_global_review_warning', False)
-                                    or not self.viewing_saved and not (self.preview and self.preview.get('ready')))
+        self.diagnostics.setVisible(self.advanced.isChecked())
         self.refresh_findings()
         self.fit_controls()
 
@@ -338,6 +348,39 @@ class GeometryReviewDialog(QDialog):
             w.begin_scale_edit()
             self.read_draft_options()
         self.schedule()
+
+    def show_next_step(self, mode, calibration, bars, actions, ready):
+        from ui.scale_guidance import correction_rows, needs_independent_bar, suggested_bars
+        self.suggested_pair = None
+        steps = []
+        if mode == 'camera':
+            if not ready:
+                steps.append(tr('Check anchors at the affected frames, or keep the current Camera.'))
+        else:
+            if actions:
+                labels = list(dict.fromkeys(evidence_label(t) for t in actions))
+                steps.append(evidence_links(tr('Click to check or edit {targets}', targets=' · '.join(labels[:4]))))
+            if corrections := correction_rows(self.fit_report):
+                steps.append(evidence_links(corrections[0][0]))
+            if bars and needs_independent_bar(calibration, self.fit_report):
+                choices = suggested_bars(bars, self.session.annotation_view_size())
+                if choices:
+                    name, self.suggested_pair = choices[0]
+                    show = tr('Show a suggested {direction} bar', direction=tr(name))
+                    steps.append(tr('Keep the existing bars. Add independent measurements.') + ' <a href="suggest">' + show + '</a>')
+            if not steps and not ready and mode != 'saved':
+                steps.append(tr('Open Advanced to check the constraints and model options.'))
+        self.next_step.setVisible(bool(steps))
+        self.next_step.setText('<b>' + tr('Next step') + '</b> · ' + join_text('<br>', steps))
+
+    def follow_link(self, link):
+        if not self.owns_project():
+            return
+        if link == 'suggest' and self.suggested_pair:
+            self.open_rulers()
+            self.reviewer.show_suggested_bar(self.suggested_pair)
+        else:
+            self.locate_target(evidence_target(link))
 
     def locate_ruler(self, index):
         if index <= 0:
@@ -484,6 +527,7 @@ class GeometryReviewDialog(QDialog):
         self.set_field_visibility(solve_mode)
         active = w.current_committed_scale_calibration()
         details, proposed, camera = [], None, None
+        self.fit_report = {}
         self.review_highlights, self.review_actions = {}, []
         self.diagnostic_rows = []
         failed_ruler_point = None
@@ -503,6 +547,7 @@ class GeometryReviewDialog(QDialog):
             self.review_highlights = saved_ruler_highlights(active)
             if isinstance(active, dict) and active.get('diagnostics'):
                 diag = active['diagnostics']
+                self.fit_report = diag
                 if diag.get('status') and diag.get('candidates'):
                     details.extend(self.fit_details(diag))
                 else:
@@ -666,13 +711,9 @@ class GeometryReviewDialog(QDialog):
         if 'warning' in self.review_highlights.values():
             details.insert(0, tr('Yellow marks a residual above the basic tolerance but within the accepted uncertainty limit. Check the marked point, length or angle.'))
         self.diagnostics.setHtml(diagnostic_html(details))
-        # Failed candidates always expose diagnostics and relevant input fields;
-        # a successful default workflow remains compact.
-        if not ready and mode not in ('saved', 'camera'):
-            with QSignalBlocker(self.advanced):
-                self.advanced.setChecked(True)
-            self.set_field_visibility(solve_mode)
-        self._global_review_warning = any(isinstance(entry, dict) and entry.get('severity') in ('warning', 'error') for entry in details)
+        actions = ([failed_ruler_point] if failed_ruler_point else []) + missing_intervals
+        actions += [target for _, target in self.review_actions]
+        self.show_next_step(mode, displayed, evidence, actions, ready)
         saved = w.scale_model_name(active)
         candidate = w.scale_model_name(proposed) if self.preview else saved
         self.status.setText(tr('Active: {active} · Main canvas preview: {candidate}', active=saved, candidate=candidate))
@@ -682,7 +723,7 @@ class GeometryReviewDialog(QDialog):
                 summary = join_text('\n', [summary, tr('Assume equal along-ruler and perpendicular scales at the first tick.')])
             elif isinstance(proposed, dict) and proposed.get('type') == 'uniform' and proposed.get('cross_scale_assumption'):
                 summary = join_text('\n', [summary, tr('Uniform assumes equal scale in both directions across the measurement area.')])
-            self.summary.setText(summary)
+            self.summary.setText(evidence_links(summary))
         elif mode == 'saved':
             self.summary.setText(tr('Choose a model to preview it on the main canvas.'))
         else:
@@ -710,6 +751,7 @@ class GeometryReviewDialog(QDialog):
         self.findings.setVisible(bool(rows))
 
     def fit_details(self, result):
+        self.fit_report = result
         status = result['status']
         details = [dict(text=geometry_issue_text(status), severity='warning' if 'conditional' in status or 'ambiguous' in status else '')]
         candidates = result.get('candidates', {})
@@ -812,7 +854,7 @@ class GeometryReviewDialog(QDialog):
                 finding = join_text(' ', [finding, tr('Relative residual {residual:+.2%}.', residual=row['relative_error'])])
             self.diagnostic_rows.append((f"{row['line']}:P{row['segment']+1}–P{row['segment']+2}",
                                          (row['line'], row['segment'], 'interval'), finding))
-            details.append(dict(text=finding, severity=severity))
+            details.append(dict(text=join_text(' · ', [self.diagnostic_rows[-1][0], finding]), severity=severity))
             if row.get('review_basis') == 'shared_primary_tick_budget':
                 details.append(dict(text=tr('The ordinary interval limit is {base:.4g} cm. This conditional candidate uses the same two reviewed tick uncertainties, with limit {limit:.4g} cm.',
                     base=row['base_limit_cm'], limit=row['limit_cm']), severity='warning'))

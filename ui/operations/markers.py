@@ -165,7 +165,7 @@ class OperationsMarkersMixin:
                     text = ''
                     if value:
                         x, y = value['direction_px']
-                        angle = math.degrees(math.atan2(y-value['y'], x-value['x']))
+                        angle = math.degrees(math.atan2(value['y']-y, x-value['x']))
                         text = f"{angle:.2f}° (Frame={value['frame']})"
                     elif key in AXIS_KEYS:
                         other = AXIS_KEYS[1 - AXIS_KEYS.index(key)]
@@ -174,7 +174,7 @@ class OperationsMarkersMixin:
                         else:
                             text = '0.00°' if key == 'x_positive' else '90.00°'
                     item.setText(text)
-                    item.setToolTip(marker_text(value) or tr('Click to pick two points. Double-click to edit the endpoints.'))
+                    item.setToolTip(marker_text(value) or tr('Select Set to pick two points. Double-click to edit the endpoints.'))
                     show_marker_symbol(table.item(1, col), key, row['kind'], row.get('style'))
                     continue
                 item.setText(marker_text(value))
@@ -205,12 +205,6 @@ class OperationsMarkersMixin:
 
 
     def marker_cell_clicked(self, row, column):
-        target = ('direction', self._marker_columns[column])
-        if row == 0 and self.visible_markers()[column]['kind'] == 'direction' and self.canvas_pick != target:
-            if self.prepare_for_annotation_edit():
-                self.marker_table.setCurrentCell(row, column)
-                self.start_canvas_pick(target, tr('Pick the start of the vector. Esc cancels.'))
-            return
         self.end_canvas_pick()
         if row == 1 and self.marker_table.item(row, column).isSelected():
             self.goto_marker(column, select_value=False)
@@ -282,7 +276,12 @@ class OperationsMarkersMixin:
             self.confirm_marker_value(row, value)
             return
         if kind == 'direction':
-            self.marker_cell_clicked(0, column)
+            if self.canvas_pick == ('direction', key):
+                self.end_canvas_pick()
+            elif self.prepare_for_annotation_edit():
+                self.start_canvas_pick(('direction', key), tr('Pick the start of the vector. Esc cancels.'))
+            else:
+                self.marker_set_btn.setChecked(False)
             return
         if kind == 'text':
             self.edit_marker_text(key)
@@ -469,13 +468,13 @@ class OperationsMarkersMixin:
                 start, end = [self.camera_canvas_transform_point(matrix, *p) for p in (start, end)]
             if start is None or end is None:
                 return None
-            rotation = origin_axis_rotation(calibration, start, end, y_axis=key == 'y_positive')
+            rotation = origin_axis_rotation(calibration, start, end, y_axis=key == 'y_positive', y_up=True)
             if rotation is None:
                 return None
             if result is None:
                 result = rotation
             elif values is not None and result[0] @ rotation[0] < math.cos(math.radians(.5)):
-                raise ValueError('The positive Y direction must be 90° clockwise from positive X in the calibrated plane. Clear one direction to derive it automatically.')
+                raise ValueError('The positive Y direction must be 90° counterclockwise from positive X in the calibrated plane. Clear one direction to derive it automatically.')
         if result is None:
             # Read saved coordinate-attached directions until the next marker edit.
             value = marker_value(self.session, 'origin')
@@ -646,13 +645,14 @@ class OperationsMarkersMixin:
         editor = QLineEdit(text, dialog)
         editor.selectAll()
         if row['kind'] == 'direction':
-            editor.setPlaceholderText(tr('x1, y1 → x2, y2 (Frame=n)'))
+            editor.setPlaceholderText(tr('x1, y1 -- x2, y2 (Frame=n)'))
             editor.setMinimumWidth(280)
         layout.addRow(QLabel(self.marker_name(row) + ':'), editor)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
-        clear = buttons.addButton(tr('Clear'), QDialogButtonBox.ButtonRole.DestructiveRole)
+        clear = QPushButton(tr('Clear'), buttons)
+        buttons.addButton(clear, QDialogButtonBox.ButtonRole.DestructiveRole)
         clear.clicked.connect(editor.clear)
         clear.clicked.connect(dialog.accept)
         layout.addRow(buttons)

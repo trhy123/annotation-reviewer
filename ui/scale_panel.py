@@ -274,9 +274,12 @@ class ScalePanelMixin:
                       self.scale_clear_constraint_btn)
 
         self.scale_need_label = flexible(QLabel(), 0)
-        self.scale_need_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.scale_need_label.setTextFormat(Qt.TextFormat.RichText)
+        self.scale_need_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        self.scale_need_label.linkActivated.connect(self.follow_scale_link)
         self.scale_rank_label = flexible(QLabel(), 0)
-        self.scale_rank_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.scale_rank_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        self.scale_rank_label.linkActivated.connect(self.follow_scale_link)
         summary = QWidget()
         status = QVBoxLayout(summary)
         status.setContentsMargins(0, 0, 0, 0)
@@ -296,11 +299,10 @@ class ScalePanelMixin:
         return panel
 
     def show_scale_guidance(self):
-        from ui.scale_guidance import correction_rows, suggested_bars
-        from ui.geometry_diagnostics import holdout_notices
+        from ui.scale_guidance import correction_rows, needs_independent_bar, suggested_bars
 
         result = self.scale_draft.validated()
-        bars, _, excluded = self.scale_panel_evidence()
+        bars, constraints, excluded = self.scale_panel_evidence()
         bars = [bar for bar in bars if bar['id'] not in excluded]
         menu = QMenu(self.scale_guide_btn)
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -310,7 +312,7 @@ class ScalePanelMixin:
             for text, key, target in corrections:
                 menu.addAction(text, lambda checked=False, k=key, t=target: self.focus_scale_evidence(k, t))
         for line in bars:
-            if line.get('role') == 'direction_only':
+            if scale_bar_role(line, constraints) == 'direction_only':
                 continue
             lengths = self.scale_length_map(line)
             for segment in range(len(line['points']) - 1):
@@ -318,7 +320,7 @@ class ScalePanelMixin:
                     text = tr('{bar}:P{a}–P{b} · enter the measured length',
                               bar=line['id'], a=segment+1, b=segment+2)
                     menu.addAction(text, lambda checked=False, k=line['id'], i=segment: self.focus_scale_evidence(k, i))
-        if result and holdout_notices(result.calibration):
+        if result and needs_independent_bar(result.calibration, result.diagnostics):
             menu.addSection(tr('Keep the existing bars. Add independent measurements.'))
         else:
             menu.addSection(tr('Use real landmarks of known length on the same plane.'))
@@ -329,13 +331,95 @@ class ScalePanelMixin:
             menu.addAction(tr('Hide suggestion'), lambda: self.show_suggested_bar(None))
         menu.popup(self.scale_guide_btn.mapToGlobal(self.scale_guide_btn.rect().bottomLeft()))
 
+    def offer_suggested_bar(self, calibration, diagnostics=None):
+        from ui.scale_guidance import needs_independent_bar, suggested_bars
+
+        if (not self.scale_edit_active or not self.scale_calibration_page_visible()
+                or self.scale_segment_editor is not None or self.scale_angle_editor is not None
+                or getattr(self, '_suggested_generation', None) == self.scale_draft.generation
+                or not needs_independent_bar(calibration, diagnostics)):
+            return
+        bars, constraints = self.scale_review_observations()
+        if not bars or any(scale_bar_role(b, constraints) != 'direction_only'
+                           and len(self.scale_length_map(b)) < len(b['points']) - 1 for b in bars):
+            return
+        choices = suggested_bars(bars, self.session.annotation_view_size())
+        if choices:
+            self.show_suggested_bar(choices[0][1])
+
     def show_suggested_bar(self, points):
+        self._suggested_generation = self.scale_draft.generation
         self._suggested_bar = points
+        self._suggestion_drag = None
         self.refresh_scale_bar_overlay()
         if points:
-            self.statusBar().showMessage(tr('Dashed line: look for a real length in this direction. Only measured bars count.'), 8000)
+            self.statusBar().showMessage(tr('Click or drag the green line to add a bar, then enter its measured length. Click elsewhere to dismiss.'), 8000)
 
-    def focus_scale_evidence(self, key, target):
+    def suggestion_position(self, pos):
+        try:
+            source = self.canvas.widget_to_source_float(pos, allow_outside=True)
+        except ValueError:  # Outside the valid inverse of a rectified Local field.
+            return None
+        return self.scale_space_point_from_source(*source)
+
+    def handle_bar_suggestion(self, obj, event):
+        c = self.canvas
+        kind = event.type()
+        if kind == QEvent.Type.MouseButtonPress:
+            if obj is self.scale_guide_btn:
+                return False
+            self._suggestion_drag = None
+            if (obj is c and event.button() == Qt.MouseButton.LeftButton and c.scale_bar_edit_enabled
+                    and not event.modifiers() and not self.scale_draw_btn.isChecked()
+                    and c.suggested_bar and all(p is not None for p in c.suggested_bar)):
+                pos = event.position()
+                ends = [c.video_to_widget_float(*p) for p in c.suggested_bar]
+                a, b = [(p.x(), p.y()) for p in ends]
+                _, _, _, distance = self.scale_point_segment_projection((pos.x(), pos.y()), a, b)
+                if distance <= 10 and c.hit_scale_point_marker(pos.toPoint()) is None:
+                    start = self.suggestion_position(pos)
+                    if start is not None and self.scale_hit_test(*start) is None:
+                        end = next((i for i, p in enumerate((a, b)) if math.dist(p, (pos.x(), pos.y())) <= 12), None)
+                        self._suggestion_drag = (np.asarray(self._suggested_bar, float), start, end, self.current_frame)
+                        return True
+            self.show_suggested_bar(None)
+            return False
+        if obj is not c or kind not in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonRelease):
+            return False
+        points, origin, end, frame = self._suggestion_drag
+        if frame != self.current_frame or not self.scale_edit_active:
+            self.show_suggested_bar(None)
+            return True
+        current = self.suggestion_position(event.position())
+        if current is None:
+            self.show_suggested_bar(None)
+            return True
+        moved = points.copy()
+        delta = np.subtract(current, origin)
+        if end is None:
+            moved += delta
+        else:
+            moved[end] += delta
+        if math.dist(*moved) > 1:
+            self._suggested_bar = moved.tolist()
+        if kind == QEvent.Type.MouseButtonRelease:
+            self._suggestion_drag = None
+            self.add_scale_bar(suggested=self._suggested_bar)
+        else:
+            self.refresh_scale_bar_overlay(interactive=True)
+        return True
+
+    def follow_scale_link(self, link):
+        from ui.geometry_diagnostics import evidence_target
+        if not self.scale_edit_active:
+            self.begin_scale_edit()
+        if link == 'guide':
+            self.show_scale_guidance()
+            return
+        target = evidence_target(link)
+        self.focus_scale_evidence(*target[:2], point=len(target) == 2)
+
+    def focus_scale_evidence(self, key, target, *, point=False):
         ids = [bar['id'] for bar in self.scale_pending_bars]
         if not self.scale_edit_active or key not in ids:
             return
@@ -343,21 +427,25 @@ class ScalePanelMixin:
         self._suggested_bar = None
         if isinstance(target, str):
             if target in ids:
+                self.scale_selected_point = None
                 self.scale_selected_lines = [i, ids.index(target)]
                 self.finish_scale_bar_selection()
             return
         line = self.scale_pending_bars[i]
-        if target+1 >= len(line['points']):
+        if not 0 <= target < len(line['points']) - (0 if point else 1):
             return
         self.scale_selected_lines = [i]
         self.scale_selected_point = (i, target)
         self.refresh_scale_bar_overlay()
         self.locate_scale_point()
-        midpoint = np.mean(line['points'][target:target+2], axis=0)
-        point = self.scale_space_point_to_display(*midpoint, space=self.scale_pending_space)
-        if point is not None:
-            self.center_view_on_marker(*point)
-            self.open_scale_segment_editor(i, target, *point)
+        xy = line['points'][target] if point else np.mean(line['points'][target:target+2], axis=0)
+        display = self.scale_space_point_to_display(*xy, space=self.scale_pending_space)
+        if display is not None:
+            self.center_view_on_marker(*display)
+            if not point:
+                self.select_scale_constraint_identity(('length', key, target))
+                self.select_scale_constraint()
+                self.open_scale_segment_editor(i, target, *display)
 
     def scale_selected_bar_indexes(self):
         selected = set(self.scale_selected_lines)

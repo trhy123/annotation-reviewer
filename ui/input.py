@@ -45,6 +45,12 @@ class PlaybackFocusFilter(QObject):
     def eventFilter(self,obj,event):
         w=self.window
         kind=event.type()
+        if (kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove, QEvent.Type.MouseButtonRelease)
+                and getattr(w, '_suggested_bar', None)
+                and (kind == QEvent.Type.MouseButtonPress or getattr(w, '_suggestion_drag', None) is not None)
+                and isinstance(obj, QWidget) and (obj.window() in (w, w.canvas) or w.isAncestorOf(obj))
+                and w.handle_bar_suggestion(obj, event)):
+            return True
         if kind not in (QEvent.Type.MouseButtonPress,QEvent.Type.KeyPress,QEvent.Type.ShortcutOverride):
             return False
         # One application filter also covers modal dialogs, where main-window actions are inactive.

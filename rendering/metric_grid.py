@@ -152,7 +152,9 @@ def metric_axis_geometry(calibration, origin, transform, rect, choose_step, tick
         if len(visible) < 3:
             return [], []
         polygon = transform_points_homography(visible, transform)
-        return _planar_axis_geometry(plane, origin, transform, inverse, polygon, step, tick_half)
+        # With an explicit +X/+Y the rotation already expresses positive Y upwards.
+        y_sign = 1 if axis_rotation is not None and np.linalg.det(axis_rotation) < 0 else -1
+        return _planar_axis_geometry(plane, origin, transform, inverse, polygon, step, tick_half, y_sign)
     for horizontal, line in ((True, (0., 1., -oy)), (False, (1., 0., -ox))):
         projected_line = inverse.T @ line
         norm = math.hypot(*projected_line[:2])
@@ -176,12 +178,11 @@ def metric_axis_geometry(calibration, origin, transform, rect, choose_step, tick
         dx, dy = projected_line[:2] * (tick_half / norm)
         for (x, y), (_, value), valid in zip(projected, values, inside):
             if valid and rect.left() <= x <= rect.right() and rect.top() <= y <= rect.bottom():
-                # axis_ticks supplies upward-positive vertical labels. The marker axes use +Y down.
-                ticks.append(((x - dx, y - dy, x + dx, y + dy), (x, y), value if horizontal else -value, horizontal))
+                ticks.append(((x - dx, y - dy, x + dx, y + dy), (x, y), value, horizontal))
     return axes, ticks
 
 
-def _planar_axis_geometry(matrix, origin, transform, inverse, polygon, step, tick_half):
+def _planar_axis_geometry(matrix, origin, transform, inverse, polygon, step, tick_half, y_sign):
     origin_cm = transform_points_homography([origin], matrix)[0]
     if not np.isfinite(origin_cm).all():
         return [], []
@@ -211,7 +212,7 @@ def _planar_axis_geometry(matrix, origin, transform, inverse, polygon, step, tic
         dx, dy = line[:2] * (tick_half / norm)
         for (x, y), value in zip(transform_points_homography(metric_points, cm_to_image), values):
             if math.isfinite(x) and math.isfinite(y):
-                ticks.append(((x - dx, y - dy, x + dx, y + dy), (x, y), value, component == 0))
+                ticks.append(((x - dx, y - dy, x + dx, y + dy), (x, y), value if component == 0 else y_sign * value, component == 0))
     return axes, ticks
 
 
