@@ -130,4 +130,7 @@ class ScaleDraftController(QObject):
         self.result = result
         if result.state in ('accepted', 'conditional'):
             self.last_valid = result.calibration
+        elif result.state == 'conflict':
+            # A transient fit during a drag must not survive a rejected draft.
+            self.last_valid = None
         w.scale_draft_completed(result)

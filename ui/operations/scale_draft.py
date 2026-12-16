@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from app.i18n import join_text, tr
 from core.scale_calibration import calibration_lines, calibration_to_json_value
-from ui.geometry_diagnostics import geometry_issue_text
+from ui.geometry_diagnostics import geometry_issue_text, residual_message
 from ui.scale_review_state import scale_axes_changed
 
 
@@ -136,6 +136,7 @@ class ScaleDraftMixin:
         if not self.scale_edit_active:
             return
         self._scale_tick_fits = {}
+        self._suggested_bar = None
         if record and not self._scale_drag_active:
             self.record_scale_draft_edit()
         self.scale_draft.invalidate(keep_preview=keep_preview)
@@ -152,11 +153,18 @@ class ScaleDraftMixin:
             self._scale_coverage = ((policy, self.scale_coverage_key()), result.area)
         from ui.scale_review_state import scale_draft_highlights
         self._scale_diagnostic_colors = scale_draft_highlights(result)
-        if result.calibration and not self.scale_text_user_dirty:
-            self.set_scale_field_text(result.calibration)
+        if not self.scale_text_user_dirty:
+            if result.state == 'conflict':
+                self.set_scale_field_text(self.current_committed_scale_calibration())
+            elif result.calibration:
+                self.set_scale_field_text(result.calibration)
         if self._scale_drag_active:
             self.update_scale_status_labels()
             return
+        # Keep the pointer-to-source transform fixed during a drag.
+        self._scale_rectify_preview = self.scale_draft.last_valid
+        if self.canvas_rectify_check.isChecked() and self.camera_canvas_mode() == 'fixed_canvas':
+            self.refresh_display()
         self.refresh_scale_bar_overlay()
         dialog = getattr(self, '_geometry_review_dialog', None)
         if dialog is not None and dialog.owns_project() and dialog.uses_scale_draft():
@@ -182,6 +190,12 @@ class ScaleDraftMixin:
                     ruler=error.ruler_id, first=i+1, last=i+2) for i in error.missing_segments])
             if hasattr(error, 'point_index'):
                 return tr('{ruler}:P{point} exceeds its click-error limit', ruler=error.ruler_id, point=error.point_index+1)
+        if result.state == 'conflict':
+            diag = result.diagnostics
+            key = diag.get('selected_model') or diag.get('requested_model')
+            fit = diag.get('candidates', {}).get(key, diag)
+            if message := residual_message(fit, 'error'):
+                return message
         if result.state == 'choice':
             from ui.scale_review_state import compatible_plane_choices
             choices = compatible_plane_choices(result.diagnostics)

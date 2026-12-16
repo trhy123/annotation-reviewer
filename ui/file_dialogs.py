@@ -222,9 +222,11 @@ class ExportSettingsDialog(QDialog):
         if self.encoder_combo.findText(encoder) >= 0:
             self.encoder_combo.setCurrentText(encoder)
         self.preset_combo = QComboBox()
-        self.quality_spin = SimpleIntEdit()
+        self.quality_spin = SimpleFloatEdit()
+        self.quality_spin.setDecimals(6)
+        self.quality_spin.setDisplayDecimals(6)
         self.quality_spin.setRange(0, 100)
-        self.quality_spin.setValue(max(0, safe_int(settings.value("export/quality", "26"), 26) or 26))
+        self.quality_spin.setValue(safe_float(settings.value("export/quality", "26"), 26.))
         self.workers_spin = SimpleIntEdit()
         self.workers_spin.setRange(1, 64)
         self.workers_spin.setValue(load_overlay_worker_settings(settings).export_workers)
@@ -245,6 +247,7 @@ class ExportSettingsDialog(QDialog):
             self.source_scan = None
         self.preview_speed = getattr(parent, 'speed_combo', None)
         speed = safe_float(self.preview_speed.currentText(), 1.) if self.preview_speed is not None else 1.
+        speed = safe_float(settings.value('export/speed', speed), speed)
         self.export_speed = SimpleFloatEdit()
         self.export_speed.setDecimals(8)
         self.export_speed.setRange(.0001, 10000.)
@@ -265,9 +268,8 @@ class ExportSettingsDialog(QDialog):
         preview_audio = getattr(parent, 'preview_audio_check', None)
         self.export_audio.setEnabled(have_video)
         if preview_audio is not None:
-            self.export_audio.setChecked(preview_audio.isChecked())
+            self.export_audio.setChecked(str(settings.value('export/audio', int(preview_audio.isChecked()))).lower() in ('true', '1'))
             preview_audio.toggled.connect(self.export_audio.setChecked)
-            self.export_audio.toggled.connect(preview_audio.setChecked)
         if self.preview_speed is not None:
             self.preview_speed.currentTextChanged.connect(self.preview_speed_changed)
         self._edited_clock_fields = set()
@@ -295,9 +297,17 @@ class ExportSettingsDialog(QDialog):
         self.export_clock_changed()
         layout.addLayout(form)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr('Export'))
+        self.save_btn = QPushButton(tr('Save'))
+        self.save_btn.setAutoDefault(False)
+        self.save_btn.clicked.connect(self.save_defaults)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
-        layout.addWidget(self.buttons)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        actions.addWidget(self.save_btn)
+        actions.addWidget(self.buttons)
+        layout.addLayout(actions)
         self.encoder_changed(self.encoder_combo.currentText())
         self.range_start_end_changed(self.range_start_end_check.isChecked())
         self.range_edit.textChanged.connect(self.previewChanged)
@@ -348,8 +358,6 @@ class ExportSettingsDialog(QDialog):
             self.sync_preview_speed(self.output_fps.value() / self.input_fps)
 
     def sync_preview_speed(self, speed):
-        if self.preview_speed is not None:
-            self.preview_speed.setCurrentText(f'{speed:.12g}')
         self.preview_speed_changed(str(speed))
 
     def range_start_end_changed(self, checked: bool) -> None:
@@ -370,6 +378,11 @@ class ExportSettingsDialog(QDialog):
             self.ffmpeg_edit.setText(format_settings_path(path, relative=getattr(self.settings, 'path_mode', self.settings.value('paths/relative_paths', 2)) not in (0, '0')))
 
     def encoder_changed(self, encoder: str) -> None:
+        decimals = 0 if encoder.endswith(('_qsv', '_amf')) or encoder in ('libsvtav1', 'libaom-av1') else 6
+        self.quality_spin.setRange(0, 51 if encoder.endswith('_nvenc') else 100)
+        self.quality_spin.setDisplayDecimals(decimals or None)
+        self.quality_spin.setDecimals(decimals)
+        self.quality_spin.setValue(self.quality_spin.value())
         old = str(self.settings.value("export/preset", "medium")).strip()
         choices = self.PRESETS.get(str(encoder), [""])
         self.preset_combo.blockSignals(True)
@@ -389,7 +402,7 @@ class ExportSettingsDialog(QDialog):
             "ffmpeg_path": config_path_value(self.ffmpeg_edit.text().strip() or "ffmpeg"),
             "encoder": self.encoder_combo.currentText().strip() or "libx264",
             "preset": self.preset_combo.currentText().strip(),
-            "quality": int(self.quality_spin.value()),
+            "quality": self.quality_spin.value(),
             "render_workers": int(self.workers_spin.value()),
             "time_policy": self.time_policy.currentData(),
             "cfr_fps": self.fixed_fps,
@@ -410,7 +423,15 @@ class ExportSettingsDialog(QDialog):
             field.blockSignals(False)
         self.previewChanged.emit()
 
+    def save_defaults(self):
+        if self.validate_options():
+            self.parent().save_export_settings()
+
     def accept(self):
+        if self.validate_options():
+            super().accept()
+
+    def validate_options(self):
         self.export_speed_edited()
         self.output_fps_edited()
         from rendering.export_annotations import crop_bounds
@@ -437,4 +458,4 @@ class ExportSettingsDialog(QDialog):
                     'Keep source fields requires libx264, no expanded canvas, an even crop top, and a crop height divisible by four.'))
                 return
         self.crop_pick_btn.setChecked(False)
-        super().accept()
+        return True

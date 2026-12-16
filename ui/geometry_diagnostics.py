@@ -45,8 +45,12 @@ def holdout_notices(calibration):
     if ids := fit.get('cv_uncertain_rulers'):
         notices.append(tr('Unstable without {bars}', bars=', '.join(ids)))
     if skipped := fit.get('cv_skipped_rulers'):
-        notices.append(tr('Insufficient constraints without {bars}',
-                          bars=', '.join(item['ruler_id'] for item in skipped)))
+        weak = [item['ruler_id'] for item in skipped if item.get('reason') == 'weak_training_design']
+        insufficient = [item['ruler_id'] for item in skipped if item.get('reason') != 'weak_training_design']
+        if weak:
+            notices.append(tr('Poor constraint distribution without {bars}', bars=', '.join(weak)))
+        if insufficient:
+            notices.append(tr('Insufficient constraints without {bars}', bars=', '.join(insufficient)))
     if ids := fit.get('cv_invalid_rulers'):
         notices.append(tr('Cannot predict without {bars}', bars=', '.join(ids)))
     elif fit.get('cv_invalid_holdouts'):
@@ -67,13 +71,17 @@ def ruler_warning(calibration):
                 return tr('{ruler}:P{point} · residual {error:.3g} px · limit {limit:.3g} px',
                           ruler=point['ruler_id'], point=point['point_index'] + 1,
                           error=point['total_px'], limit=point['limit_px'])
+    return residual_message(fit, 'warning')
+
+
+def residual_message(fit, severity):
     for row in fit.get('length_residuals', ()):
-        if row.get('severity') == 'warning' and row.get('limit_cm') is not None:
+        if row.get('severity') == severity and row.get('limit_cm') is not None:
             i = row['segment'] + 1
             return tr('{ruler}:P{a}–P{b} · residual {error:+.3g} cm · limit {limit:.3g} cm',
                       ruler=row['line'], a=i, b=i + 1, error=row['error_cm'], limit=row['limit_cm'])
     for row in fit.get('angle_residuals', ()):
-        if row.get('severity') == 'warning' and row.get('limit_deg') is not None:
+        if row.get('severity') == severity and row.get('limit_deg') is not None:
             return tr('{a} ∠ {b} · residual {error:+.3g}° · limit {limit:.3g}°',
                       a=row['line_a'], b=row['line_b'], error=row['error_deg'], limit=row['limit_deg'])
     return None

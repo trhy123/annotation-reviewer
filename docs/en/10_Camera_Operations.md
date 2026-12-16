@@ -154,7 +154,7 @@ In Display → View Geometry choose one:
 - **Fixed video** keeps the original video fixed in the viewer; Axis, Grid and references follow the background. Useful for inspecting original imagery.
 - **Fixed canvas** uses a common expanded canvas to stabilize the background while video moves. Useful for arena-relative motion.
 
-Select **Fixed canvas** in Display → View Geometry. **Rotate** turns the picture clockwise for positive angles. **Align to Origin** points the Origin +X arrow to the right. The video, grid and overlays move together. Picking maps back to original pixels. Both `cpu_frames` and `mpv_gl` support the fixed canvas.
+Choose **Fixed canvas** in Display → View Geometry. **Rotate** uses clockwise positive angles. Place +X or +Y in Markers to enable **Align to Origin**. This levels the positive X tangent at the origin. Under perspective an arrow placed away from the origin may still appear tilted. Video, grid and overlays move together and picking maps back to source pixels. Both `cpu_frames` and `mpv_gl` support Fixed canvas, rotation, alignment and plane rectification.
 
 **Rectify plane** displays the applied 2D calibration with the same pixels per centimetre in both directions. A measured square on the calibrated plane appears square. Local field uses the invertible part of the saved domain. Unsupported pixels stay black. A 1D ruler cannot define the transverse scale, so this control is disabled. Rectification applies to the displayed and exported view. Source annotations, physical coordinates and registration stay unchanged. Zoom and pan affect viewing only.
 

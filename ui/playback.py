@@ -567,7 +567,8 @@ class PlaybackMixin:
             renderer = LibMpvOpenGLRenderer(dll_path, options=options)
             self.mpv_gl_renderer = renderer
             self.mpv_available = True
-            self.canvas.set_video_dimensions(int(self.session.width or 1), int(self.session.height or 1))
+            self.canvas.mpv_source_size = (int(self.session.width or 1), int(self.session.height or 1))
+            self.canvas.set_video_dimensions(*self.export_canvas_size())
             self.show_canvas_surface()
             self.canvas.prepare_mpv_gl_renderer(renderer)
             renderer.loadfile(path)
@@ -614,7 +615,8 @@ class PlaybackMixin:
             return
         self.sync_reverse_playback_state()
         if self.mpv_gl_playback_enabled() and self.session.video_path is not None:
-            self.canvas.set_video_dimensions(int(self.session.width or 1), int(self.session.height or 1))
+            self.canvas.mpv_source_size = (int(self.session.width or 1), int(self.session.height or 1))
+            self.canvas.set_video_dimensions(*self.export_canvas_size())
             self.canvas.set_native_video_mode(self.mpv_gl_renderer is not None)
             if self.mpv_gl_renderer is not None:
                 self.mpv_available = True

@@ -200,6 +200,36 @@ class ReviewGuiTests(unittest.TestCase):
         from PySide6.QtWidgets import QMessageBox
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
             self.assertTrue(dialog.apply_choice())
+        origin = next(row for row in w.visible_markers() if row['key'] == 'origin')
+        w.apply_marker_value(origin, dict(x=900, y=600, frame=1))
+        w.set_marker_vector('x_positive', (1000, 620), (1180, 690))
+        expected_axes = w.metric_overlay_scene(dialog.preview['calibration'])['axis_rotation']
+        self.assertIsNotNone(expected_axes)
+        from PySide6.QtCore import QRectF
+        from rendering.metric_grid import metric_axis_geometry
+        from core.camera_geometry import transform_points_homography
+        w.set_camera_canvas_mode('fixed_canvas')
+        cal = dialog.preview['calibration']
+        # The direction observation is offset from Origin. Check actual tick attachment,
+        # including perspective, before/after leveling and plane rectification.
+        samples = []
+        for rectify in (False, True):
+            for level in (False, True):
+                w.canvas_rectify_check.setChecked(rectify)
+                w.canvas_level_check.setChecked(level)
+                scene = w.metric_overlay_scene(cal)
+                self.assertEqual(scene['origin'], (900, 600))
+                transform = scene['transform']
+                axes, ticks = metric_axis_geometry(cal, scene['origin'], transform, QRectF(0, 0, 2000, 1200),
+                    lambda _: 1., 2., axis_rotation=scene['axis_rotation'])
+                self.assertEqual(len(axes), 2)
+                if level:
+                    self.assertAlmostEqual(axes[0][1], axes[0][3], places=6)
+                pt = next(pt for _, pt, cm, is_x in ticks if is_x and cm == 1.)
+                samples.append(transform_points_homography([pt], np.linalg.inv(transform))[0])
+        np.testing.assert_allclose(samples, np.tile(samples[0], (4, 1)), atol=1e-6)
+        w.axis_vectors_check.setChecked(True)
+        w.remember_project_display_styles()
         out = self.project_folder / 'fitted.sqlite'
         w.session.save_edited_as(out)
         with ExitStack() as stack:
@@ -213,4 +243,10 @@ class ReviewGuiTests(unittest.TestCase):
             result, contract = registered_annotation_rows(reopened.working_df, reopened.metadata)
             self.assertTrue(np.isfinite(result['registered_x_cm']).all())
             self.assertEqual(contract['scale_status'], 'available')
+            np.testing.assert_allclose(contract['origin_axis_rotation'], expected_axes)
+            from ui.data.display import PROJECT_DISPLAY_STYLE_KEY
+            self.assertEqual(reopened.metadata[PROJECT_DISPLAY_STYLE_KEY]['global']['display/axis_vectors'], 1)
+            vector = reopened.working_info_points['markers']['x_positive']
+            self.assertEqual((vector['x'], vector['y'], vector['direction_px'], vector['frame']),
+                             (1000, 620, [1180, 690], 1))
             json.dumps(payload, allow_nan=False)

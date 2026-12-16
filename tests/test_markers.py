@@ -33,6 +33,72 @@ class MarkerTests(unittest.TestCase):
 
         QTimer.singleShot(0, respond)
 
+    def test_axis_vector_has_its_own_frame_and_origin_can_move(self):
+        w = self.select_marker('origin')
+        origin = next(row for row in w.visible_markers() if row['key'] == 'origin')
+        w.apply_marker_value(origin, dict(x=40, y=50, frame=1))
+        self.assertEqual(w.marker_table.rowCount(), 2)
+        w.marker_cell_clicked(0, w._marker_columns.index('x_positive'))
+        w.accept_canvas_pick(10, 20)
+        w.accept_canvas_pick(50, 60)
+        self.assertEqual(marker_value(w.session, 'origin'), dict(x=40, y=50, frame=1))
+        self.assertAlmostEqual(w.origin_canvas_angle(), -45.)
+        w.apply_marker_value(origin, dict(x=60, y=80, frame=1))
+        self.assertAlmostEqual(w.origin_canvas_angle(), -45.)
+        self.assertIn('45.00°', w.marker_table.item(0, w._marker_columns.index('x_positive')).text())
+        self.assertIn('${x_positive}', w.marker_table.item(0, w._marker_columns.index('y_positive')).text())
+        w.set_camera_canvas_mode('fixed_canvas', refresh=False)
+        w.canvas_level_check.click()
+        scene = w.metric_overlay_scene(10.)
+        self.assertEqual(scene['origin'], (60, 80))
+        import numpy as np
+        np.testing.assert_allclose(scene['transform'], w.camera_reference_matrix(1))
+        w.canvas_level_check.click()
+        self.assertEqual(w.metric_overlay_scene(10.)['origin'], (60, 80))
+
+    def test_independent_axis_must_be_orthogonal(self):
+        w = self.select_marker('origin')
+        w.set_marker_vector('y_positive', (20, 30), (10, 40))
+        self.assertAlmostEqual(w.origin_canvas_angle(), -45.)
+        with self.assertRaisesRegex(ValueError, '90°'):
+            w.set_marker_vector('x_positive', (80, 10), (90, 10))
+        self.assertIsNone(marker_value(w.session, 'x_positive'))
+        w.set_marker_vector('x_positive', (80, 10), (90, 20))
+        self.assertAlmostEqual(w.origin_canvas_angle(), -45.)
+
+    def test_boutlist_axes_cannot_override_orthogonality(self):
+        import pandas as pd
+        w = self.select_marker('origin')
+        w._boutlist_field_mapping.update(x_positive='x_positive', y_positive='y_positive')
+        values, message = w.read_marker_boutlist_values(pd.Series({
+            'x_positive': '10, 20 → 50, 20 (Frame=1)', 'y_positive': '10, 20 → 35, 40 (Frame=1)'}))
+        self.assertFalse(values)
+        self.assertIn('90°', message)
+
+    def test_custom_direction_style_and_pick(self):
+        from core.markers import parse_marker_value, marker_text
+        from ui.marker_types import MarkerStyleDialog
+
+        w = self.select_marker('origin')
+        style = MarkerStyleDialog('direction', {}, w)
+        self.assertEqual(style.style_values, dict(start='none', end='arrow', size=14., outline=2.,
+                                                  fill='#ffe600', border='#000000'))
+        style.fields['start'].setCurrentIndex(style.fields['start'].findData('circle'))
+        style.accept()
+        self.assertEqual(style.style_values['start'], 'circle')
+        w.marker_types.append(dict(key='ledge', kind='direction', enabled=True, name='Ledge', style=style.style_values))
+        w.update_marker_table()
+        col = w._marker_columns.index('ledge')
+        w.marker_cell_clicked(0, col)
+        self.assertTrue(w.marker_set_btn.isChecked())
+        w.accept_canvas_pick(125, 20)
+        w.accept_canvas_pick(160, 25)
+        self.assertFalse(w.marker_set_btn.isChecked())
+        self.assertIsNone(w.origin_canvas_angle())
+        value = marker_value(w.session, 'ledge')
+        self.assertEqual(parse_marker_value('direction', marker_text(value), 5)['direction_px'], [160, 25])
+        self.assertIn('8.13°', w.marker_table.item(0, col).text())
+
     def test_marker_table_and_save_options(self):
         w = self.w
         w.session.working_analysis_start_frame = 1438
@@ -132,7 +198,7 @@ class MarkerTests(unittest.TestCase):
         from ui.marker_types import MarkerTypesDialog
 
         w = self.w
-        self.assertEqual(w._marker_columns[3:5], ['origin', 'hive'])
+        self.assertEqual(w._marker_columns[3:7], ['origin', 'x_positive', 'y_positive', 'hive'])
         w.session.working_capture_frame = 4
         dialog = MarkerTypesDialog(w)
         table = dialog.table

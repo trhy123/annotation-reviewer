@@ -71,7 +71,7 @@ The current progress position is used for playback/frame stepping. One selected 
 | Binding candidates | Single manual identity selected or binding bands set to always display | Cyclic-color bands numbered by binding segment; adjacent segments in the same group are not numbered repeatedly |
 | Binding verification | Single manual identity selected or binding bands set to always display | Confirmed bright green, Confirmed · Modified dark green, Stale / Conflict red; above candidate bands |
 | Events | Events tab | Configured type color and Band row; alpha 0.7. Smaller Priority draws on top; selected events have a contrast outline. Band 0 hides the strip |
-| Video export time range | File page | Red, indicating Export Range; the current video's preview range remains after Export settings closes |
+| Video export time range | File page | Red marks the Export Range. Closing the dialog restores the saved range for the current video |
 | Inference postprocessing preview | During Raw / Postprocess preview | Raw coverage blue, postprocessed result range green, manually modified frames brown-red, completed computation pale green; selected range yellow |
 
 Merge Target / Source inputs immediately add thick blue/green outlines to the corresponding boxes throughout all Edit subpages; the outlines hide when leaving Edit. The candidate result window centers on the current frame, using yellow numbered cells or gap lines for positioning; changing frames retains the manual single or multiple selection. Row backgrounds and candidate bands use cyclic colors, while candidate ID numbers in the table and beside bands use assigned identity colors. Only checked Use boxes determine which candidates populate Source; selection or navigation does not mean a merge has occurred.

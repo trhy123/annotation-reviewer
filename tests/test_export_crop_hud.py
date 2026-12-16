@@ -28,11 +28,29 @@ class ExportCropHudTests(unittest.TestCase):
     setUpClass = fixtures.EditInteractionFollowupTests.__dict__['setUpClass']
     setUp = fixtures.EditInteractionFollowupTests.setUp
 
-    def test_settings_are_nonmodal_reused_and_close_retains_preview(self):
+    def test_file_description_scroll_and_copy(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        from unittest.mock import Mock
+        w = self.w
+        w.command_mode_tabs.setCurrentWidget(w.file_tab_widget)
+        label = w.file_video_info_label
+        label.setText('Clip ' * 600)
+        event = Mock()
+        event.pixelDelta.return_value = QPoint()
+        event.angleDelta.return_value = QPoint(0, -120)
+        label.wheelEvent(event)
+        self.assertEqual(label.x(), -60)
+        label.setFocus()
+        label.setSelection(0, 4)
+        QTest.keyClick(label, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(QApplication.clipboard().text(), 'Clip')
+
+    def test_settings_are_nonmodal_reused_and_cancel_restores_saved_preview(self):
         w = self.w
         w.command_mode_tabs.setCurrentWidget(w.file_tab_widget)
         with patch.object(w, '_start_video_export') as launch:
-            w.open_export_settings_dialog(for_export=True)
+            w.open_export_settings_dialog()
             dialog = w.export_settings_dialog
             self.assertEqual(dialog.windowModality(), Qt.WindowModality.NonModal)
             self.assertTrue(dialog.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating))
@@ -43,14 +61,8 @@ class ExportCropHudTests(unittest.TestCase):
             self.assertEqual(w.export_selection['frame_rect'], (10, 10, 100, 60))
             self.assertIn(([(3, 9)], (255, 40, 40), 20), w.slider.extra_bands)
             dialog.reject()
-            self.assertEqual(w.export_selection['frame_rect'], (10, 10, 100, 60))
-            self.assertEqual(w.export_selection['range_text'], '3-9')
-            self.assertTrue(w.export_crop_controller.visible())
-            self.assertIn(([(3, 9)], (255, 40, 40), 20), w.slider.extra_bands)
-            w.open_export_settings_dialog()
-            self.assertEqual(w.export_settings_dialog.range_edit.text(), '3-9')
-            self.assertEqual(w.export_settings_dialog.values()['frame_rect'], (10, 10, 100, 60))
-            w.export_settings_dialog.reject()
+            self.assertIsNone(w.export_selection['frame_rect'])
+            self.assertEqual(w.export_selection['range_text'], '')
             launch.assert_not_called()
 
     def test_accept_keeps_video_ranges_in_memory_only(self):
@@ -59,7 +71,8 @@ class ExportCropHudTests(unittest.TestCase):
         dialog = w.export_settings_dialog
         dialog.range_edit.setText('2-7')
         dialog.set_crop_rect((10, 10, 99, 59))
-        dialog.accept()
+        dialog.save_btn.click()
+        dialog.reject()
         self.assertIsNone(w.export_settings_dialog)
         self.assertEqual(w.export_selection['frame_rect'], (10, 10, 99, 59))
         self.assertFalse(w.settings.contains('export/range_text'))
@@ -79,7 +92,8 @@ class ExportCropHudTests(unittest.TestCase):
         w = self.w
         w.open_export_settings_dialog()
         w.session.width, w.session.height = 400, 200
-        w.export_settings_dialog.accept()
+        w.export_settings_dialog.save_btn.click()
+        w.export_settings_dialog.reject()
         self.assertIsNone(w.export_selection['frame_rect'])
         self.assertEqual(w.export_canvas_size(), (400, 200))
         self.assertIsNone(w.export_selection['frame_rect'])
@@ -92,9 +106,40 @@ class ExportCropHudTests(unittest.TestCase):
             self.assertIsNotNone(dialog)
             w.export_btn.click()
             self.assertIs(w.export_settings_dialog, dialog)
-            self.assertTrue(w._export_after_settings)
+            self.assertEqual(dialog.buttons.buttons()[0].text(), 'Export')
             launch.assert_not_called()
             dialog.reject()
+
+    def test_only_explicit_save_updates_export_defaults(self):
+        from rendering.reviewer_render import ffmpeg_quality_args
+        w = self.w
+        w.session.width, w.session.height = 220, 160
+        w.settings.setValue('export/quality', '26')
+        w.export_settings_btn.click()
+        dlg = w.export_settings_dialog
+        dlg.encoder_combo.setCurrentText('libx264')
+        dlg.quality_spin.setValue(19.75)
+        dlg.set_crop_rect((12, 12, 60, 94))
+        self.assertEqual(dlg.values()['quality'], 19.75)
+        dlg.save_btn.click()
+        self.assertEqual(float(w.settings.value('export/quality')), 19.75)
+        dlg.quality_spin.setValue(21.25)
+        dlg.set_crop_rect((5, 5, 80, 70))
+        with patch.object(w, '_start_video_export') as launch:
+            dlg.accept()
+            QApplication.processEvents()
+            launch.assert_called_once()
+        self.assertEqual(w._export_request['quality'], 21.25)
+        self.assertEqual(w._export_request['frame_rect'], (5, 5, 80, 70))
+        w.open_export_settings_dialog()
+        self.assertEqual(w.export_settings_dialog.values()['quality'], 19.75)
+        self.assertEqual(w.export_settings_dialog.values()['frame_rect'], (12, 12, 60, 94))
+        w.export_settings_dialog.reject()
+        self.assertEqual(ffmpeg_quality_args('libx264', 19.75), ['-crf', '19.75'])
+        self.assertEqual(ffmpeg_quality_args('libx265', 0), ['-crf', '0'])
+        self.assertIn('21.25', ffmpeg_quality_args('hevc_nvenc', 21.25))
+        with self.assertRaises(ValueError):
+            ffmpeg_quality_args('h264_qsv', 19.5)
 
     def test_hud_types_colors_and_outlines_are_shared(self):
         image = QImage(400, 240, QImage.Format.Format_RGB32)
@@ -142,6 +187,41 @@ class ExportCropHudTests(unittest.TestCase):
             self.assertGreater(frame[50, 50].min(), 200, 'Metric grid missing')
             self.assertGreater(frame[10, 20].max(), 100, 'Annotation box missing')
             self.assertLess(frame[30, 70].max(), 20)
+
+    def test_fixed_canvas_portrait_crop_preserves_square_pixels(self):
+        ffmpeg = resolve_ffmpeg_executable('ffmpeg')
+        if not ffmpeg:
+            self.skipTest('FFmpeg unavailable')
+        with tempfile.TemporaryDirectory() as folder:
+            source, target = Path(folder)/'source.avi', Path(folder)/'output.mp4'
+            writer = cv2.VideoWriter(str(source), cv2.VideoWriter_fourcc(*'FFV1'), 25, (160, 120))
+            if not writer.isOpened():
+                self.skipTest('FFV1 unavailable')
+            image = np.zeros((120, 160, 3), np.uint8)
+            cv2.circle(image, (75, 55), 15, (0, 255, 0), -1)
+            for _ in range(2):
+                writer.write(image)
+            writer.release()
+            df = pd.DataFrame([dict(frame=f, track_id=1, x=5, y=5, w=2, h=2,
+                                    detected=1, confidence=1, **{'class': 'bee'}) for f in (1, 2)])
+            matrix = np.array([[1., 0., 15.], [0., 1., 10.], [0., 0., 1.]])
+            options = dict(overlay_export_backend='Qt raster', show_ids=False, show_hud=False,
+                           expanded_camera_canvas=True, frame_rect=(55, 15, 70, 100),
+                           expanded_canvas_geometry=dict(width=210, height=150, matrices={1: matrix, 2: matrix}))
+            export_annotated_video(source, df, dict(width=160, height=120, fps=25, total_frames=2),
+                                   target, ffmpeg_path=ffmpeg, encoder='libx264', preset='ultrafast',
+                                   quality=18.5, display_options=options)
+            capture = cv2.VideoCapture(str(target))
+            try:
+                ok, frame = capture.read()
+                self.assertTrue(ok)
+                self.assertEqual(frame.shape, (100, 70, 3))
+                self.assertEqual((capture.get(cv2.CAP_PROP_SAR_NUM), capture.get(cv2.CAP_PROP_SAR_DEN)), (1, 1))
+                ys, xs = np.where(frame[:, :, 1] > 128)
+                np.testing.assert_allclose([xs.mean(), ys.mean()], [35, 50], atol=1)
+                self.assertLessEqual(abs(int(np.ptp(xs)) - int(np.ptp(ys))), 1)
+            finally:
+                capture.release()
 
     def test_export_speed_uses_picture_times_for_disjoint_ranges(self):
         from media.video_frame_reader import OrdinalVideoCapture

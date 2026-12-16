@@ -150,6 +150,16 @@ class ScaleNoiseReviewTests(unittest.TestCase):
         for ruler in ['L1', 'L2', 'L4', *[s['ruler_id'] for s in selected['cv_skipped_rulers']]]:
             self.assertIn(ruler, text)
 
+    def test_weak_distribution_is_distinct_from_too_few_constraints(self):
+        from ui.geometry_diagnostics import holdout_notices
+        cal = dict(diagnostics=dict(cv_skipped_rulers=[
+            dict(ruler_id='L1', reason='weak_training_design'),
+            dict(ruler_id='L3', reason='insufficient_training_constraints')]))
+        messages = list(map(str, holdout_notices(cal)))
+        self.assertEqual(len(messages), 2)
+        self.assertIn('L1', messages[0])
+        self.assertIn('L3', messages[1])
+
     def test_holdout_error_reports_parameter_uncertainty_separately(self):
         lines, angles, _ = synthetic_plane(4.)
         result = scale.fit_planar_calibration(lines, angles, pixel_corners=ROI, requested='homography')

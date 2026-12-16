@@ -1875,15 +1875,39 @@ class OperationsCameraMixin:
 
     def rectifiable_scale(self):
         from rendering.view_geometry import can_rectify
-        cal = self.current_committed_scale_calibration()
+        cal = getattr(self, '_scale_rectify_preview', None)
+        if cal is None:
+            cal = self.current_committed_scale_calibration()
         if can_rectify(cal) and not self.scale_revision_stale(cal):
             return cal
         return None
 
-    def update_rectify_control(self):
-        if hasattr(self, 'canvas_rectify_check'):
-            available = self.camera_canvas_mode() == 'fixed_canvas' and self.rectifiable_scale() is not None
-            self.canvas_rectify_check.setEnabled(available)
+    def update_view_geometry_controls(self):
+        if not hasattr(self, 'canvas_rectify_check'):
+            return
+        fixed = self.camera_canvas_mode() == 'fixed_canvas'
+        plane = self.rectifiable_scale() if fixed else None
+        self.canvas_rectify_check.setEnabled(plane is not None)
+        has_axis = fixed and self.origin_canvas_angle() is not None
+        self.canvas_level_check.setEnabled(has_axis)
+        manual = fixed and not (has_axis and self.canvas_level_check.isChecked())
+        self.canvas_rotate_check.setEnabled(manual)
+        self.canvas_angle_spin.setEnabled(manual and self.canvas_rotate_check.isChecked())
+        hints = []
+        if fixed and not has_axis:
+            hints.append(tr('To align, pick +X or +Y in Edit → Markers.'))
+        if fixed and plane is None:
+            candidate = getattr(self, '_scale_rectify_preview', None) or self.current_committed_scale_calibration()
+            if isinstance(candidate, dict) and candidate.get('type') == 'ruler_1d':
+                hints.append(tr('A 1D ruler cannot rectify a plane. Set a 2D scale.'))
+            elif candidate is not None and self.scale_revision_stale(candidate):
+                hints.append(tr('Review Scale after changing Camera registration.'))
+            else:
+                hints.append(tr('To rectify, complete a 2D scale with a valid measurement area.'))
+        elif plane is not None and self.canvas_rectify_check.isChecked() and plane is getattr(self, '_scale_rectify_preview', None):
+            hints.append(tr('View and video export use the Scale preview. Apply to keep this calibration.'))
+        self.view_geometry_hint.setText(join_text(' ', hints))
+        self.view_geometry_hint.setVisible(bool(hints))
 
     def rectified_scale(self):
         control = getattr(self, 'canvas_rectify_check', None)
@@ -1896,39 +1920,48 @@ class OperationsCameraMixin:
         return int((lines[0].get('reference_frame') if lines else None) or self.camera_geometry_reference_frame() or 1)
 
     def origin_canvas_angle(self):
-        from core.markers import marker_value
-        point = marker_value(self.session, 'origin')
-        if not isinstance(point, dict) or not point.get('direction_px'):
+        # Determine the projected +X tangent in source space, before any view
+        # transform. Under perspective the tangent depends on the datum.
+        from core.scale_calibration import planar_calibration_matrix, pixels_to_metric, _matrix_jacobian_px_to_cm
+        from core.camera_geometry import transform_points_homography
+
+        cal = self.current_display_scale_calibration()
+        if isinstance(cal, dict) and cal.get('type') in ('ruler_1d', 'scale_evidence'):
+            cal = None
+        reference = self.scale_view_reference(cal)
+        axes = self.axis_vector(reference, cal)
+        if axes is None:
             return None
-        # Use the unrotated camera reference directly to avoid a canvas-cache cycle.
-        def stable(xy, frame):
-            if not self.camera_enabled_for_display():
-                return xy
-            motion = self.camera_motion_matrix_for_frame(frame)
-            if not np.isfinite(motion).all():
-                return None
-            matrix = inverse_camera_matrices([motion], strict=True)[0]
-            return self.camera_canvas_transform_point(matrix, *xy)
-        start = stable((point['x'], point['y']), point.get('frame') or 1)
-        end = stable(point['direction_px'], (point.get('direction_observation') or point).get('frame') or 1)
-        if start is None or end is None or math.dist(start, end) < 1e-9:
-            return None
-        cal = self.rectified_scale()
-        if cal is not None:
-            from core.scale_calibration import pixels_to_metric
-            from core.camera_geometry import transform_points_homography
-            xy = np.array([start, end])
+        vector = axes[0]
+        if self.rectified_scale() is None:
+            origin = self.marker_position('origin', reference) or (0., 0.)
+            if cal is not None:
+                plane = planar_calibration_matrix(cal)
+                if plane is not None:
+                    jacobian = _matrix_jacobian_px_to_cm(plane, *origin)
+                    if jacobian is None:
+                        return None
+                else:
+                    samples = np.asarray(origin) + np.eye(2)*.01
+                    jacobian = pixels_to_metric(cal, samples, origin_px=origin).T / .01
+                try:
+                    vector = np.linalg.solve(jacobian, vector)
+                except np.linalg.LinAlgError:
+                    return None
             if self.camera_enabled_for_display():
-                xy = transform_points_homography(xy, self.camera_motion_matrix_for_frame(self.scale_view_reference(cal)))
-            start, end = pixels_to_metric(cal, xy, origin_px=xy[0])
-            if not np.isfinite([start, end]).all():
-                return None
-        return -math.degrees(math.atan2(end[1]-start[1], end[0]-start[0]))
+                inverse = inverse_camera_matrices([self.camera_motion_matrix_for_frame(reference)], strict=True)[0]
+                pair = transform_points_homography([origin, origin+vector], inverse)
+                vector = pair[1]-pair[0]
+        if not np.isfinite(vector).all() or np.linalg.norm(vector) < 1e-9:
+            return None
+        return -math.degrees(math.atan2(vector[1], vector[0]))
 
     def canvas_rotation(self):
         if (hasattr(self, 'canvas_level_check') and self.canvas_level_check.isChecked()
                 and self.camera_canvas_mode() == 'fixed_canvas'):
-            return self.origin_canvas_angle() or 0.
+            angle = self.origin_canvas_angle()
+            if angle is not None:
+                return angle
         control = getattr(self, 'canvas_rotate_check', None)
         if control is not None and control.isChecked() and self.camera_canvas_mode() == 'fixed_canvas':
             return self.canvas_angle_spin.value()
@@ -1982,7 +2015,8 @@ class OperationsCameraMixin:
             self.camera_interpolator_signature(),
             legacy_motion,
             self.canvas_rotation(), self.camera_enabled_for_display(),
-            id(self.session.scale_calibration) if self.rectified_scale() is not None else None,
+            id(getattr(self, '_scale_rectify_preview', None) or self.session.scale_calibration)
+            if self.rectified_scale() is not None else None,
             motion,
         )
 
@@ -2157,8 +2191,12 @@ class OperationsCameraMixin:
                 return canvas['reference_to_canvas'] if canvas else np.eye(3)
             return np.eye(3)
         canvas = self.camera_canvas_geometry(frame_id=frame, include_inactive=True) if expanded else None
+        # A source-to-source registration can itself be needed to validate Scale.
+        # Do not ask for a rectified canvas while resolving that registration.
+        motion = (getattr(self, '_display_geometry_review', None) or {}).get('motion')
         key = (self.camera_interpolator_signature(), reference, frame, bool(expanded),
-               self.camera_canvas_signature(),
+               canvas.get('signature', id(canvas)) if canvas is not None else
+               (id(self.camera_motion_by_frame), len(self.camera_motion_by_frame), motion),
                canvas['offset'] if canvas is not None else None)
         cached = getattr(self, '_camera_reference_matrix_cache', None)
         if cached is not None and cached[0] == key:

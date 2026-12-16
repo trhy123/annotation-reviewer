@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QTableWidgetItem, QHeaderView, QAbstractItemView, 
 from ui.widgets import QPushButton, QDialog, QLabel
 from ui.widgets import QTableWidget,QComboBox
 from core.type_catalog import CATALOG_FIELDS,validate_catalog
-from core.markers import MARKER_KINDS, analysis_boundary, default_marker_kind
+from core.markers import LOCKED_MARKERS, MARKER_KINDS, analysis_boundary, default_marker_kind
 from ui.marker_style_preview import MarkerStylePreviewDelegate, marker_label, show_marker_symbol
 from ui.help_text import help_message,set_help
 
@@ -38,9 +38,9 @@ class TypeSettingsTable(QTableWidget):
             tips = ['Stable key used in coordinate references and Boutlist mapping.',
                     'Show the marker and its style in the video.',
                     'Display name. Leave blank to use the built-in label.',
-                    'Frame, coordinate, box ID or text.',
+                    'Frame, coordinate, direction, box ID or text.',
                     'Shown when hovering over the marker.',
-                    'Double-click to edit the coordinate or box style.']
+                    'Double-click to edit the coordinate, direction or box style.']
         for column,tip in enumerate(tips):
             set_help(self.horizontalHeaderItem(column), tr(tip))
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -98,7 +98,7 @@ class TypeSettingsTable(QTableWidget):
         combo = self.cellWidget(row, self.fields.index('kind'))
         if key is not None and key.text().strip() != 'origin' and combo is not None:
             kind = combo.currentData()
-            if kind in ('coordinate', 'box_id'):
+            if kind in ('coordinate', 'box_id', 'direction'):
                 return kind
         return None
 
@@ -137,7 +137,7 @@ class TypeSettingsTable(QTableWidget):
                 item.setCheckState(Qt.CheckState.Checked if value else Qt.CheckState.Unchecked)
             if field=='key':
                 item.setData(Qt.ItemDataRole.UserRole,str(value))
-                if self.group == 'marker_types' and value == 'origin':
+                if self.group == 'marker_types' and value in LOCKED_MARKERS:
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             if self.group == 'marker_types' and field == 'name' and default_marker_kind(row['key']):
                 item.setText(str(value) or marker_label(row['key']))
@@ -149,7 +149,7 @@ class TypeSettingsTable(QTableWidget):
             if field=='color':
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 item.setForeground(QColor(str(value)))
-            if self.group == 'marker_types' and row['key'] == 'origin' and field == 'name':
+            if self.group == 'marker_types' and row['key'] in LOCKED_MARKERS and field == 'name':
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             item.setToolTip(item.text())
             self.setItem(index,column,item)
@@ -164,7 +164,7 @@ class TypeSettingsTable(QTableWidget):
                     for key, label in MARKER_KINDS.items():
                         box.addItem(tr(label), key)
                     box.setCurrentIndex(box.findData(value))
-                    box.setEnabled(row['key'] != 'origin')
+                    box.setEnabled(row['key'] not in LOCKED_MARKERS)
                     box.currentIndexChanged.connect(lambda _index, item=item: self.marker_input_type_changed(item))
                 else:
                     box.addItems(['checkbox','text','dropdown'])
@@ -249,7 +249,7 @@ class TypeSettingsTable(QTableWidget):
             selected.update(index for index in range(self.rowCount())
                             if (boundary := analysis_boundary(self.item(index, 0).text())) and boundary[1] in paired)
         for index in sorted(selected, reverse=True):
-            if self.group != 'marker_types' or self.item(index, 0).text() != 'origin':
+            if self.group != 'marker_types' or self.item(index, 0).text() not in LOCKED_MARKERS:
                 self.removeRow(index)
 
     def move_selected(self, direction, *, current_only=False):

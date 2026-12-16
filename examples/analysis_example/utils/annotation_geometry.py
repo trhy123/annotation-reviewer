@@ -160,12 +160,14 @@ def registered_annotation_rows(rows, metadata, *, scale_mode='analysis_compatibi
         status[np.isfinite(ruler)] = 'valid_1d'
     planar = planar_calibration_matrix(calibration) is not None
 
-    origin_point = markers['origin']['observation'] or {}
-    directed = dimension == '2d' and origin_point.get('direction_px') is not None
+    axis = next((key for key in ('x_positive', 'y_positive') if
+                 (markers.get(key, {}).get('observation') or {}).get('direction_px')), 'origin')
+    direction = markers[axis]['observation'] or {}
+    directed = dimension == '2d' and direction.get('direction_px') is not None
     rotation = None
     if directed:
-        endpoint = marker_native(origin_point.get('direction_observation') or origin_point, origin_point['direction_px'])
-        rotation = origin_axis_rotation(calibration, origin, endpoint)
+        endpoint = marker_native(direction.get('direction_observation') or direction, direction['direction_px'])
+        rotation = origin_axis_rotation(calibration, markers[axis]['native'], endpoint, y_axis=axis == 'y_positive')
 
     def project_metric(points):
         result = (planar_metric_points(calibration, points, origin) if planar

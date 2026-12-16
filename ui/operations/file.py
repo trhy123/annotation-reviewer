@@ -66,6 +66,31 @@ from ui.edit_commands import ProcessingInputFilter
 from workers.video_export import VideoExportWorker
 
 
+class FileDetailsLabel(QLabel):
+    # A clipped native label keeps the text baseline, selection and context menu.
+    def __init__(self, parent):
+        super().__init__('', parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse |
+                                     Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def setText(self, text):
+        changed = self.text() != text
+        if changed:
+            super().setText(text)
+        self.adjustSize()
+        self.parentWidget().setFixedHeight(self.height())
+        self.move(0 if changed else max(min(0, self.parentWidget().width() - self.width()), self.x()), 0)
+
+    def wheelEvent(self, event):
+        delta = event.pixelDelta()
+        dx = (delta.x() or delta.y()) if not delta.isNull() else (event.angleDelta().x() or event.angleDelta().y()) / 2
+        minimum = min(0, self.parentWidget().width() - self.width())
+        self.move(max(minimum, min(0, self.x() + round(dx))), 0)
+        event.accept()
+
+
 class OperationsFileMixin:
     def _build_file_panel(self) -> QWidget:
         panel = QWidget()
@@ -85,9 +110,7 @@ class OperationsFileMixin:
             edit = QLineEdit()
             edit.setReadOnly(True)
             edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            info = QLabel(tr(""))
-            info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            info.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            info = FileDetailsLabel(QWidget(panel))
             btn = QPushButton(tr("Select"))
             btn.clicked.connect(callback)
             layout.addWidget(QLabel(tr(label)), row, 0)
@@ -109,7 +132,7 @@ class OperationsFileMixin:
                 close_btn = QPushButton(tr("Close"))
                 close_btn.clicked.connect(close_callback)
                 layout.addWidget(close_btn, row, 3)
-            layout.addWidget(info, row + 1, 1, 1, 2 if row == 0 else 3)
+            layout.addWidget(info.parentWidget(), row + 1, 1, 1, 2 if row == 0 else 3)
             return edit, info
 
         self.file_video_edit, self.file_video_info_label = add_file_row(0, "Video:", self.open_video_dialog, self.close_current_video)
@@ -124,17 +147,15 @@ class OperationsFileMixin:
         self.file_demo_edit.setReadOnly(True)
         self.file_demo_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.export_btn = QPushButton(tr("Export"))
-        self.export_btn.clicked.connect(self.export_video)
+        self.export_btn.clicked.connect(self.open_export_settings_dialog)
         self.export_settings_btn = QPushButton(tr("Settings"))
         self.export_settings_btn.clicked.connect(self.open_export_settings_dialog)
-        self.file_demo_info_label = QLabel(tr(""))
-        self.file_demo_info_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.file_demo_info_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.file_demo_info_label = FileDetailsLabel(QWidget(panel))
         layout.addWidget(QLabel(tr("Demonstrate:")), 6, 0)
         layout.addWidget(self.file_demo_edit, 6, 1)
         layout.addWidget(self.export_btn, 6, 2)
         layout.addWidget(self.export_settings_btn, 6, 3)
-        layout.addWidget(self.file_demo_info_label, 7, 1, 1, 3)
+        layout.addWidget(self.file_demo_info_label.parentWidget(), 7, 1, 1, 3)
         layout.addWidget(self.unit_name_label, 8, 0)
         layout.addWidget(self.unit_name_edit, 8, 1)
         layout.addWidget(self.unit_name_apply_btn, 8, 2)
@@ -281,7 +302,7 @@ class OperationsFileMixin:
     def file_export_info_text(self) -> str:
         encoder = str(self.settings.value("export/encoder", "libx264") or "libx264").strip()
         preset = str(self.settings.value("export/preset", "medium") or "medium").strip()
-        quality = str(self.settings.value("export/quality", "18") or "18").strip()
+        quality = str(self.settings.value("export/quality", "26")).strip()
         overlays: list[str] = []
 
         def checked(name: str) -> bool:
@@ -2346,6 +2367,7 @@ class OperationsFileMixin:
     def reset_export_selection(self):
         if self.export_settings_dialog is not None:
             self.export_settings_dialog.reject()
+        self._export_request = None
         self.export_selection = {'range_text': '', 'range_start_end': 0, 'frame_rect': None}
         self.update_tracking_timeline()
         self.canvas.update()
@@ -2359,15 +2381,12 @@ class OperationsFileMixin:
             return self.analysis_export_range_text()
         return self.export_selection.get('range_text', '')
 
-    def open_export_settings_dialog(self, *, for_export=False) -> None:
-        from PySide6.QtWidgets import QDialogButtonBox
+    def open_export_settings_dialog(self) -> None:
         if self.export_settings_dialog is not None:
-            self._export_after_settings = bool(for_export or self._export_after_settings)
-            if for_export:
-                self.export_settings_dialog.buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr('Export'))
             self.export_settings_dialog.show()
+            self.export_settings_dialog.raise_()
             return
-        self._export_after_settings = bool(for_export)
+        self._saved_export_selection = self.export_selection.copy()
         dialog = ExportSettingsDialog(
             self.settings, self, min_frame=1, max_frame=max(1, int(self.session.max_frame)),
             analysis_start=self.session.working_analysis_start_frame,
@@ -2375,8 +2394,6 @@ class OperationsFileMixin:
             selection=self.export_selection, canvas_size=self.export_canvas_size())
         self.export_settings_dialog = dialog
         dialog.crop_pick_btn.setEnabled(bool(self.session.video_path or self.session.annotation_path))
-        if for_export:
-            dialog.buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr('Export'))
         dialog.previewChanged.connect(self.preview_export_selection)
         dialog.pickRequested.connect(self.export_crop_controller.start)
         dialog.accepted.connect(self.accept_export_settings)
@@ -2399,27 +2416,34 @@ class OperationsFileMixin:
         self.update_tracking_timeline()
         self.canvas.update()
 
-    def accept_export_settings(self):
-        dialog = self.export_settings_dialog
+    def save_export_settings(self):
         self.preview_export_selection()
-        values = dialog.values()
+        values = self.export_settings_dialog.values()
         for key in ('ffmpeg_path', 'encoder', 'preset', 'quality', 'render_workers', 'time_policy', 'scan_mode'):
             self.settings.setValue('export/'+key, values[key])
+        self.settings.setValue('export/speed', values['export_speed'])
+        if self.session.video_path:
+            self.settings.setValue('export/audio', int(values['keep_audio']))
         for key in ('cfr_fps', 'export_speed', 'export_speed_fixed'):
             self.export_selection[key] = values[key]
-        export_workers = int(values['render_workers'])
-        save_overlay_worker_settings(self.settings, self.overlay_preview_workers_spin.value(), export_workers)
-        self.set_widget_value_quietly(self.overlay_export_workers_spin, export_workers)
+        self._saved_export_selection = self.export_selection.copy()
+        workers = int(values['render_workers'])
+        save_overlay_worker_settings(self.settings, self.overlay_preview_workers_spin.value(), workers)
+        self.set_widget_value_quietly(self.overlay_export_workers_spin, workers)
         self.settings.sync()
-        self.export_crop_controller.start(False)
-        self.export_settings_dialog = None
-        dialog.deleteLater()
         self.update_file_panel()
-        if self._export_after_settings:
-            QTimer.singleShot(0, self._start_video_export)
+        self.statusBar().showMessage(tr('Export settings saved.'), 3000)
+
+    def accept_export_settings(self):
+        self.preview_export_selection()
+        self._export_request = dict(self.export_settings_dialog.values(),
+                                    frame_rect=self.export_selection.get('frame_rect'),
+                                    range_text=self.export_range_text())
+        self.reject_export_settings()
+        self._start_video_export()
 
     def reject_export_settings(self):
-        self.preview_export_selection()
+        self.export_selection = self._saved_export_selection.copy()
         self.export_crop_controller.start(False)
         dialog, self.export_settings_dialog = self.export_settings_dialog, None
         if dialog is not None:
@@ -2954,21 +2978,11 @@ class OperationsFileMixin:
         # without changing the immutable snapshot or file contents.
         thread.start(QThread.Priority.LowPriority)
 
-    def export_video(self) -> None:
-        if self.defer_until_picture_index("export_video"):
-            return
-        if self.session.working_df.empty:
-            QMessageBox.warning(self, tr('Cannot export'), tr('Open or create annotations first.'))
-            return
-        if self.export_thread is not None and self.export_thread.isRunning():
-            QMessageBox.information(self, tr('Export running'), tr('An export is already running.'))
-            return
-        self.open_export_settings_dialog(for_export=True)
-
     def _start_video_export(self) -> None:
         if self.defer_until_picture_index("_start_video_export"):
             return
-        if not self.finish_tracking():
+        options, self._export_request = self._export_request, None
+        if not options or not self.finish_tracking():
             return
         if self.session.working_df.empty:
             QMessageBox.warning(self, tr("Cannot export"), tr("Open or create annotations first."))
@@ -2986,16 +3000,9 @@ class OperationsFileMixin:
         if not out_path:
             return
         self.remember_dir("paths/last_export_dir", out_path)
-        encoder = str(self.settings.value("export/encoder", "libx264")).strip() or "libx264"
-        quality = max(0, safe_int(self.settings.value("export/quality", "26"), 26) or 26)
-        preset = str(self.settings.value("export/preset", "medium")).strip()
-        render_workers = max(
-            1,
-            int(self.overlay_export_workers_spin.value())
-            if hasattr(self, "overlay_export_workers_spin")
-            else (safe_int(self.settings.value("export/render_workers", max(1, min(16, (os.cpu_count() or 4) - 1))), 16) or 16),
-        )
-        ffmpeg_path = str(self.settings.value("export/ffmpeg_path", "ffmpeg")).strip() or "ffmpeg"
+        encoder, preset = options['encoder'], options['preset']
+        quality, render_workers = options['quality'], options['render_workers']
+        ffmpeg_path = options['ffmpeg_path']
         ffmpeg_executable = resolve_ffmpeg_executable(ffmpeg_path)
         if not ffmpeg_executable:
             QMessageBox.critical(
@@ -3023,7 +3030,7 @@ class OperationsFileMixin:
             answer = QMessageBox.question(
                 self,
                 tr("Export encoder unavailable"),
-                tr("Encoder '{v0}' is not provided by this FFmpeg build.\n\nUse libx264 for this export and save it as the export encoder?", v0=(encoder)),
+                tr("Encoder '{v0}' is not provided by this FFmpeg build.\n\nUse libx264 for this export?", v0=(encoder)),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes,
             )
@@ -3032,10 +3039,6 @@ class OperationsFileMixin:
             encoder = "libx264"
             if preset not in ExportSettingsDialog.PRESETS[encoder]:
                 preset = "veryfast"
-            self.settings.setValue("export/encoder", encoder)
-            self.settings.setValue("export/preset", preset)
-            self.settings.sync()
-            self.update_file_panel()
         ffmpeg_path = ffmpeg_executable
         allowed_presets = ExportSettingsDialog.PRESETS.get(encoder)
         if allowed_presets is not None and preset not in allowed_presets:
@@ -3045,7 +3048,7 @@ class OperationsFileMixin:
                 tr("Preset '{v0}' is not valid for encoder '{v1}'. Open File > Export Settings and choose one of: {v2}", v0=(preset), v1=(encoder), v2=(', '.join(p or '(blank)' for p in allowed_presets))),
             )
             return
-        export_range_text = self.export_range_text()
+        export_range_text = options['range_text']
         try:
             frame_ranges = self.session.make_ranges(
                 export_range_text,
@@ -3061,6 +3064,7 @@ class OperationsFileMixin:
         try:
             trail_options = self.export_trail_options()
             display_options = self.export_display_options()
+            display_options['frame_rect'] = options['frame_rect']
             records = display_options.get('camera_motion_by_frame', {})
             bad = [fid for start, end in frame_ranges for fid in range(start, end+1)
                    if records.get(fid, {}).get('camera_status') in ('source_fallback', 'unregistered', 'review_unresolved')]
@@ -3080,9 +3084,9 @@ class OperationsFileMixin:
         def on_progress(frame: int, total: int) -> None:
             if self.export_progress_dialog is not None:
                 self.export_progress_dialog.set_progress(frame, total)
-        time_policy = self.settings.value('export/time_policy', 'source') if self.session.video_path else 'cfr'
-        speed = self.playback_speed()
-        fixed_fps = self.export_selection.get('cfr_fps') if speed == self.export_selection.get('export_speed') else None
+        time_policy = options['time_policy']
+        speed = options['export_speed']
+        fixed_fps = options['cfr_fps']
         kwargs = {
             "encoder": encoder,
             "quality": quality,
@@ -3096,8 +3100,8 @@ class OperationsFileMixin:
             "time_policy": time_policy,
             "cfr_fps": fixed_fps if time_policy == 'cfr' else None,
             "cfr_resample": time_policy == 'cfr' and fixed_fps is not None,
-            "scan_mode": self.settings.value('export/scan_mode', 'progressive'),
-            "keep_audio": bool(self.session.video_path and self.preview_audio_check.isChecked()),
+            "scan_mode": options['scan_mode'],
+            "keep_audio": options['keep_audio'],
             "_run_in_process": True,
             "_trail_alpha_bucket_step": int(self.trail_alpha_bucket_spin.value()) if hasattr(self, "trail_alpha_bucket_spin") else 16,
             "_trail_color_bucket_step": int(self.trail_color_bucket_spin.value()) if hasattr(self, "trail_color_bucket_spin") else 16,

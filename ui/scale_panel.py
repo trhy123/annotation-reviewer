@@ -289,8 +289,75 @@ class ScalePanelMixin:
         header.setContentsMargins(2, 0, 2, 0)
         header.setSpacing(4)
         self.review_scale_btn = button('Review Scale', lambda: self.open_geometry_review())
+        self.scale_guide_btn = button('Guide', self.show_scale_guidance)
+        self.scale_guide_btn.setEnabled(False)
+        header.addWidget(self.scale_guide_btn)
         header.addWidget(self.review_scale_btn)
         return panel
+
+    def show_scale_guidance(self):
+        from ui.scale_guidance import correction_rows, suggested_bars
+        from ui.geometry_diagnostics import holdout_notices
+
+        result = self.scale_draft.validated()
+        bars, _, excluded = self.scale_panel_evidence()
+        bars = [bar for bar in bars if bar['id'] not in excluded]
+        menu = QMenu(self.scale_guide_btn)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        corrections = correction_rows(result.diagnostics) if result else []
+        if corrections:
+            menu.addSection(tr('Check the source measurements. Predictions are not known lengths.'))
+            for text, key, target in corrections:
+                menu.addAction(text, lambda checked=False, k=key, t=target: self.focus_scale_evidence(k, t))
+        for line in bars:
+            if line.get('role') == 'direction_only':
+                continue
+            lengths = self.scale_length_map(line)
+            for segment in range(len(line['points']) - 1):
+                if segment not in lengths:
+                    text = tr('{bar}:P{a}–P{b} · enter the measured length',
+                              bar=line['id'], a=segment+1, b=segment+2)
+                    menu.addAction(text, lambda checked=False, k=line['id'], i=segment: self.focus_scale_evidence(k, i))
+        if result and holdout_notices(result.calibration):
+            menu.addSection(tr('Keep the existing bars. Add independent measurements.'))
+        else:
+            menu.addSection(tr('Use real landmarks of known length on the same plane.'))
+        for name, pair in suggested_bars(bars, self.session.annotation_view_size()):
+            text = tr('Show a suggested {direction} bar', direction=tr(name))
+            menu.addAction(text, lambda checked=False, points=pair: self.show_suggested_bar(points))
+        if getattr(self, '_suggested_bar', None):
+            menu.addAction(tr('Hide suggestion'), lambda: self.show_suggested_bar(None))
+        menu.popup(self.scale_guide_btn.mapToGlobal(self.scale_guide_btn.rect().bottomLeft()))
+
+    def show_suggested_bar(self, points):
+        self._suggested_bar = points
+        self.refresh_scale_bar_overlay()
+        if points:
+            self.statusBar().showMessage(tr('Dashed line: look for a real length in this direction. Only measured bars count.'), 8000)
+
+    def focus_scale_evidence(self, key, target):
+        ids = [bar['id'] for bar in self.scale_pending_bars]
+        if not self.scale_edit_active or key not in ids:
+            return
+        i = ids.index(key)
+        self._suggested_bar = None
+        if isinstance(target, str):
+            if target in ids:
+                self.scale_selected_lines = [i, ids.index(target)]
+                self.finish_scale_bar_selection()
+            return
+        line = self.scale_pending_bars[i]
+        if target+1 >= len(line['points']):
+            return
+        self.scale_selected_lines = [i]
+        self.scale_selected_point = (i, target)
+        self.refresh_scale_bar_overlay()
+        self.locate_scale_point()
+        midpoint = np.mean(line['points'][target:target+2], axis=0)
+        point = self.scale_space_point_to_display(*midpoint, space=self.scale_pending_space)
+        if point is not None:
+            self.center_view_on_marker(*point)
+            self.open_scale_segment_editor(i, target, *point)
 
     def scale_selected_bar_indexes(self):
         selected = set(self.scale_selected_lines)

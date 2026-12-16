@@ -119,21 +119,25 @@ class MixedWindowTests(unittest.TestCase):
         packet = window.build_overlay_packet(8, generation=77, style=OverlayStyle(),
             trails=None, trail_config=None, manual_points=[], dynamic_items=[],
             use_snapshot=False, selected_uids=set())
-        self.assertGreater(len(packet.trail_segments), 0)
-        for segment in packet.trail_segments:
-            self.assertLessEqual(abs(float(segment[2])-float(segment[0])), 1.01)
+        def check_trails(frame):
+            segments = [segment for batch in frame.ribbon_batches for segment in batch.segments]
+            self.assertTrue(segments)
+            for segment in segments:
+                self.assertLessEqual(abs(float(segment[2])-float(segment[0])), 1.01)
+
+        check_trails(packet)
         window.overlay_packet_prefetch_frames_spin.setValue(2)
         with patch.object(window.overlay_scheduler, 'prefetch') as prefetch:
             window.request_overlay_packet_prefetch(7, generation=777, style=OverlayStyle())
         factory = prefetch.call_args.args[1]
         prefetched = factory(8, 777)()
-        self.assertGreater(len(prefetched.trail_segments), 0)
+        check_trails(prefetched)
         lab.select_view('Raw')
         lab.focus(lab.source.rows(8)[0])
         packet = window.build_overlay_packet(8, generation=78, style=OverlayStyle(),
             trails=None, trail_config=None, manual_points=[], dynamic_items=[],
             use_snapshot=False, selected_uids=set())
-        self.assertGreater(len(packet.trail_segments), 0)
+        check_trails(packet)
 
     def test_raw_font_in_packets_tables_and_cpu_modes(self):
         import numpy as np
@@ -210,6 +214,8 @@ class MixedWindowTests(unittest.TestCase):
         self.lab.refresh()
 
     def close_window(self):
+        # Flush changed trail styles before discarding this temporary project.
+        self.window.remember_project_display_styles()
         self.window.session.dirty = False
         self.window._recovery_enabled = False
         self.window.recovery_timer.stop()

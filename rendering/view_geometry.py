@@ -34,6 +34,8 @@ class LocalView:
     to_view: np.ndarray
     scale: float
     lookup: np.ndarray
+    _source_rect: tuple | None = None
+    _source_lookup: np.ndarray | None = None
 
     def forward(self, x, y):
         xy = transform_points_homography([[x, y]], self.to_native)
@@ -53,11 +55,27 @@ class LocalView:
         return tuple(cv2.remap(block, np.array([[[x-i, y-j]]], np.float32), None,
                                cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)[0, 0])
 
+    def bounds(self, start, end):
+        # The corners of a viewport can be in the black margin even when
+        # most of the field is visible. Use the covered inverse samples.
+        h, w = self.lookup.shape[:2]
+        x, y = np.maximum(np.floor(start).astype(int), 0)
+        right, bottom = np.clip(np.ceil(end).astype(int), 0, (w, h))
+        block = self.lookup[y:bottom, x:right]
+        if not np.isfinite(block).any():
+            raise ValueError('Outside Local field')
+        return np.nanmin(block, axis=(0, 1)), np.nanmax(block, axis=(0, 1))
+
     def warp(self, image, source_rect=None):
         lookup = self.lookup
         if source_rect is not None:
-            x, y, w, h = source_rect
-            lookup = lookup * np.float32([w/lookup.shape[1], h/lookup.shape[0]]) + np.float32([x, y])
+            # Raster playback reuses the same pre-warp surface until resize.
+            if self._source_rect != source_rect:
+                x, y, w, h = source_rect
+                self._source_lookup = cv2.transform(lookup, np.float32([
+                    [w/lookup.shape[1], 0., x], [0., h/lookup.shape[0], y]]))
+                self._source_rect = source_rect
+            lookup = self._source_lookup
         return cv2.remap(image, lookup, None, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
 
 

@@ -267,7 +267,10 @@ class DataDisplayMixin:
         self.update_color_button(self.axis_label_color_btn, self.axis_label_color)
         self.axis_label_outline_spin = dspin(0.5, 0.0, 8.0)
         axis.addWidget(self.axis_color_btn, 0, 1, 1, 2)
-        axis.addWidget(self.axis_label_color_btn, 0, 3, 1, 3)
+        axis.addWidget(self.axis_label_color_btn, 0, 3, 1, 2)
+        self.axis_vectors_check = QCheckBox(tr('Show +X/+Y'))
+        self.axis_vectors_check.toggled.connect(self.refresh_display)
+        axis.addWidget(self.axis_vectors_check, 0, 5)
         axis.addWidget(QLabel(tr("Width:")), 2, 0, alignment=Qt.AlignRight)
         axis.addWidget(self.axis_width_spin, 2, 1)
         axis.addWidget(QLabel(tr("Alpha:")), 2, 2, alignment=Qt.AlignRight)
@@ -623,10 +626,15 @@ class DataDisplayMixin:
         canvas_layout.addWidget(self.canvas_rotate_check, 0, 2)
         canvas_layout.addWidget(self.canvas_angle_spin, 0, 3)
         self.canvas_level_check = QCheckBox(tr('Align to Origin'))
+        set_help(self.canvas_level_check, tr('Select Fixed canvas and define +X or +Y in Markers. The X axis will point right.'))
         canvas_layout.addWidget(self.canvas_level_check, 1, 0, 1, 2)
         self.canvas_rectify_check = QCheckBox(tr('Rectify plane'))
         canvas_layout.addWidget(self.canvas_rectify_check, 1, 2, 1, 2)
-        set_help(self.canvas_rectify_check, tr('Display the applied 2D calibration at equal scale in both directions on the fixed canvas.'))
+        self.view_geometry_hint = QLabel()
+        self.view_geometry_hint.setWordWrap(True)
+        self.view_geometry_hint.hide()
+        canvas_layout.addWidget(self.view_geometry_hint, 2, 0, 1, 5)
+        set_help(self.canvas_rectify_check, tr('Select Fixed canvas to rectify a valid 2D scale preview or applied scale. A 1D ruler cannot rectify a plane.'))
         self.canvas_rectify_check.toggled.connect(self.refresh_display)
         self.canvas_level_check.toggled.connect(self.refresh_display)
         canvas_layout.setColumnStretch(4, 1)
@@ -1777,6 +1785,7 @@ class DataDisplayMixin:
             (self.point_fill_use_id_check, "display/point_id_fill", True),
             (self.avoid_colors_check, "display/avoid_colors_enabled", False),
             (self.axis_check, "display/axis_enabled", False),
+            (self.axis_vectors_check, "display/axis_vectors", False),
             (self.metric_grid_check, "display/metric_grid_enabled", False),
             (self.trail_before_check, "display/trail_before_enabled", False),
             (self.before_apply_color_all_check, "display/trail_before_apply_colors_to_all", False),
@@ -2129,6 +2138,7 @@ class DataDisplayMixin:
             "display/avoid_colors_enabled": int(self.avoid_colors_check.isChecked()),
             "display/avoid_colors": self.avoid_colors_edit.text(),
             "display/axis_enabled": int(self.axis_check.isChecked()),
+            "display/axis_vectors": int(self.axis_vectors_check.isChecked()),
             "display/axis_width": f"{float(self.axis_width_spin.value()):.3f}",
             "display/axis_color": self.color_setting(self.axis_color),
             "display/axis_alpha": int(self.axis_alpha_spin.value()),
@@ -2861,12 +2871,7 @@ class DataDisplayMixin:
                 self.selection_arrow_always_check.setChecked(False)
                 self.selection_arrow_always_check.blockSignals(False)
 
-        expanded_canvas = self.camera_canvas_mode() == 'fixed_canvas'
-        self.update_rectify_control()
-        self.canvas_level_check.setEnabled(expanded_canvas and (self.canvas_level_check.isChecked() or self.origin_canvas_angle() is not None))
-        manual = expanded_canvas and not self.canvas_level_check.isChecked()
-        self.canvas_rotate_check.setEnabled(manual)
-        self.canvas_angle_spin.setEnabled(manual and self.canvas_rotate_check.isChecked())
+        self.update_view_geometry_controls()
         if hasattr(self, "render_mode_combo"):
             self.render_mode_combo.setEnabled(True)
         render_mode = self.render_mode_combo.currentText().strip().lower() if hasattr(self, "render_mode_combo") else "cpu_frames"

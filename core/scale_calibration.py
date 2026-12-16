@@ -3651,8 +3651,8 @@ def _bounded_planar_ticks(lower, upper, centre, step, limit):
     return np.asarray(sorted(levels), dtype=float) * step
 
 
-def origin_axis_rotation(calibration, origin, endpoint):
-    """Rotate relative metric coordinates so the observed ray is positive X."""
+def origin_axis_rotation(calibration, origin, endpoint, *, y_axis=False):
+    """Express a free two-point vector in the metric plane, independently of its datum."""
     if isinstance(calibration, dict) and calibration.get('type') in ('ruler_1d', 'scale_evidence'):
         return None
     if calibration is None:
@@ -3665,6 +3665,8 @@ def origin_axis_rotation(calibration, origin, endpoint):
     if not np.isfinite(norm) or norm < 1e-12:
         return None
     x, y = direction / norm
+    if y_axis:
+        x, y = y, -x
     return np.array([[x, y], [-y, x]])
 
 

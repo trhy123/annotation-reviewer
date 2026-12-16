@@ -31,6 +31,7 @@ Click the `【`, `】`, or `↑` timeline marker to navigate to an analysis boun
 | End | `analysis_end_frame` | Last included frame of the analysis interval. Choose it for the analysis objective and check its relation to Capture. With the first End unset, the range may use Capture or, if Capture is empty, the end of the video. |
 | Capture | `capture_frame` | First frame in the successful sequence when the capturing hornet makes actual contact with the honeybee and then restrains and removes it. Review the subsequent frames to distinguish this contact from unsuccessful approaches or earlier brief contact. Match can also use this frame for manual trajectory alignment. |
 | Origin | `origin` | Coordinate origin for Axis, recorded in source-image pixels with its placement frame. Its position is editable with Set or manual input. Its definition is fixed and the axes indicate its location. |
+| +X, +Y | `x_positive`, `y_positive` | Positive axis directions. The names, internal fields and input types are fixed. Styles are editable. |
 | Hive | `hive` | Location of the hive entrance. Set its symbol in Types. |
 | Captor | `captor_id_at_capture` | Box ID of the hornet that successfully makes the capture. Check its identity in frames around Capture, particularly where other hornets are nearby or IDs may have swapped. |
 | Victim | `victim_id_at_capture` | Box ID of the honeybee captured at Capture. Follow the contact, restraint, and removal sequence to confirm the same individual. |
@@ -40,7 +41,9 @@ Origin sets the zero point for the axes. Targets, trajectories, the grid and ref
 
 Place a coordinate marker on a fixed feature. Enter `${origin}` as its value to follow the position and observation frame of Origin.
 
-Click the **Direction** cell of a placed coordinate marker, then click the image to set its endpoint. Drag the arrow tip to adjust it, or double-click the cell to enter integer pixels `x, y` on the current frame. Leave it empty to clear. The active cell is highlighted and the lower-left hint describes the pick. Esc cancels. The endpoint is saved as `direction_px` with its observation frame. A marker direction is local to that point. The **+X** endpoint of Origin orients both orthogonal measurement axes in 2D. Raw boxes, keypoints and lengths stay unchanged.
+Click a **Direction** value cell, then click the start and end on one frame. The highlighted cell and lower-left hint show the current step. Esc cancels. Drag either endpoint or double-click the cell and enter `100, 200 → 300, 200 (Frame=12)`. Clear the entry to remove it. The table shows the source-image angle from start to end and the frame. Right is 0° and clockwise is positive. Stored values include the start `x, y`, endpoint `direction_px` and shared frame.
+
++X defaults to right and +Y to down. After one axis is placed, the other displays an expression offset by 90°. Explicitly placing both keeps two observations. In the calibrated plane, +Y must be 90° clockwise from +X within 0.5°. Clear one axis to derive it automatically. Changing orientation rotates the axes about Origin. Moving Origin preserves the vectors. Analysis uses orthogonal axes and the original detection pixels.
 
 With Camera compensation enabled, Origin and other reference markers are registered from their own source observations into the project's common Camera reference space. After Camera changes, re-register from the original observations; do not treat a reference marker as a new coordinate origin.
 
@@ -55,6 +58,7 @@ Use **Markers → Types** to add, remove, disable, reorder, or edit definitions.
 For a Coordinate or Box ID row with configurable style, click **Style** or double-click the Style cell. A coordinate symbol uses its configured outline color and a fixed width in the tables. The Style dialog's outline width applies in the canvas.
 
 - **Coordinate** lets you set the symbol, size, fill color, outline color, and outline width. The default is a yellow triangle with a black outline.
+- **Direction** offers start and end symbols, size, outline width and fill and outline colors. Defaults are an empty start, an arrowhead at the end, yellow fill (`#ffe600`) and a black (`#000000`) outline of width 2.0. Enable **Show +X/+Y** in Display → Axis to keep placed axis arrows visible outside Markers. It is off by default.
 - **Box ID** lets you set the matching box's outline color and **Box line**. Blank fields inherit the class color and global width respectively. If several markers specify a style for the same ID, the first configured style in Types applies.
 
 | Geometric shape | Recognized single characters |
@@ -69,7 +73,7 @@ You can also enter characters and short labels such as `+`, `×`, `★`, `H`, or
 
 1. In **Edit → Markers**, set **Origin** at a stable point on the measurement plane. Enable **Axis** in Display. A point outside the measurement rectangle can still be (0, 0) on a valid projection branch.
 2. In **Types**, add a coordinate marker for the left end of a platform. Place and confirm it in a clear frame.
-3. Double-click its **Direction** cell. If the platform runs from (100, 200) to (300, 200), enter `300, 200` to measure bearings relative to its left-to-right direction. Analysis uses both registered endpoints. Check `direction_status` in the export.
+3. Add a Direction field for the platform and pick from its left end (100, 200) to its right end (300, 200). This vector can serve as a bearing reference. Check `direction_status`. To orient the entire measurement system along the platform, place this vector in +X.
 4. Move Origin, observe the change in global coordinates, then undo. Pairwise distances in one frame should stay constant under the same calibration.
 
 ## 11.4 Standard Procedure

@@ -11,7 +11,7 @@ from core.markers import (
 )
 from core.type_catalog import catalog_settings, validate_catalog
 from ui.type_settings import TypeSettingsTable, table_buttons
-from ui.widgets import QDialog, QDialogButtonBox, QMessageBox, QPushButton
+from ui.widgets import QComboBox, QDialog, QDialogButtonBox, QMessageBox, QPushButton
 
 
 class MarkerStyleDialog(QDialog):
@@ -22,8 +22,16 @@ class MarkerStyleDialog(QDialog):
         self.setWindowTitle(tr('Style'))
         form = QFormLayout(self)
         self.fields = {}
-        if kind == 'coordinate':
-            self.add_text(form, 'symbol', 'Symbol:')
+        if kind in ('coordinate', 'direction'):
+            if kind == 'coordinate':
+                self.add_text(form, 'symbol', 'Symbol:')
+            else:
+                for key, label in [('start', 'Start style:'), ('end', 'End style:')]:
+                    box = self.fields[key] = QComboBox()
+                    for value, title in [('none', 'None'), ('arrow', 'Arrow'), ('circle', 'Circle'), ('square', 'Square')]:
+                        box.addItem(tr(title), value)
+                    box.setCurrentIndex(box.findData(self.style_values[key]))
+                    form.addRow(tr(label), box)
             self.add_text(form, 'size', 'Size:', minimum=1)
             self.add_text(form, 'outline', 'Outline:', minimum=0)
             self.add_color(form, 'fill', 'Fill color:')
@@ -38,8 +46,9 @@ class MarkerStyleDialog(QDialog):
                 css = f'color: {color.name()};' + (f' background-color: {contrast};' if needs_background else '')
                 self.fields['symbol'].setStyleSheet(css if color.isValid() else '')
 
-            fill.textChanged.connect(preview_symbol)
-            preview_symbol(fill.text())
+            if kind == 'coordinate':
+                fill.textChanged.connect(preview_symbol)
+                preview_symbol(fill.text())
         else:
             self.add_color(form, 'color', 'Outline color:')
             self.add_text(form, 'width', 'Box line:', minimum=0)
@@ -82,7 +91,8 @@ class MarkerStyleDialog(QDialog):
     def accept(self):
         try:
             self.style_values = clean_marker_style(
-                self.kind, {key: edit.text().strip() for key, edit in self.fields.items()})
+                self.kind, {key: edit.currentData() if isinstance(edit, QComboBox) else edit.text().strip()
+                            for key, edit in self.fields.items()})
         except ValueError as exc:
             QMessageBox.warning(self, tr('Invalid style'), tr(str(exc)))
             return

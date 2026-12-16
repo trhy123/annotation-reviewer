@@ -406,7 +406,8 @@ class _VideoCanvasMixin:
 
     def _blit_committed_mpv_frame(self, context: QOpenGLContext, framebuffer: int, width: int, height: int) -> bool:
         source = self._mpv_committed_fbo
-        if source is None or not source.isValid() or self.mpv_committed_serial <= 0:
+        if (source is None or not source.isValid() or self.mpv_committed_serial <= 0
+                or (source.width(), source.height()) != (width, height)):
             return False
         try:
             gl = context.extraFunctions()
@@ -2132,7 +2133,7 @@ class _VideoCanvasMixin:
         angles: list[dict[str, Any]] | None = None,
     ) -> None:
         self.scale_bar_overlay = [dict(bar) for bar in list(bars or [])]
-        self.scale_bar_overlay_visible = bool(visible and self.scale_bar_overlay)
+        self.scale_bar_overlay_visible = bool(visible and (self.scale_bar_overlay or getattr(self, 'suggested_bar', None)))
         self.scale_angle_overlay = [dict(item) for item in list(angles or [])]
         self.update()
 
@@ -2173,6 +2174,16 @@ class _VideoCanvasMixin:
     def draw_scale_bar_overlay(self, painter: QPainter) -> None:
         if not self.scale_bar_overlay_visible or self.picture_size is None:
             return
+        suggestion = getattr(self, 'suggested_bar', None)
+        if suggestion and all(point is not None for point in suggestion):
+            a, b = [self.video_to_widget_float(*p) for p in suggestion]
+            painter.save()
+            painter.setPen(QPen(QColor('#48ffbc'), 2.5, Qt.PenStyle.DashLine))
+            painter.drawLine(a, b)
+            for point in (a, b):
+                painter.drawEllipse(QPointF(point), 6., 6.)
+            painter.drawText(QPointF(a) + QPointF(6., -10.), tr('Suggested position'))
+            painter.restore()
         focused = any(bar.get('angle_guide') and (bar.get('selected_line') or bar.get('selected_point') is not None)
                       for bar in self.scale_bar_overlay)
         for bar in self.scale_bar_overlay:
@@ -2426,10 +2437,10 @@ class _VideoCanvasMixin:
             anchor = self.rect().center()
         old_zoom = float(self.zoom)
         old_pan = QPoint(self.pan)
-        before = self.widget_to_video_float(anchor, allow_outside=True)
+        before = self.widget_to_video_float(anchor, allow_outside=True, output=True)
         self.zoom = min(12.0, max(0.15, self.zoom * float(factor)))
         self._update_rects()
-        after = self.video_to_widget_float(before[0], before[1])
+        after = self.video_to_widget_float(*before, output=True)
         self.pan += QPoint(int(anchor.x() - after.x()), int(anchor.y() - after.y()))
         if self.zoom != old_zoom or self.pan != old_pan:
             self.invalidate_gl_static_overlay()
@@ -2538,7 +2549,7 @@ class _VideoCanvasMixin:
         native_render_error: Exception | None = None
         image = None
         self._update_rects()
-        self._painting_local = self.local_view is not None and self.overlay_display_enabled and self.picture_size is not None
+        self._painting_local = self.local_view is not None and self.picture_size is not None
         if self._painting_local:
             self._draw_rect = self._base_rect
             self._rects_key = None
@@ -2630,6 +2641,8 @@ class _VideoCanvasMixin:
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawPolygon(boundary)
             if not self.overlay_display_enabled:
+                if self._painting_local:
+                    self._finish_local_scene(painter, image)
                 text = tr("Unconfirmed")
                 font = QFont()
                 font.setPointSizeF(14.)
@@ -2694,16 +2707,19 @@ class _VideoCanvasMixin:
                         point = self.video_to_widget_float(*self.source_to_display_float(x, y))
                         painter.drawRect(point.x() - 4, point.y() - 4, 8, 8)
             if self._drawing and self._draw_start_video and self._draw_current_video:
-                p1 = self.video_to_widget_float(*self.source_to_display_float(*self._draw_start_video))
-                p2 = self.video_to_widget_float(*self.source_to_display_float(*self._draw_current_video))
-                rect = QRectF(p1, p2).normalized()
+                x1, y1 = self._draw_start_video
+                x2, y2 = self._draw_current_video
+                polygon = QPolygonF([QPointF(self.video_to_widget_float(*self.source_to_display_float(x, y)))
+                                     for x, y in ((x1,y1), (x2,y1), (x2,y2), (x1,y2))])
                 painter.save()
                 painter.setOpacity(0.20)
-                painter.fillRect(rect, QColor(255, 230, 0, 80))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(255, 230, 0, 80))
+                painter.drawPolygon(polygon)
                 painter.restore()
                 painter.setPen(QPen(QColor(255, 230, 0), 2, Qt.PenStyle.DashLine))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawRect(rect)
+                painter.drawPolygon(polygon)
             if self._painting_local:
                 self._finish_local_scene(painter, image)
             self.draw_fixed_hud(painter)
@@ -2740,11 +2756,8 @@ class _VideoCanvasMixin:
         x = (pos.x() - self._draw_rect.x()) / self._draw_rect.width() * size[0]
         y = (pos.y() - self._draw_rect.y()) / self._draw_rect.height() * size[1]
         if self.local_view is not None and not self._painting_local and not output:
-            try:
-                return self.local_view.inverse(x, y)
-            except ValueError:
-                if not allow_outside:
-                    raise
+            # Even an outside-video annotation needs a valid inverse mapping.
+            return self.local_view.inverse(x, y)
         return x, y
 
     def widget_to_source_float(self, pos: QPoint, *, allow_outside: bool = False) -> tuple[float, float]:
@@ -2802,18 +2815,20 @@ class _VideoCanvasMixin:
             self.update()
             event.accept()
             return
+        if self._active_scale_point is not None or self._active_handle or self._active_camera_anchor_index is not None:
+            try:
+                x, y = self.widget_to_source_float(pos, allow_outside=True)
+            except ValueError:
+                return
         if self._active_scale_point is not None:
-            x, y = self.widget_to_source_float(pos, allow_outside=True)
             self._active_scale_point_position = (float(x), float(y))
             bi, pi = self._active_scale_point
             self.scalePointDragged.emit(int(bi), int(pi), float(x), float(y))
             return
         if self._active_handle:
-            x, y = self.widget_to_source_float(pos, allow_outside=True)
             self.drag_pending_handle(self._active_handle, x, y)
             return
         if self._active_camera_anchor_index is not None:
-            x, y = self.widget_to_source_float(pos, allow_outside=True)
             self._active_camera_anchor_position = (float(x), float(y))
             self.cameraAnchorMoved.emit(int(self._active_camera_anchor_index), float(x), float(y))
             return
@@ -2853,6 +2868,10 @@ class _VideoCanvasMixin:
                         self.mouseVideoClicked.emit(*coord, False, False)
                 event.accept()
                 return
+            try:
+                source = self.widget_to_source_float(event.position(), allow_outside=True)
+            except ValueError:
+                return
             # Ctrl+click is reserved for whole-line selection (e.g. real-angle
             # constraints).  Even when the pointer is over an endpoint/middle
             # point, let the normal click path reach MainWindow so the owning
@@ -2861,7 +2880,7 @@ class _VideoCanvasMixin:
             if not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
                 scale_point = self.hit_scale_point_marker(pos)
             if scale_point is not None:
-                x, y = self.widget_to_source_float(pos, allow_outside=True)
+                x, y = source
                 self._active_scale_point = (int(scale_point[0]), int(scale_point[1]))
                 self._active_scale_point_position = (float(x), float(y))
                 self.scalePointDragStarted.emit(int(scale_point[0]), int(scale_point[1]), float(x), float(y))
@@ -2871,19 +2890,15 @@ class _VideoCanvasMixin:
             if camera_anchor is not None:
                 self.cameraAnchorSelected.emit(int(camera_anchor))
                 self._active_camera_anchor_index = int(camera_anchor)
-                self._active_camera_anchor_position = self.widget_to_source_float(
-                    pos, allow_outside=True
-                )
+                self._active_camera_anchor_position = source
                 self.cameraAnchorDragStarted.emit(int(camera_anchor))
                 return
             handle = self.hit_pending_handle(pos)
             if handle is not None:
                 self._active_handle = handle
                 return
-            coord = self.widget_to_video(pos, allow_outside=True)
-            if coord is None:
-                return
             if self.draw_mode:
+                coord = tuple(round(v) for v in source)
                 self._drawing = True
                 self._draw_start_video = coord
                 self._draw_current_video = coord
@@ -2891,7 +2906,7 @@ class _VideoCanvasMixin:
             else:
                 ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
                 shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
-                self.mouseVideoClicked.emit(*self.widget_to_source_float(event.position(), allow_outside=True), ctrl, shift)
+                self.mouseVideoClicked.emit(*source, ctrl, shift)
         super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
@@ -2949,7 +2964,7 @@ class _VideoCanvasMixin:
             return
         if event.button() == Qt.MouseButton.LeftButton and self._drawing and self._draw_start_video and self._draw_current_video:
             x1, y1 = self._draw_start_video
-            x2, y2 = self.widget_to_video(event.position().toPoint(), allow_outside=True)
+            x2, y2 = self.widget_to_video(event.position().toPoint(), allow_outside=True) or self._draw_current_video
             left, right = sorted([x1, x2])
             top, bottom = sorted([y1, y2])
             if abs(right - left) >= 2 and abs(bottom - top) >= 2:

@@ -74,6 +74,27 @@ class QPushButton(_LocalizedWidget, _QtWidgets.QPushButton):
 class QRadioButton(_LocalizedWidget, _QtWidgets.QRadioButton):
     _initial_text = ('setText', 'text')
 
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        palette = self.palette()
+        if not self.isChecked() or palette.color(_QtGui.QPalette.ColorRole.Window).lightness() >= 128:
+            return
+        # Keep the selection visible after native hover/focus animations end.
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        rect = self.style().subElementRect(QStyle.SubElement.SE_RadioButtonIndicator, option, self)
+        accent = palette.color(_QtGui.QPalette.ColorGroup.Active, _QtGui.QPalette.ColorRole.Highlight)
+        if accent.lightness() < 80:
+            accent = _QtGui.QColor('#45baff')
+        painter = _QtGui.QPainter(self)
+        painter.setRenderHint(_QtGui.QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(accent if self.isEnabled() else _QtGui.QColor('#79838a'))
+        painter.drawEllipse(QRectF(rect))
+        inset = rect.width() * .23
+        painter.setBrush(palette.color(_QtGui.QPalette.ColorRole.Window))
+        painter.drawEllipse(QRectF(rect).adjusted(inset, inset, -inset, -inset))
+
 
 class CompactTextButton(QPushButton):
     """Size a panel action to its translated label while keeping the native height."""

@@ -6,8 +6,7 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainterPath, QPen, QTransform
 
 from core.camera_geometry import projection_domain_mask, transform_points_homography
-from core.scale_calibration import (PLANAR_SCALE, RULER_PLANE, UNIFORM_SCALE,
-                                    axis_ticks, calibration_local_scale, calibration_mean_scale,
+from core.scale_calibration import (axis_ticks, calibration_local_scale, calibration_mean_scale,
                                     calibration_measurement_domain, clip_projection_branch, grid_display_polygon,
                                     grid_polylines, planar_calibration_matrix, _same_projection_branch)
 
@@ -149,13 +148,11 @@ def metric_axis_geometry(calibration, origin, transform, rect, choose_step, tick
         plane = plane.copy()
         plane[:2] = np.asarray(axis_rotation) @ plane[:2]
     if plane is not None:
-        version = calibration.get('geometry_engine_version') if isinstance(calibration, dict) else None
-        y_sign = 1 if axis_rotation is not None or version in {RULER_PLANE, PLANAR_SCALE, UNIFORM_SCALE} else -1
         visible = grid_display_polygon(calibration, visible, origin, scope)
         if len(visible) < 3:
             return [], []
         polygon = transform_points_homography(visible, transform)
-        return _planar_axis_geometry(plane, origin, transform, inverse, polygon, step, tick_half, y_sign)
+        return _planar_axis_geometry(plane, origin, transform, inverse, polygon, step, tick_half)
     for horizontal, line in ((True, (0., 1., -oy)), (False, (1., 0., -ox))):
         projected_line = inverse.T @ line
         norm = math.hypot(*projected_line[:2])
@@ -179,11 +176,12 @@ def metric_axis_geometry(calibration, origin, transform, rect, choose_step, tick
         dx, dy = projected_line[:2] * (tick_half / norm)
         for (x, y), (_, value), valid in zip(projected, values, inside):
             if valid and rect.left() <= x <= rect.right() and rect.top() <= y <= rect.bottom():
-                ticks.append(((x - dx, y - dy, x + dx, y + dy), (x, y), value, horizontal))
+                # axis_ticks supplies upward-positive vertical labels. The marker axes use +Y down.
+                ticks.append(((x - dx, y - dy, x + dx, y + dy), (x, y), value if horizontal else -value, horizontal))
     return axes, ticks
 
 
-def _planar_axis_geometry(matrix, origin, transform, inverse, polygon, step, tick_half, y_sign):
+def _planar_axis_geometry(matrix, origin, transform, inverse, polygon, step, tick_half):
     origin_cm = transform_points_homography([origin], matrix)[0]
     if not np.isfinite(origin_cm).all():
         return [], []
@@ -213,8 +211,7 @@ def _planar_axis_geometry(matrix, origin, transform, inverse, polygon, step, tic
         dx, dy = line[:2] * (tick_half / norm)
         for (x, y), value in zip(transform_points_homography(metric_points, cm_to_image), values):
             if math.isfinite(x) and math.isfinite(y):
-                label = value if component == 0 else y_sign * value
-                ticks.append(((x - dx, y - dy, x + dx, y + dy), (x, y), label, component == 0))
+                ticks.append(((x - dx, y - dy, x + dx, y + dy), (x, y), value, component == 0))
     return axes, ticks
 
 

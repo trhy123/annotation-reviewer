@@ -66,6 +66,11 @@ def show_marker_symbol(item, key, kind, style):
         style = clean_marker_style(kind, style or {})
         symbol = SYMBOLS.get(style['symbol'], style['symbol'])
         color = QColor(style['fill'])
+    elif kind == 'direction':
+        style = clean_marker_style(kind, style or {})
+        symbol = {'arrow': '◀', 'circle': '●', 'square': '■', 'none': ''}[style['start']] + '━' + {
+            'arrow': '▶', 'circle': '●', 'square': '■', 'none': ''}[style['end']]
+        color, outline = QColor(style['fill']), QColor(style['border'])
     elif kind == 'box_id':
         style = clean_marker_style(kind, style or {})
         rgb = style.get('color')

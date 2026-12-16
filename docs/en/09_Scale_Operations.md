@@ -56,7 +56,9 @@ If 5 cm spans 150 px, enter `30` px/cm; 60 px then equals 2 cm. A variable range
 1. Seek a clear frame with a fixed reference. Open Calibrate → Scale, click Edit and Add bar, and keep Metric selected.
 2. Place the two endpoints on the actual tick centres. Alternatively choose Bar=L1 and Point=P1/P2 and edit X/Y or nudge with the arrow keys. Locate seeks the original observation.
 3. Click the body of a bar to select or deselect it. Double-click an interval and enter its length, e.g. 10 cm. You can also select `L1:P1–P2` in Constraint. Confirm the entry to update the candidate, Grid, model and diagnostics.
+   Double-click a **point** on a measured bar to enter the readings for the entire bar on the image. Entering `0, 30, 45` for P1, P2 and P3 sets intervals of 30 and 15 cm. Give one reading per point, strictly increasing or decreasing. Double-click a **segment** to change only that length.
 4. A complete two-point ruler in Auto normally yields 2-D Uniform with equal-axis scale. Inspect the preview and Apply an accepted candidate directly; conditional candidates require reviewing their specific reason.
+   Choose long references with clear endpoints in one plane. For 2D measurements, cover both directions and the edges of the measurement area. Avoid concentrating every bar at a single point. For observations on different frames, verify Camera registration before comparing the grid with independent landmarks.
 5. Save or Save as writes the final parameters. Moving evidence or viewing a candidate alone does not modify the committed model.
 
 A two-point ruler needs one real length. Do not fill measured lengths from the displayed grid or an older fit. Clearing a length removes a constraint; it does not delete the bar or automatically make it direction-only.
@@ -229,6 +231,15 @@ Updating indicates a pending calculation. The canvas uses the same calibration p
 Outside editing, Review Scale initially displays the saved active model without refitting. When Auto finds multiple compatible models with material prediction differences, it requests an explicit choice and recommends compatible models with independent validation and simpler structure first; this is not an automatic commitment.
 
 Double-click a diagnostic row to locate a bar, point, interval or angle. If a tick lies off the ruler line, check the source frame and tick mark before dragging or nudging it with the arrow keys. Revert preview shows the applied calibration. Closing the window restores the draft preview.
+
+**Using Guide to decide what to do**
+
+While editing, open **Guide**. Resolve missing lengths first, then check residuals and independent validation. Suggestions leave observations untouched until you confirm an edit.
+
+- **Missing length.** Select the interval and enter the measured length. Use a direction bar for angle evidence alone. Affine requires rank 3 and Homography rank 5. Repeating evidence at the same position and orientation may leave the rank unchanged.
+- **Interval or angle outside tolerance.** The menu identifies the constraint and shows the input, fitted or independently predicted value and available tolerance. Select the entry to locate it. Check source ticks, coplanarity, placement frames and camera compensation. Where the constraints determine a correction, dashed guides indicate proposed ticks or angle directions. A length alone cannot identify which endpoint to move. Never substitute predictions for measurements.
+- **Insufficient constraints or unstable prediction after omission.** Each check leaves out one bar and its associated constraints and attempts to predict it from the remainder. Insufficient evidence leaves the model undetermined. Unstable predictions are sensitive to point errors. A listed bar can still be correct. Keep it and add independent measured lengths at different locations or orientations, then check the status again.
+- **Additional bars.** Among horizontal, vertical and two diagonal orientations, Guide prefers directions missing from the measured bars, then looks for positions far from parallel bars. Select a proposal to show a green dashed line or choose **Hide suggestion**. With two diagonals and a central vertical bar, look for a known width and a vertical length away from the center. The line illustrates sampling only. It does not identify real objects, enter the fit or guarantee acceptance.
 
 Apply or Apply selection commits the same current solution to History. Save/Save as persists it to SQLite. Prefer a new file for significant revisions; Undo/Redo does not replace file backups.
 

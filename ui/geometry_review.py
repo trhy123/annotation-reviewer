@@ -734,7 +734,12 @@ class GeometryReviewDialog(QDialog):
             if name != focus:
                 continue  # Do not paint evidence red for an unselected simpler model.
             for skipped in item.get('cv_skipped_rulers', []):
-                details.append(dict(text=tr('Without {bar}, the remaining constraints cannot independently determine the model.', bar=skipped['ruler_id']), severity='warning'))
+                if skipped.get('reason') == 'weak_training_design':
+                    text = tr('Without {bar}, the remaining measurements are poorly distributed. Add known lengths at other positions and directions.', bar=skipped['ruler_id'])
+                else:
+                    text = tr('Removing {bar} also removes its angles. Add constraints on separate bars to reach the required rank of {rank}.',
+                              bar=skipped['ruler_id'], rank=item['required_rank'])
+                details.append(dict(text=text, severity='warning'))
             if invalid := item.get('cv_invalid_rulers'):
                 details.append(dict(text=tr('Cannot predict without {bars}', bars=', '.join(invalid)), severity='warning'))
             elif item.get('cv_invalid_holdouts'):

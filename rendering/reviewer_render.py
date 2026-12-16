@@ -2854,11 +2854,17 @@ def draw_deferred_display_text_and_hud(
     return frame_bgr
 
 
-def ffmpeg_quality_args(encoder_name: str, quality: int) -> list[str]:
+def ffmpeg_quality_args(encoder_name: str, quality: float) -> list[str]:
     enc = str(encoder_name or "").strip().lower()
-    qv = int(quality) if str(quality).strip() else 0
-    if qv <= 0:
-        return []
+    value = float(quality)
+    if not math.isfinite(value) or value < 0:
+        raise ValueError('Invalid encoder quality.')
+    if enc.endswith(('_qsv', '_amf')) or enc in ('libaom-av1', 'libsvtav1'):
+        if not value.is_integer():
+            raise ValueError('This encoder requires an integer quality.')
+    qv = format(value, '.12g')
+    if enc == 'mpeg4':
+        return ['-q:v', qv]
     if enc.endswith("_qsv"):
         return ["-global_quality", str(qv)]
     if enc in ("libx264", "libx265", "libaom-av1", "libsvtav1"):
@@ -3075,7 +3081,7 @@ def export_annotated_video(
     output_path: str | Path,
     *,
     encoder: str = "libx264",
-    quality: int = 26,
+    quality: float = 26,
     preset: str | None = None,
     render_workers: int = 1,
     progress_callback: Callable[[int, int], None] | None = None,
@@ -3337,12 +3343,14 @@ def export_annotated_video(
     preset_text = str(preset or "").strip()
     if preset_text:
         encoder_args.extend(["-preset", preset_text])
-    encoder_args.extend(ffmpeg_quality_args(encoder_name, int(quality)))
+    encoder_args.extend(ffmpeg_quality_args(encoder_name, quality))
     if keep_fields:
         order = next(iter(clock.scan_fields.values()))
         encoder_args += ['-flags', '+ilme+ildct', '-x264-params', 'bff=1' if order else 'tff=1']
     device_args = []
     filters = ['pad=ceil(iw/2)*2:ceil(ih/2)*2'] if bounds[2] % 2 or bounds[3] % 2 else []
+    # The encoder must describe the cropped canvas, independent of source display metadata.
+    filters.append('setsar=1')
     pixel_format_args = ["-pix_fmt", "yuv420p"]
     if encoder_name.endswith("_nvenc"):
         nvenc = _probe_nvenc(ffmpeg_exe, encoder_name, encoder_args, bounds[2], bounds[3], export_fps)
@@ -3350,7 +3358,7 @@ def export_annotated_video(
             if warning_callback:
                 warning_callback("NVENC unavailable. Export is using libx264.")
             encoder_name = "libx264"
-            encoder_args = ["-preset", "veryfast", *ffmpeg_quality_args(encoder_name, int(quality))]
+            encoder_args = ["-preset", "veryfast", *ffmpeg_quality_args(encoder_name, quality)]
         else:
             device_args, hardware_filters = nvenc
             if hardware_filters:
@@ -3697,6 +3705,8 @@ def export_annotated_video(
             detail = dict(detail, camera_motion=dict(detail.get('camera_motion') or {}, camera_status='source_fallback'))
         annotated_frame = finish_export_frame(annotated_frame, fid, hud_video_info, detail,
                                                final_options, bounds, matrix)
+        if annotated_frame.shape[:2] != (bounds[3], bounds[2]):
+            raise ValueError('Rendered picture dimensions do not match the selected export area.')
         try:
             if timestamped is None:
                 proc.stdin.write(annotated_frame.tobytes())

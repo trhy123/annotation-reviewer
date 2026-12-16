@@ -189,21 +189,25 @@ def test_export_dialog_shares_speed_and_sound_and_links_fps_until_speed_edit(tmp
         QTest.keyClicks(field, text)
         field.editingFinished.emit()
 
+    previous_speed = main.speed_combo.currentText()
     dlg.time_policy.setCurrentIndex(1)
     edit(dlg.output_fps, '12.5')
-    assert float(main.speed_combo.currentText()) == pytest.approx(.5)
+    assert dlg.export_speed.value() == pytest.approx(.5)
     assert dlg.values()['cfr_fps'] is None
     edit(dlg.export_speed, '2')
-    assert float(main.speed_combo.currentText()) == 2
+    assert dlg.export_speed.value() == 2
+    assert main.speed_combo.currentText() == previous_speed
     assert dlg.output_fps.value() == pytest.approx(50.)
     edit(dlg.output_fps, '25')
     assert dlg.values()['cfr_resample']
     assert dlg.values()['cfr_fps'] == 25.
-    assert float(main.speed_combo.currentText()) == 2
+    assert dlg.export_speed.value() == 2
+    assert main.speed_combo.currentText() == previous_speed
     main.speed_combo.setCurrentText('1.5')
     assert dlg.output_fps.value() == pytest.approx(37.5)
     dlg.export_audio.setChecked(True)
-    assert main.preview_audio_check.isChecked()
+    assert not main.preview_audio_check.isChecked()
+    main.preview_audio_check.setChecked(True)
     main.preview_audio_check.setChecked(False)
     assert not dlg.export_audio.isChecked()
     dlg.close()

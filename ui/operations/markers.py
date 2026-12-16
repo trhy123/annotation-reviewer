@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 
 from PySide6.QtGui import QBrush, QColor, QPen, QPolygonF
-from PySide6.QtCore import QObject, QEvent, QPointF, QSignalBlocker, Qt
+from PySide6.QtCore import QObject, QEvent, QPointF, QRectF, QSignalBlocker, Qt
 
 from PySide6.QtWidgets import (
     QAbstractItemView, QFormLayout, QHeaderView, QHBoxLayout, QLineEdit, QSizePolicy,
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 
 from app.i18n import tr
 from core.markers import (
-    DEFAULT_TYPES, FRAME_MARKERS, analysis_boundary, analysis_boundary_key, default_marker_kind,
+    AXIS_KEYS, DEFAULT_TYPES, FRAME_MARKERS, analysis_boundary, analysis_boundary_key, default_marker_kind,
     clean_marker_style, marker_coordinate,
     marker_text, marker_value, parse_marker_value, reference_key,
     validate_marker_reference, with_origin,
@@ -95,7 +95,7 @@ class OperationsMarkersMixin:
         controls.addWidget(types)
         controls.addStretch(1)
         layout.addWidget(group)
-        table = self.marker_table = ToggleSelectionTable(3, 0, panel)
+        table = self.marker_table = ToggleSelectionTable(2, 0, panel)
         table.setSortingEnabled(False)
         table.setItemDelegate(MarkerStylePreviewDelegate(table))
         table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
@@ -109,14 +109,14 @@ class OperationsMarkersMixin:
         header.setSectionsClickable(True)
         header.setSortIndicatorShown(False)
         header.sectionHandleDoubleClicked.connect(lambda _section: table.resizeColumnsToContents())
-        table.setVerticalHeaderLabels([tr('Value'), tr('Symbol'), tr('Direction')])
+        table.setVerticalHeaderLabels([tr('Value'), tr('Symbol')])
         row_height = max(header.fontMetrics().height(), table.fontMetrics().height()) + 5
         table.verticalHeader().setMinimumSectionSize(row_height)
         header.setFixedHeight(row_height)
-        for row in range(3):
+        for row in range(2):
             table.verticalHeaderItem(row).setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             table.setRowHeight(row, row_height)
-        table.setMinimumHeight(4 * row_height + table.horizontalScrollBar().sizeHint().height() + 2 * table.frameWidth())
+        table.setMinimumHeight(3 * row_height + table.horizontalScrollBar().sizeHint().height() + 2 * table.frameWidth())
         header.sectionClicked.connect(self.goto_marker)
         table.cellClicked.connect(self.marker_cell_clicked)
         table.cellDoubleClicked.connect(self.marker_cell_double_clicked)
@@ -148,7 +148,6 @@ class OperationsMarkersMixin:
                     table.setHorizontalHeaderItem(col, QTableWidgetItem())
                     table.setItem(0, col, QTableWidgetItem())
                     table.setItem(1, col, QTableWidgetItem())
-                    table.setItem(2, col, QTableWidgetItem())
                 if saved in columns:
                     table.setCurrentCell(max(0, selected_row), columns.index(saved))
                 else:
@@ -162,31 +161,33 @@ class OperationsMarkersMixin:
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 set_help(header, row.get('tip') or tr(DEFAULT_TYPES.get(key, ('', '', ''))[2]))
                 value = self._marker_draft if self.picking_marker_key == key else marker_value(self.session, key)
+                if row['kind'] == 'direction':
+                    text = ''
+                    if value:
+                        x, y = value['direction_px']
+                        angle = math.degrees(math.atan2(y-value['y'], x-value['x']))
+                        text = f"{angle:.2f}° (Frame={value['frame']})"
+                    elif key in AXIS_KEYS:
+                        other = AXIS_KEYS[1 - AXIS_KEYS.index(key)]
+                        if marker_value(self.session, other):
+                            text = '${' + other + '}' + (' − 90°' if key == 'x_positive' else ' + 90°')
+                        else:
+                            text = '0.00°' if key == 'x_positive' else '90.00°'
+                    item.setText(text)
+                    item.setToolTip(marker_text(value) or tr('Click to pick two points. Double-click to edit the endpoints.'))
+                    show_marker_symbol(table.item(1, col), key, row['kind'], row.get('style'))
+                    continue
                 item.setText(marker_text(value))
                 item.setToolTip(marker_text(marker_coordinate(self.session, key)) if row['kind'] == 'coordinate' and reference_key(value)
                                 else item.text())
                 show_marker_symbol(table.item(1, col), key, row['kind'], row.get('style'))
-                direction = table.item(2, col)
-                enabled = row['kind'] == 'coordinate' and isinstance(value, dict)
-                direction.setFlags((Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled) if enabled else Qt.ItemFlag.NoItemFlags)
-                endpoint = value.get('direction_px') if enabled else None
-                label = '+X' if key == 'origin' else '↗'
-                text = ', '.join(str(round(v)) for v in endpoint) if endpoint else tr('Pick')
-                direction.setText(f'{label} {text}' if enabled else '—')
-                direction.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                direction.setToolTip(tr('Click to pick the endpoint. Double-click to enter x, y or clear.') if enabled else '')
-                if enabled:
-                    width = max(table.fontMetrics().horizontalAdvance(direction.text()) + 34,
-                                table.fontMetrics().horizontalAdvance(item.text()) + 12)
-                    if table.columnWidth(col) < width:
-                        table.setColumnWidth(col, width)
             if columns_changed:
                 table.resizeColumnsToContents()
             if self.canvas_pick and self.canvas_pick[0] == 'direction':
                 self.paint_pick_cell(True)
         picking = self.picking_marker_key is not None
         self.marker_set_btn.setText(tr('Apply') if picking else tr('Set'))
-        self.marker_set_btn.setChecked(picking)
+        self.marker_set_btn.setChecked(picking or bool(self.canvas_pick and self.canvas_pick[0] == 'direction'))
         self.marker_selection_changed()
         if hasattr(self, 'match_video_reference_edit'):
             self.match_video_reference_edit.refresh_display()
@@ -205,11 +206,10 @@ class OperationsMarkersMixin:
 
     def marker_cell_clicked(self, row, column):
         target = ('direction', self._marker_columns[column])
-        if row == 2 and self.canvas_pick != target:
-            if self.marker_table.item(row, column).flags() & Qt.ItemFlag.ItemIsEnabled and self.prepare_for_annotation_edit():
+        if row == 0 and self.visible_markers()[column]['kind'] == 'direction' and self.canvas_pick != target:
+            if self.prepare_for_annotation_edit():
                 self.marker_table.setCurrentCell(row, column)
-                self.start_canvas_pick(target, tr('Pick the positive X direction. Esc cancels.') if target[1] == 'origin'
-                                       else tr('Pick the direction endpoint. Esc cancels.'))
+                self.start_canvas_pick(target, tr('Pick the start of the vector. Esc cancels.'))
             return
         self.end_canvas_pick()
         if row == 1 and self.marker_table.item(row, column).isSelected():
@@ -219,8 +219,6 @@ class OperationsMarkersMixin:
         self.end_canvas_pick()
         if row == 0:
             self.edit_marker_text(self._marker_columns[column])
-        elif row == 2:
-            self.edit_marker_direction(self._marker_columns[column])
 
     def open_marker_types(self):
         from ui.marker_types import MarkerTypesDialog
@@ -242,7 +240,7 @@ class OperationsMarkersMixin:
         if select_value:
             self.marker_table.setCurrentCell(0, column)
         value = marker_value(self.session, key)
-        if kind == 'coordinate':
+        if kind in ('coordinate', 'direction'):
             point = self.marker_reference_point(key)
             if point:
                 x, y, frame = point
@@ -282,6 +280,9 @@ class OperationsMarkersMixin:
             value = self._marker_draft
             self.clear_marker_draft()
             self.confirm_marker_value(row, value)
+            return
+        if kind == 'direction':
+            self.marker_cell_clicked(0, column)
             return
         if kind == 'text':
             self.edit_marker_text(key)
@@ -350,10 +351,14 @@ class OperationsMarkersMixin:
         self.clear_marker_draft()
         self.end_canvas_pick()
         self.canvas_pick = target
+        self._direction_drag = None
+        self._vector_start = None
         self._pick_document = (self.session, getattr(self, '_document_load_generation', 0))
         self.canvas.pick_hint = hint
         self.canvas.marker_pick_active = True
         self.canvas.allow_outside_click = target[0] == 'direction'
+        if target[0] == 'direction':
+            self.marker_set_btn.setChecked(True)
         self.paint_pick_cell(True)
         self.canvas.update()
 
@@ -365,7 +370,7 @@ class OperationsMarkersMixin:
             if self.canvas_pick[1] not in self._marker_columns:
                 return
             column = self._marker_columns.index(self.canvas_pick[1])
-        item = table.item(2, column)
+        item = table.item(2 if self.canvas_pick[0] == 'event' else 0, column)
         if item is not None:
             with QSignalBlocker(table):
                 item.setData(Qt.ItemDataRole.CheckStateRole, Qt.CheckState.Checked if active else None)
@@ -378,8 +383,12 @@ class OperationsMarkersMixin:
         if self.canvas_pick is None:
             return
         self.paint_pick_cell(False)
+        if self.canvas_pick[0] == 'direction':
+            self.marker_set_btn.setChecked(False)
         self.canvas_pick = None
         self._direction_drag = None
+        self._drag_start = False
+        self._vector_start = None
         self.canvas.pick_hint = ''
         self.canvas.marker_pick_active = self.canvas.allow_outside_click = False
         self.canvas.update()
@@ -392,8 +401,23 @@ class OperationsMarkersMixin:
             self.end_canvas_pick()
             return True
         if target[0] == 'direction':
+            point = (round(x), round(y))
+            if self._vector_start is None:
+                self._vector_start = (*point, self.current_frame)
+                self.canvas.pick_hint = tr('Pick the endpoint on the same frame. Esc cancels.')
+                self.canvas.update()
+                return True
+            u, v, frame = self._vector_start
+            if frame != self.current_frame:
+                self.end_canvas_pick()
+                self.statusBar().showMessage(tr('Choose two different points on the same frame.'), 5000)
+                return True
+            start, end = (point, (u, v)) if getattr(self, '_drag_start', False) else ((u, v), point)
             self.end_canvas_pick()
-            self.set_marker_direction(target[1], (x, y))
+            try:
+                self.set_marker_vector(target[1], start, end)
+            except ValueError as exc:
+                self.statusBar().showMessage(tr(str(exc)), 6000)
             return True
         _, col, event = target
         events = self.normalized_info_events()
@@ -419,47 +443,48 @@ class OperationsMarkersMixin:
         self.commit_info_events(events, note='Edit event note', edited_indices=(col,))
         return True
 
-    def edit_marker_direction(self, key):
-        from PySide6.QtWidgets import QInputDialog
-        value = marker_value(self.session, key)
-        if not isinstance(value, dict) or not self.prepare_for_annotation_edit():
-            return
-        document = getattr(self, '_document_load_generation', 0)
-        endpoint = self.marker_endpoint(key, self.current_frame)
-        text, accepted = QInputDialog.getText(self, tr('Direction'),
-            tr('Direction endpoint x, y on the current video frame. Leave empty to clear.'),
-            text=', '.join(str(round(v)) for v in endpoint) if endpoint is not None else '')
-        if not accepted or getattr(self, '_document_load_generation', 0) != document or marker_value(self.session, key) != value:
-            return
-        try:
-            point = None
-            if text.strip():
-                x, y = map(int, text.split(','))
-                point = (x, y)
-            self.set_marker_direction(key, point)
-        except ValueError:
-            QMessageBox.warning(self, tr('Direction'), tr('Invalid marker'))
+    def set_marker_vector(self, key, start, end):
+        if start == end:
+            raise ValueError('Choose two different points on the same frame.')
+        row = next(r for r in self.visible_markers() if r['key'] == key)
+        self.apply_marker_value(row, dict(kind='direction', x=start[0], y=start[1],
+                                         direction_px=list(end), frame=int(self.current_frame)))
 
-    def set_marker_direction(self, key, point):
-        row = next((r for r in self.visible_markers() if r['key'] == key and r['kind'] == 'coordinate'), None)
-        value = marker_value(self.session, key)
-        if not row or not isinstance(value, dict):
-            return
-        revised = dict(value)
-        revised.pop('direction_px', None)
-        revised.pop('direction_observation', None)
-        if point is not None:
-            base = self.marker_position(key, self.current_frame)
-            if base is None or math.dist(base, point) < .5:
-                self.statusBar().showMessage(tr('Choose an endpoint away from the marker.'), 4000)
-                return
-            revised['direction_px'] = list(point)
-            revised['direction_observation'] = self.geometry_observation(point)
-        self.apply_marker_value(row, revised)
-        self.refresh_metric_grid_overlay()
-        if key == 'origin':
-            self.refresh_display()
-        self.canvas.update()
+    def validate_axis_vectors(self, values):
+        if all(values.get(k) for k in AXIS_KEYS):
+            cal = self.current_display_scale_calibration()
+            if self.axis_vector(self.scale_view_reference(cal), cal, values) is None:
+                raise ValueError('Cannot verify the two directions in this plane. Clear one direction first.')
+
+    def axis_vector(self, reference, calibration, values=None):
+        from core.scale_calibration import origin_axis_rotation
+        result = None
+        for key in AXIS_KEYS:
+            value = marker_value(self.session, key, values)
+            if not value:
+                continue
+            start, end = (value['x'], value['y']), value['direction_px']
+            if self.camera_enabled_for_display() and value['frame'] != reference:
+                matrix = self.camera_reference_matrix(value['frame'], reference, expanded=False)
+                start, end = [self.camera_canvas_transform_point(matrix, *p) for p in (start, end)]
+            if start is None or end is None:
+                return None
+            rotation = origin_axis_rotation(calibration, start, end, y_axis=key == 'y_positive')
+            if rotation is None:
+                return None
+            if result is None:
+                result = rotation
+            elif values is not None and result[0] @ rotation[0] < math.cos(math.radians(.5)):
+                raise ValueError('The positive Y direction must be 90° clockwise from positive X in the calibrated plane. Clear one direction to derive it automatically.')
+        if result is None:
+            # Read saved coordinate-attached directions until the next marker edit.
+            value = marker_value(self.session, 'origin')
+            if isinstance(value, dict) and value.get('direction_px'):
+                start = self.marker_position('origin', reference)
+                end = self.marker_endpoint('origin', reference)
+                if start is not None and end is not None:
+                    return origin_axis_rotation(calibration, start, end)
+        return result
 
     def marker_endpoint(self, key, frame):
         value = marker_value(self.session, key)
@@ -475,44 +500,74 @@ class OperationsMarkersMixin:
         return self.canvas.video_to_widget_float(*self.canvas.source_to_display_float(*point))
 
     def marker_arrows(self):
-        if (self.command_mode_tabs.currentWidget() is not self.edit_tab_widget
-                or self.edit_tabs.currentWidget() is not self.markers_tab_widget):
+        editing = (self.command_mode_tabs.currentWidget() is self.edit_tab_widget
+                   and self.edit_tabs.currentWidget() is self.markers_tab_widget)
+        if not editing and not self.axis_vectors_check.isChecked():
             return
         for row in self.visible_markers():
-            if row['kind'] != 'coordinate':
-                continue
             key = row['key']
+            if row['kind'] != 'direction' or not editing and key not in AXIS_KEYS:
+                continue
             point = self.marker_position(key, self.current_frame)
             end = self.marker_endpoint(key, self.current_frame)
             if point is not None and end is not None:
-                yield key, self.marker_widget_point(point), self.marker_widget_point(end)
+                yield row, self.marker_widget_point(point), self.marker_widget_point(end)
 
     def draw_marker_arrows(self, painter):
-        for key, start, end in self.marker_arrows():
-            if self.canvas_pick == ('direction', key) and getattr(self, '_direction_drag', None) is not None:
-                end = self._direction_drag
-            d = QPointF(end-start)
+        if getattr(self, '_vector_start', None) and self._direction_drag is None:
+            x, y, frame = self._vector_start
+            if frame == self.current_frame:
+                painter.save()
+                painter.setPen(QPen(QColor('#ffe600'), 2))
+                painter.drawEllipse(QPointF(self.marker_widget_point((x, y))), 5., 5.)
+                painter.restore()
+        for row, start, end in self.marker_arrows():
+            key = row['key']
+            if self.canvas_pick == ('direction', key) and self._direction_drag is not None:
+                if self._drag_start:
+                    start = self._direction_drag
+                else:
+                    end = self._direction_drag
+            start, end = QPointF(start), QPointF(end)
+            d = end-start
             unit = d / max(1., math.hypot(d.x(), d.y()))
             normal = QPointF(-unit.y(), unit.x())
+            style = clean_marker_style('direction', row.get('style') or {})
+            size, outline = style['size'], style['outline']
             painter.save()
-            color = QColor('#ffe600' if self.canvas_pick == ('direction', key) else '#23efff')
-            painter.setPen(QPen(color, 2))
-            painter.setBrush(color)
-            painter.drawLine(start, end)
-            tip = QPointF(end)
-            base = tip - unit * 13.
-            painter.drawPolygon(QPolygonF([tip, base + normal * 5., base - normal * 5.]))
-            if key == 'origin':
-                painter.drawText(end.x()+5, end.y()-6, '+X')
+            strokes = [(style['border'], outline)] if outline else []
+            for color, extra in strokes + [(style['fill'], 0.)]:
+                painter.setPen(QPen(QColor(color), max(1., size/7.) + 2*extra))
+                painter.setBrush(QColor(color))
+                painter.drawLine(start, end)
+                painter.setPen(QPen(QColor(color), 2*extra) if extra else Qt.PenStyle.NoPen)
+                for shape, tip, sign in ((style['start'], start, -1), (style['end'], end, 1)):
+                    radius = size * .36
+                    if shape == 'arrow':
+                        base = tip - unit * (sign*size)
+                        painter.drawPolygon(QPolygonF([tip, base + normal * radius, base - normal * radius]))
+                    elif shape == 'circle':
+                        painter.drawEllipse(tip, radius, radius)
+                    elif shape == 'square':
+                        painter.drawRect(QRectF(tip.x()-radius, tip.y()-radius, 2*radius, 2*radius))
+            painter.setPen(QColor(style['fill']))
+            painter.drawText(end+QPointF(5., -6.), str(self.marker_name(row)))
             painter.restore()
 
     def marker_arrow_event(self, event):
         kind = event.type()
-        if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton and not self.canvas.marker_pick_active:
-            for key, _, end in self.marker_arrows():
-                if (end-event.position().toPoint()).manhattanLength() < 13 and self.prepare_for_annotation_edit():
+        if (kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton
+                and not self.canvas.marker_pick_active and self.command_mode_tabs.currentWidget() is self.edit_tab_widget
+                and self.edit_tabs.currentWidget() is self.markers_tab_widget):
+            for row, start, end in self.marker_arrows():
+                key = row['key']
+                distances = [(QPointF(p)-event.position()).manhattanLength() for p in (start, end)]
+                if min(distances) < 13 and self.prepare_for_annotation_edit():
                     self.start_canvas_pick(('direction', key), tr('Drag the direction endpoint. Esc cancels.'))
-                    self._direction_drag = end
+                    self._drag_start = distances[0] < distances[1]
+                    other = self.marker_endpoint(key, self.current_frame) if self._drag_start else self.marker_position(key, self.current_frame)
+                    self._vector_start = (round(other[0]), round(other[1]), self.current_frame)
+                    self._direction_drag = start if self._drag_start else end
                     return True
         if getattr(self, '_direction_drag', None) is not None:
             if kind == QEvent.Type.MouseMove:
@@ -590,7 +645,10 @@ class OperationsMarkersMixin:
         layout = QFormLayout(dialog)
         editor = QLineEdit(text, dialog)
         editor.selectAll()
-        layout.addRow(QLabel(self.marker_name(row)), editor)
+        if row['kind'] == 'direction':
+            editor.setPlaceholderText(tr('x1, y1 → x2, y2 (Frame=n)'))
+            editor.setMinimumWidth(280)
+        layout.addRow(QLabel(self.marker_name(row) + ':'), editor)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
@@ -616,7 +674,7 @@ class OperationsMarkersMixin:
 
     def apply_marker_value(self, row, value):
         key, kind = row['key'], row['kind']
-        frame = value if kind == 'frame' else value.get('frame') if kind == 'coordinate' and isinstance(value, dict) else None
+        frame = value if kind == 'frame' else value.get('frame') if kind in ('coordinate', 'direction') and isinstance(value, dict) else None
         if frame is not None and self.session.total_frames and frame > self.session.total_frames:
             raise ValueError('The marker frame is outside the video.')
         if value == marker_value(self.session, key):
@@ -632,17 +690,32 @@ class OperationsMarkersMixin:
         if kind == 'frame' and key in FRAME_MARKERS:
             _, operation, parameter = FRAME_MARKERS[key]
             self.confirm_and_apply(EditCommand(operation, {parameter: value}, note=f"Set {key}"), confirm=False)
-        elif key in DEFAULT_TYPES and kind != 'coordinate' and kind == default_marker_kind(key):
+        elif key in DEFAULT_TYPES and kind not in ('coordinate', 'direction') and kind == default_marker_kind(key):
             if self.commit_info_points({key: value}, note=f"Set {key}") and key == 'review_notes':
                 if hasattr(self, 'operation_input_history'):
                     self.operation_input_history.queue('notes')
         else:
             values = self.marker_graph()
+            previous = values.get('origin')
+            if isinstance(previous, dict) and previous.get('direction_px') and (key == 'origin' or key in AXIS_KEYS):
+                endpoint = self.marker_endpoint('origin', previous.get('frame', 1))
+                if endpoint is not None and not any(values.get(k) for k in AXIS_KEYS):
+                    values['x_positive'] = dict(kind='direction', x=previous['x'], y=previous['y'],
+                                                frame=previous.get('frame') or 1, direction_px=list(endpoint))
+                values['origin'] = {k: v for k, v in previous.items() if k not in ('direction_px', 'direction_observation')}
+            if value is not None and kind == 'direction':
+                value = dict(value, **self.geometry_observation((value['x'], value['y']), frame))
             values[key] = value
+            if key in AXIS_KEYS:
+                self.validate_axis_vectors(values)
             if kind == 'coordinate':
                 keys = {item['key'] for item in self.marker_definitions() if item['kind'] == 'coordinate'}
                 validate_marker_reference(key, reference_key(value), keys, values)
             self.commit_info_points({'markers': values}, note=f"Set {key}")
+            if key in AXIS_KEYS or key == 'origin':
+                self.refresh_display()
+                self.refresh_metric_grid_overlay()
+                self.canvas.update()
 
     def frame_hud_markers(self):
         markers = []
@@ -662,10 +735,7 @@ class OperationsMarkersMixin:
         if not (math.isfinite(x) and math.isfinite(y)):
             return None
         frame = safe_int(value.get('frame'), None)
-        if frame is None and (self.camera_motion_keyframes or self.camera_motion_by_frame):
-            mapped = self.camera_canvas_point_to_source(x, y, 1)
-            if mapped is not None:
-                x, y = mapped
+        # Unframed source points must not depend on the current canvas transform.
         return x, y, frame or 1
 
     def marker_position(self, key, frame_id):
@@ -695,7 +765,7 @@ class OperationsMarkersMixin:
         return ''
 
     def marker_boutlist_values(self, columns):
-        legacy_fields = DEFAULT_TYPES.keys() - {'origin', 'hive'}
+        legacy_fields = DEFAULT_TYPES.keys() - {'origin', 'hive', *AXIS_KEYS}
         return {row['key']: marker_text(marker_value(self.session, row['key']))
                 for row in self.visible_markers() if row['key'] not in legacy_fields
                 and row['key'] in columns and self._boutlist_field_mapping.get(row['key'])}
@@ -723,6 +793,13 @@ class OperationsMarkersMixin:
                         errors.append(f"{self.marker_name(definitions[key])}: {tr('Start must not be after End.')}")
         coordinates = {item['key'] for item in self.marker_definitions() if item['kind'] == 'coordinate'}
         graph = {**self.marker_graph(), **values}
+        if any(k in values for k in AXIS_KEYS):
+            try:
+                self.validate_axis_vectors(graph)
+            except ValueError as exc:
+                for key in AXIS_KEYS:
+                    values.pop(key, None)
+                errors.append(tr(str(exc)))
         for key, value in list(values.items()):
             if key not in coordinates:
                 continue

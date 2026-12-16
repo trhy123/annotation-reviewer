@@ -1084,11 +1084,11 @@ class TrailsMixin:
         reference = self.marker_reference_point('origin')
         origin = reference[:2] if reference is not None else None
         origin_is_hive = reference is not None and reference == self.marker_reference_point('hive')
+        scale_for_export = self.rectified_scale() or self.current_committed_scale_calibration()
         metric_grid = self.export_metric_grid()
         metric_axes = None
         if self.axis_check.isChecked() and origin is not None:
-            metric_axes = metric_grid or self.metric_overlay_scene(self.current_committed_scale_calibration())
-        scale_for_export = self.current_committed_scale_calibration()
+            metric_axes = metric_grid or self.metric_overlay_scene(scale_for_export)
         backend = self.preview_overlay_backend()
         gpu_overlay = bool(backend != 'cpu' and hasattr(self, 'gpu_overlay_check') and self.gpu_overlay_check.isChecked())
         gpu_primitives = bool(
@@ -1168,7 +1168,7 @@ class TrailsMixin:
         }
 
     def export_metric_grid(self):
-        calibration = self.current_committed_scale_calibration()
+        calibration = self.rectified_scale() or self.current_committed_scale_calibration()
         if calibration is None or not self.metric_grid_check.isChecked():
             return None
         return dict(self.metric_overlay_scene(calibration), style=self.metric_grid_style())

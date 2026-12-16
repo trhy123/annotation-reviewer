@@ -40,6 +40,103 @@ class ScaleContinuityTests(unittest.TestCase):
         w.cancel_scale_edit()
         self.assertIsNone(w.preview_geometry())
 
+    def test_conflict_retires_draft_grid_and_identifies_failed_segment(self):
+        from core.scale_calibration import fit_planar_calibration
+        from ui.scale_fit import ScaleFitOutcome
+
+        w = self.start()
+        draft = w.scale_draft
+        self.assertIsNotNone(draft.request_now().calibration)
+        # Three rays, each with two measured intervals. A full-rank solution
+        # can still leave one interval outside the propagated tolerance.
+        lines = [dict(id=name, points=([900., 160.] + 22*np.outer(ticks, unit/np.linalg.norm(unit))).tolist(),
+                      segments_cm=list(np.diff(ticks)))
+                 for name, unit, ticks in (
+                     ('L1', (-1, 1), [0., 30., 50.]),
+                     ('L2', (1, 1), [0., 30., 45.]),
+                     ('L8', (0, 1), [0., 25., 35.]))]
+        options = dict(requested='homography', click_sigma_px=4.,
+                       pixel_corners=[[0, 0], [1900, 0], [1900, 1200], [0, 1200]])
+        # Mislabel L2's last interval. The largest residual is on L8.
+        lines[1]['segments_cm'][1] = 20.
+        fit = fit_planar_calibration(lines, [], **options)
+        self.assertIsNone(fit['calibration'])
+        bad = ScaleFitOutcome(None, fit, 'conflict')
+        draft._publish(draft.generation, w.scale_draft_key(), bad, 0., False)
+        self.assertIsNone(w.preview_geometry())
+        self.assertIn('L8:P2', w.scale_need_label.text())
+        from ui.scale_guidance import correction_rows
+        rows = correction_rows(fit)
+        self.assertTrue(any('L8:P2' in item[0] and 'cm' in item[0] for item in rows))
+        self.assertFalse(w.apply_point_scale_btn.isEnabled())
+        lines[1]['segments_cm'][1] = 15.
+        fixed = fit_planar_calibration(lines, [], **options)
+        self.assertIsNotNone(fixed['calibration'])
+        good = ScaleFitOutcome(fixed['calibration'], fixed, 'conditional')
+        draft.invalidate()
+        draft._publish(draft.generation, w.scale_draft_key(), good, 0., False)
+        self.assertIs(w.preview_geometry()['calibration'], fixed['calibration'])
+        self.assertTrue(w.apply_point_scale_btn.isEnabled())
+        w.camera_canvas_expand_check.click()
+        self.assertTrue(w.canvas_rectify_check.isEnabled())
+        w.canvas_rectify_check.click()
+        self.assertIs(w.rectified_scale(), fixed['calibration'])
+
+    def test_cumulative_editor_is_separate_from_interval_editor(self):
+        w = self.start()
+        bar = w.scale_pending_bars[0]
+        bar.update(points=[[50., 50.], [200., 50.], [275., 50.]], lengths_cm=[])
+        with patch.object(w, 'require_video_index', return_value=True):
+            w.handle_scale_double_click(200., 50.)
+        self.assertEqual(w.scale_segment_editor_target, (0, 1))
+        w.scale_segment_length_edit.setText('0, 30, 45')
+        w.commit_scale_segment_editor()
+        self.assertEqual(w.scale_length_map(bar), {0: 30., 1: 15.})
+        self.assertIsNone(w.scale_segment_editor)
+        with patch.object(w, 'require_video_index', return_value=True):
+            w.handle_scale_double_click(125., 50.)
+        self.assertEqual(w.scale_segment_length_edit.text(), '30')
+
+    def test_guide_menu_previews_a_bar_without_modifying_the_draft(self):
+        from PySide6.QtWidgets import QMenu
+        w = self.start()
+        key = w.scale_draft_key()
+        w.scale_guide_btn.click()
+        menu = w.scale_guide_btn.findChild(QMenu)
+        self.assertIsNotNone(menu)
+        action = next(a for a in menu.actions() if 'suggested' in a.text())
+        action.trigger()
+        menu.close()
+        self.assertEqual(w.scale_draft_key(), key)
+        self.assertEqual(len(w.canvas.suggested_bar), 2)
+        self.assertTrue(w.canvas.scale_bar_overlay_visible)
+        w.show_suggested_bar(None)
+        self.assertIsNone(w.canvas.suggested_bar)
+
+    def test_suggests_missing_directions_without_adding_evidence(self):
+        from ui.scale_guidance import suggested_bars
+        lines = [dict(id='L1', points=[[200., 10.], [200., 290.]], lengths_cm=[dict(segment=0, cm=14)])]
+        suggestions = suggested_bars(lines, (400, 300))
+        self.assertEqual(suggestions[0][0], 'horizontal')
+        self.assertEqual(len(lines), 1)
+        for name, pair in suggestions:
+            self.assertTrue(np.all(np.array(pair) >= 0))
+            self.assertTrue(np.all(np.array(pair) < (400, 300)))
+
+    def test_local_field_margin_zoom_and_click(self):
+        from PySide6.QtCore import QPoint
+        from rendering.view_geometry import LocalView
+
+        c = self.window.canvas
+        c.set_video_dimensions(200, 100)
+        c.resize(400, 200)
+        c.local_view = LocalView({}, np.eye(3), np.eye(3), 1., np.full((100,200,2), np.nan, np.float32))
+        anchor = QPoint(20, 20)
+        original = c.widget_to_video_float(anchor, allow_outside=True, output=True)
+        self.assertIsNone(c.widget_to_video(anchor, allow_outside=True))
+        c.zoom_at(1.5, anchor)
+        self.assertEqual(c.video_to_widget_float(*original, output=True), anchor)
+
     def test_review_identifies_auto_and_read_only_model(self):
         w = self.start()
         dialog = w.open_geometry_review()
@@ -310,6 +407,45 @@ class ScaleContinuityTests(unittest.TestCase):
         self.assertFalse(w.canvas_rectify_check.isEnabled())
         self.assertIsNone(w.rectified_scale())
 
+    def test_fixed_canvas_uses_valid_scale_preview_until_cancel(self):
+        w = self.start()
+        initial = w.current_committed_scale_calibration()
+        w.camera_canvas_expand_check.click()
+        self.assertEqual(w.camera_canvas_mode(), 'fixed_canvas')
+        result = w.scale_draft.request_now()
+        self.assertIsNotNone(result.calibration)
+        self.assertTrue(w.canvas_rectify_check.isEnabled())
+        self.assertFalse(w.canvas_level_check.isEnabled())
+        self.assertIn('+X', w.view_geometry_hint.text())
+        w.canvas_rectify_check.click()
+        self.assertIs(w.rectified_scale(), result.calibration)
+        first = w.camera_canvas_geometry()
+        w.metric_grid_check.setChecked(True)
+        self.assertIs(w.export_metric_grid()['calibration'], result.calibration)
+        w.scale_pending_bars[0]['length_cm'] = 12.
+        w.scale_evidence_changed()
+        updated = w.scale_draft.request_now()
+        self.assertIs(w.rectified_scale(), updated.calibration)
+        self.assertIsNot(first, w.camera_canvas_geometry())
+        self.assertEqual(w.current_committed_scale_calibration(), initial)
+        w.cancel_scale_edit()
+        self.assertIsNone(w.rectified_scale())
+        self.assertFalse(w.canvas_rectify_check.isEnabled())
+
+    def test_source_registration_does_not_depend_on_display_rectification(self):
+        w = self.start()
+        scale = dict(w.scale_draft.request_now().calibration)
+        scale.pop('camera_geometry_fingerprint', None)
+        self.assertTrue(scale['lines'][0]['raw_observations'])
+        w.cancel_scale_edit()
+        w.session.scale_calibration = scale
+        w.camera_motion_keyframes = {1: [(1, 2)], 10: [(1, 2)]}
+        w.set_widget_value_quietly(w.camera_motion_enable_check, True)
+        w.set_camera_canvas_mode('fixed_canvas', refresh=False)
+        w.set_widget_value_quietly(w.canvas_rectify_check, True)
+        self.assertFalse(w.scale_revision_stale(scale))
+        np.testing.assert_allclose(w.camera_reference_matrix(1, 1, expanded=False), np.eye(3))
+
     def test_rotating_view_roundtrip_and_unmodified_source(self):
         w = self.start()
         w.cancel_scale_edit()
@@ -383,22 +519,37 @@ class ScaleContinuityTests(unittest.TestCase):
         w.session.working_info_points.update(markers={'origin': dict(x=20, y=15, frame=1),
                                                        'hive': dict(x=10, y=15, frame=1)})
         w.update_marker_table()
-        col = w._marker_columns.index('hive')
-        w.marker_table.setCurrentCell(2, col)
-        w.marker_cell_clicked(2, col)
+        col = w._marker_columns.index('x_positive')
+        w.marker_cell_clicked(0, col)
         self.assertTrue(w.canvas.marker_pick_active)
         self.assertTrue(w.canvas.pick_hint)
+        w.handle_canvas_click(10., 15., False, False)
         w.handle_canvas_click(25., 30., False, False)
-        self.assertEqual(w.session.working_info_points['markers']['hive']['direction_px'], [25, 30])
+        self.assertEqual(w.session.working_info_points['markers']['x_positive']['direction_px'], [25, 30])
         self.assertFalse(w.canvas.marker_pick_active)
-        with patch('PySide6.QtWidgets.QInputDialog.getText', return_value=('', True)):
-            w.edit_marker_direction('hive')
-        self.assertNotIn('direction_px', w.session.working_info_points['markers']['hive'])
-        w.set_marker_direction('origin', (20, 50))
+        w.apply_marker_value(w.visible_markers()[col], None)
+        self.assertIsNone(w.origin_canvas_angle())
+        w.set_marker_vector('x_positive', (20, 15), (20, 50))
         self.assertAlmostEqual(w.origin_canvas_angle(), -90.)
         with patch.object(w, 'camera_canvas_mode', return_value='fixed_canvas'):
             w.canvas_level_check.setChecked(True)
             self.assertAlmostEqual(w.canvas_rotation(), -90.)
+
+    def test_fixed_canvas_restores_manual_rotation_when_axis_is_missing(self):
+        w = self.window
+        w.set_camera_canvas_mode('fixed_canvas', refresh=False)
+        w.canvas_angle_spin.setValue(15.)
+        w.set_widget_value_quietly(w.canvas_rotate_check, True)
+        w.set_widget_value_quietly(w.canvas_level_check, True)
+        w.update_view_geometry_controls()
+        self.assertFalse(w.canvas_level_check.isEnabled())
+        self.assertTrue(w.canvas_angle_spin.isEnabled())
+        self.assertEqual(w.canvas_rotation(), 15.)
+        w.set_camera_canvas_mode('fixed_video', refresh=False)
+        w.update_view_geometry_controls()
+        self.assertFalse(w.canvas_angle_spin.isEnabled())
+        self.assertFalse(w.canvas_rectify_check.isEnabled())
+        self.assertEqual(w.canvas_rotation(), 0.)
 
     def test_direction_arrow_paints_and_drags_in_source_pixels(self):
         from PySide6.QtCore import QPoint, Qt
@@ -410,7 +561,7 @@ class ScaleContinuityTests(unittest.TestCase):
         w.edit_tabs.setCurrentWidget(w.markers_tab_widget)
         w.session.working_info_points.update(markers={'origin': dict(x=20, y=15, frame=1)})
         w.update_marker_table()
-        w.set_marker_direction('origin', (40, 15))
+        w.set_marker_vector('x_positive', (20, 15), (40, 15))
         with patch.object(w, 'marker_widget_point', side_effect=lambda xy: QPoint(*map(int, xy))), \
              patch.object(w.canvas, 'widget_to_video', return_value=(30, 55)):
             image = QImage(80, 80, QImage.Format.Format_ARGB32)
@@ -422,10 +573,10 @@ class ScaleContinuityTests(unittest.TestCase):
                 painter.end()
             self.assertGreater(image.pixelColor(35, 15).alpha(), 0)
             QTest.mousePress(w.canvas, Qt.LeftButton, pos=QPoint(40, 15))
-            self.assertEqual(w.canvas_pick, ('direction', 'origin'))
+            self.assertEqual(w.canvas_pick, ('direction', 'x_positive'))
             QTest.mouseRelease(w.canvas, Qt.LeftButton, pos=QPoint(30, 55))
             self.assertIsNone(w.canvas_pick)
-            self.assertEqual(w.marker_endpoint('origin', 1), [30, 55])
+            self.assertEqual(w.marker_endpoint('x_positive', 1), [30, 55])
 
     def test_event_note_pick_text_and_sqlite(self):
         from core.annotation_store import load_annotations

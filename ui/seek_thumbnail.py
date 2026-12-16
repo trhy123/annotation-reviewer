@@ -97,8 +97,17 @@ class SeekThumbnailController(QObject):
             if visible.isEmpty():
                 view=dict(local=True,crop=(0,0,0,0),quad=())
             else:
-                points=[canvas.widget_to_source_float(p,allow_outside=True) for p in
-                        (visible.topLeft(),visible.topRight(),visible.bottomRight(),visible.bottomLeft())]
+                if getattr(canvas, 'local_view', None) is not None:
+                    start, end = (canvas.widget_to_video_float(p, allow_outside=True, output=True)
+                                  for p in (visible.topLeft(), visible.bottomRight()))
+                    try:
+                        (x, y), (r, b) = canvas.local_view.bounds(start, end)
+                    except ValueError:
+                        return
+                    points = [canvas.display_to_source_float(*p) for p in ((x,y),(r,y),(r,b),(x,b))]
+                else:
+                    points=[canvas.widget_to_source_float(p,allow_outside=True) for p in
+                            (visible.topLeft(),visible.topRight(),visible.bottomRight(),visible.bottomLeft())]
                 quad=tuple(round(value,4) for point in points for value in point)
                 left=max(0,min(source_w,math.floor(min(p[0] for p in points))))
                 top=max(0,min(source_h,math.floor(min(p[1] for p in points))))

@@ -33,3 +33,20 @@ def test_local_rectification_matches_metric_samples_and_inverse():
                                    (x-5, y-5, 10, 10), m)
     assert exported.shape == (10, 10, 3)
     assert exported[5, 5, 0] == 255
+
+
+def test_raster_lookup_tracks_surface_size_and_preserves_invalid_margin():
+    import cv2
+    from rendering.view_geometry import LocalView
+
+    y, x = np.mgrid[:20, :30]
+    lookup = np.dstack((x, y)).astype(np.float32)
+    lookup[:2] = np.nan
+    view = LocalView({}, np.eye(3), np.eye(3), 1., lookup)
+    low, high = view.bounds((-5, -5), (45, 22))
+    np.testing.assert_array_equal([low, high], [[0, 2], [29, 19]])
+    source = np.arange(60 * 80, dtype=np.uint16).reshape(60, 80)
+    for rect in ((2, 3, 60, 40), (2, 3, 60, 40), (5, 6, 30, 20)):
+        left, top, width, height = rect
+        expected = lookup * np.float32([width/30, height/20]) + np.float32([left, top])
+        np.testing.assert_array_equal(view.warp(source, rect), cv2.remap(source, expected, None, cv2.INTER_LINEAR))

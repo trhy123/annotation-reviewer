@@ -331,9 +331,9 @@ class Frame_PresenterMixin:
             self.canvas.local_view = geometry.get('local_view') if geometry else None
             if self.canvas.native_video_mode:
                 source_size = (self.session.width, self.session.height)
-                texture_size = source_size if geometry else None
-                if self.canvas.mpv_source_size != texture_size:
-                    self.canvas.mpv_source_size = texture_size
+                # Keep the committed texture in source pixels across canvas changes.
+                if self.canvas.mpv_source_size != source_size:
+                    self.canvas.mpv_source_size = source_size
                     self.sync_player_view_to_canvas()
             if native:
                 self.canvas.set_video_dimensions(*((geometry['width'], geometry['height'])

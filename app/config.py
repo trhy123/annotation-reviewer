@@ -662,6 +662,7 @@ def ensure_settings_ini() -> None:
         "display/avoid_colors_enabled": "0",
         "display/avoid_colors": "",
         "display/axis_enabled": "0",
+        "display/axis_vectors": "0",
         "display/axis_width": "3.0",
         "display/axis_color": "255,255,255",
         "display/axis_alpha": "180",
