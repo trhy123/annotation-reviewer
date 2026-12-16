@@ -7,7 +7,7 @@ from PySide6.QtGui import QBrush, QColor, QPen, QPolygonF
 from PySide6.QtCore import QObject, QEvent, QPointF, QRectF, QSignalBlocker, Qt
 
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFormLayout, QHeaderView, QHBoxLayout, QLineEdit, QSizePolicy,
+    QAbstractItemView, QFormLayout, QHeaderView, QHBoxLayout, QSizePolicy,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -22,7 +22,7 @@ from core.reviewer_core import EditCommand, display_track_id, safe_float, safe_i
 from ui.help_text import set_help
 from ui.marker_style_preview import MarkerStylePreviewDelegate, marker_label, show_marker_symbol
 from ui.tables import ToggleSelectionTable
-from ui.widgets import QDialog, QDialogButtonBox, QLabel, QMessageBox, QPushButton
+from ui.widgets import QLineEdit, QDialog, QDialogButtonBox, QLabel, QMessageBox, QPushButton
 
 
 class MarkerPickingFilter(QObject):
@@ -642,7 +642,7 @@ class OperationsMarkersMixin:
         dialog = QDialog(self)
         dialog.setWindowTitle(tr('Edit marker'))
         layout = QFormLayout(dialog)
-        editor = QLineEdit(text, dialog)
+        editor = QLineEdit(text, dialog, comma_separated=row['kind'] in ('coordinate', 'direction'))
         editor.selectAll()
         if row['kind'] == 'direction':
             editor.setPlaceholderText(tr('x1, y1 -- x2, y2 (Frame=n)'))

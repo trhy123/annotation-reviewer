@@ -309,10 +309,20 @@ class QTabWidget(_LocalizedWidget, _QtQTabWidget):
 class QLineEdit(_QtQLineEdit):
     """Single-line edit that exposes clipped content through its tooltip."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, comma_separated=False, **kwargs):
         super().__init__(*args, **kwargs)
+        if comma_separated:
+            self.textChanged.connect(self._normalize_commas)
+            self._normalize_commas(self.text())
         self.textChanged.connect(self._sync_content_tooltip)
         self._sync_content_tooltip(self.text())
+
+    def _normalize_commas(self, text):
+        if "，" in text:
+            import re
+            pos = self.cursorPosition()
+            self.setText(re.sub("， *", ", ", text))
+            self.setCursorPosition(len(re.sub("， *", ", ", text[:pos])))
 
     def setText(self, text: str) -> None:  # noqa: N802
         super().setText(text)

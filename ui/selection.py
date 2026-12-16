@@ -812,7 +812,7 @@ class SelectionMixin:
         if not known:
             return set()
         selected: set[str] = set()
-        for raw in str(text or "").replace(";", ",").split(","):
+        for raw in str(text or "").replace("，", ",").replace(";", ",").split(","):
             part = raw.strip()
             if not part:
                 continue

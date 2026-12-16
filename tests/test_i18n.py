@@ -357,6 +357,30 @@ class LanguageTests(unittest.TestCase):
             self.assertEqual(spy.count(),0)
             w.settings.sync();self.assertEqual(path.read_bytes(),before,'Language applies without silently saving the other drafts')
 
+    def test_open_export_dialog_refreshes_labels_and_actions(self):
+        from PySide6.QtWidgets import QFormLayout
+        from ui.file_dialogs import ExportSettingsDialog
+        with tempfile.TemporaryDirectory() as folder:
+            install(self.app,'en')
+            dialog=ExportSettingsDialog(QSettings(str(Path(folder)/'settings.ini'),QSettings.IniFormat))
+            dialog.show()
+            form=dialog.findChild(QFormLayout)
+            dialog.range_edit.insert('1-2，4')
+            dialog.ffmpeg_edit.setText('D:/文件，路径')
+            for language in ('zh_CN','en','zh_CN'):
+                install(self.app,language)
+                self.app.processEvents()
+                self.assertEqual(form.labelForField(dialog.quality_spin).text(), tr('Quality:'))
+                self.assertEqual(form.labelForField(dialog.output_fps).text(), tr('Output FPS'))
+                self.assertEqual(dialog.time_policy.itemText(1),tr('Constant frame rate'))
+                self.assertEqual(dialog.scan_mode.itemText(0),tr('Progressive'))
+                self.assertEqual(dialog.windowTitle(),tr('Export settings'))
+                self.assertIn(tr('Export'),[b.text() for b in dialog.buttons.buttons()])
+                self.assertEqual(dialog.save_btn.text(),tr('Save'))
+                self.assertEqual(dialog.range_edit.text(),'1-2, 4')
+                self.assertEqual(dialog.ffmpeg_edit.text(),'D:/文件，路径')
+            dialog.close()
+
     def test_export_summary_updates_its_nested_overlay_names(self):
         with tempfile.TemporaryDirectory() as folder, fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
             install(self.app,'en')

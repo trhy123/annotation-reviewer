@@ -275,7 +275,7 @@ def parse_frame_ranges(
         return [(max(min_frame, int(default_start)), min(max_frame, int(default_end)))]
 
     ranges: list[tuple[int, int]] = []
-    for raw_part in text.split(","):
+    for raw_part in text.replace("，", ",").split(","):
         part = raw_part.strip()
         if not part:
             continue

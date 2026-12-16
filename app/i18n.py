@@ -7,6 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 from string import Formatter
 from PySide6.QtCore import QCoreApplication, QIODevice, QSaveFile, QSettings, QTranslator, QLibraryInfo, QLocale, QObject
+from app.config_issues import json_files, report
 from app.paths import application_data_root, bundled_binary_root, macos_bundle
 
 
@@ -174,7 +175,7 @@ def catalogue_directories():
 
 
 def is_catalogue_code(code):
-    return bool(code and code not in {'.', '..'} and code.casefold() not in _RESERVED_LANGUAGE_CODES
+    return bool(code and not code.startswith('._') and code not in {'.', '..'} and code.casefold() not in _RESERVED_LANGUAGE_CODES
                 and not any(char in code for char in '/\\:'))
 
 
@@ -183,7 +184,7 @@ def catalogue_path(language):
         return None
     for directory in catalogue_directories():
         path = directory / f'{language}.json'
-        if path.is_file():
+        if path.is_file() and not path.is_symlink():
             return path
     return None
 
@@ -191,12 +192,9 @@ def catalogue_path(language):
 def catalogue_paths():
     paths = {}
     for directory in catalogue_directories():
-        try:
-            for path in directory.glob('*.json'):
-                if is_catalogue_code(path.stem) and path.is_file():
-                    paths.setdefault(path.stem, path)
-        except OSError:
-            continue
+        for path in json_files(directory):
+            if is_catalogue_code(path.stem):
+                paths.setdefault(path.stem, path)
     return paths
 
 
@@ -241,14 +239,23 @@ def _catalogue_source(path, revision):
 
 @lru_cache(maxsize=16)
 def _read_catalogue(path, revision):
-    return parse_catalogue(_catalogue_source(path, revision)[0])
+    raw = _catalogue_source(path, revision)[0]
+    result = parse_catalogue(raw)
+    if result is None:
+        try:
+            json.loads(raw.decode("utf-8-sig"))
+            raise ValueError("Unusable translation catalogue")
+        except (ValueError, RecursionError) as exc:
+            report(path, exc)
+    return result
 
 
 def read_catalogue(path):
     path = Path(path)
     try:
         return _read_catalogue(path, _file_revision(path))
-    except OSError:
+    except OSError as exc:
+        report(path, exc)
         return None
 
 
@@ -273,9 +280,13 @@ def _read_language_list(path):
         content = json.loads(path.read_text(encoding='utf-8-sig'))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, RecursionError) as exc:
+        report(path, exc)
         return None
-    return content if isinstance(content, dict) else None
+    if not isinstance(content, dict):
+        report(path, ValueError("Expected a language index object"))
+        return None
+    return content
 
 
 def available_languages():
@@ -309,7 +320,8 @@ def available_languages():
                     or not isinstance(entry.get('valid'), bool) or not isinstance(entry.get('name'), str)):
                 catalogue = _read_catalogue(path, revision)
                 entry = {'sha256': digest, 'valid': catalogue is not None, 'name': catalogue[0] if catalogue else ''}
-        except OSError:
+        except OSError as exc:
+            report(path, exc)
             continue
         validation[code] = entry
         if entry['valid']:

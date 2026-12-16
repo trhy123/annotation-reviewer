@@ -6,6 +6,8 @@ import math
 from pathlib import Path
 import sys
 
+from app.config_issues import json_files, report
+from inference.preset_defaults import GENERAL, SCHEMA
 from app.paths import application_data_root, bundled_resources_root, is_packaged, macos_bundle
 
 
@@ -37,8 +39,8 @@ def presets_directory() -> Path:
     bundle = macos_bundle()
     if bundle is not None:
         user_presets = application_data_root() / "presets_inference"
-        if user_presets.is_dir() and any(
-            p.name != "postprocess_schema.json" for p in user_presets.glob("*.json")
+        if any(
+            p.name.casefold() != "postprocess_schema.json" for p in json_files(user_presets)
         ):
             return user_presets
     return _bundled_presets_directory()
@@ -51,7 +53,12 @@ def _schema_path() -> Path:
 
 
 # Keys present in the original schema distinguish complete snapshots from patches.
-_schema = json.loads(_schema_path().read_text(encoding="utf-8"))
+_schema = SCHEMA
+try:
+    if json.loads(_schema_path().read_text(encoding="utf-8-sig")) != SCHEMA:
+        raise ValueError("Postprocessing schema differs from this build. Using the built-in schema.")
+except (OSError, ValueError, RecursionError) as exc:
+    report(_schema_path(), exc)
 LEGACY_KEYS = {
     "modules": tuple(key for key in _schema["modules"] if key not in {
         "dual_confidence", "gap_recovery", "position_hold", "gap_interpolation", "preserve_observed_boxes",
@@ -64,20 +71,42 @@ LEGACY_KEYS = {
 
 
 def _preset_files():
-    # Older portable installs may still carry custom presets under the old name.
-    names = {}
-    for directory in (presets_directory(), application_data_root() / "presets_detection"):
-        for path in directory.glob("*.json"):
-            if path.name != "postprocess_schema.json":
-                names.setdefault(path.name.casefold(), path)
-    return sorted(names.values())
+    # De-duplicate only *after* validation so a broken copy cannot hide a usable older one.
+    return [path for directory in (presets_directory(), application_data_root() / "presets_detection")
+            for path in sorted(json_files(directory)) if path.name.casefold() != "postprocess_schema.json"]
+
+
+def _read_preset(path):
+    value = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(value, dict) or not isinstance(value.get("preset"), str) or not value["preset"].strip():
+        raise ValueError("Expected an object with a nonempty preset name")
+    if not (value.get("modules") or value.get("parameters")):
+        raise ValueError("Missing preset modules or parameters")
+    aliases = value.get("aliases", [])
+    if not isinstance(aliases, list) or not all(isinstance(a, str) and a.strip() for a in aliases):
+        raise ValueError("Expected a list of preset aliases")
+    if not isinstance(value.get("default", False), bool) or not isinstance(value.get("tips", {}), dict):
+        raise ValueError("Invalid preset default or tips")
+    _compose(value["preset"], None, value)
+    return value
 
 
 def list_presets():
     result = []
+    seen = set()
     for path in _preset_files():
-        value = json.loads(path.read_text(encoding="utf-8-sig"))
+        if path.name.casefold() in seen:
+            continue
+        try:
+            value = _read_preset(path)
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError) as exc:
+            report(path, exc)
+            continue
+        seen.add(path.name.casefold())
         result.append((value["preset"], value["preset"], path, value))
+    if not result:
+        report(presets_directory(), FileNotFoundError("No usable presets. Using built-in General."))
+        return [("General", "General", None, copy.deepcopy(GENERAL))]
     return sorted(result, key=lambda entry: (not bool(entry[3].get('default')), entry[0].casefold()))
 
 
@@ -97,42 +126,42 @@ def preset_tip(preset, key):
             tips = value.get('tips', {})
             text = tips.get(key) if isinstance(tips, dict) else None
             return text.strip() if isinstance(text, str) and text.strip() else '--'
-        except (OSError, UnicodeError, ValueError, AttributeError):
+        except (OSError, UnicodeError, ValueError, AttributeError, RecursionError):
             continue
     return '--'
 
 def default_preset():
-    presets = list_presets()
-    selected = next((entry for entry in presets if entry[3].get("default")), None)
-    if selected is None:
-        selected = next(iter(presets), None)
-    if selected is None:
-        raise ValueError("No postprocessing presets found.")
-    return selected[1]
+    return list_presets()[0][1]
 
 
-def load_config(preset=None, overrides=None):
+def load_config(preset=None, overrides=None, *, presets=None):
     """Validate complete historical snapshots independently of installed presets."""
-    schema = json.loads(_schema_path().read_text(encoding="utf-8"))
+    presets = list_presets() if presets is None else presets
     if overrides is not None and not isinstance(overrides, dict):
         raise ValueError("Config overrides must be a dict")
     for group in ("modules", "parameters"):
         if overrides is not None and not isinstance(overrides.get(group, {}), dict):
             raise ValueError(f"{group} must be a dict")
-    name = str(preset or (overrides or {}).get("preset") or default_preset())
-    match = next((entry for entry in list_presets()
+    name = str(preset or (overrides or {}).get("preset") or presets[0][1])
+    match = next((entry for entry in presets
                   if _key(name) in {_key(entry[1]), _key(entry[0]), *map(_key, entry[3].get("aliases", []))}), None)
     if match:
         name = match[1]
+    schema = _schema
     complete = (isinstance(overrides, dict) and
                 all(set(schema[group]) - set(overrides.get(group, {})) <=
                     (set(schema[group]) - set(LEGACY_KEYS[group])) for group in ("modules", "parameters")))
     if match is None and not complete:
         raise ValueError(f"Unknown inference preset: {preset}")
+    return _compose(name, match, overrides, complete)
+
+
+def _compose(name, match, overrides, complete=False):
+    schema = _schema
     config = copy.deepcopy(schema)
     config["preset"] = name
     # A saved snapshot must not inherit new same-name preset behavior.
-    if not complete:
+    if not complete and match:
         config['confidence_policy'] = match[3].get('confidence_policy', 'legacy')
         config['pipeline'] = copy.deepcopy(match[3].get('pipeline', schema['pipeline']))
         for group in ("modules", "parameters"):
@@ -144,7 +173,7 @@ def load_config(preset=None, overrides=None):
         unknown = set(overrides) - (set(config) | {'display_name', 'aliases', 'default', 'tips'})
         if unknown:
             raise ValueError(f"Unknown config fields: {sorted(unknown)}")
-        if overrides.get("version", 1) != 1:
+        if type(overrides.get("version", 1)) is not int or overrides.get("version", 1) != 1:
             raise ValueError("Unsupported inference config version")
         config['confidence_policy'] = overrides.get('confidence_policy', config['confidence_policy'])
         if config['confidence_policy'] not in ('legacy', 'dual_stream_v1'):

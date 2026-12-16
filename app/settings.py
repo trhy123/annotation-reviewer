@@ -64,7 +64,10 @@ def read_postprocess_settings(settings: QSettings) -> dict[str, Any] | None:
     """Also accept the older JSON form of the postprocessing settings."""
     legacy = settings.value('inference/postprocess_config', '')
     if legacy:
-        return json.loads(str(legacy))
+        values = json.loads(str(legacy))
+        if not isinstance(values, dict) or not values:
+            raise ValueError('Expected a postprocessing settings object')
+        return values
     prefix = 'inference/postprocess/'
     keys = [key for key in settings.allKeys() if key.startswith(prefix)]
     if not keys:

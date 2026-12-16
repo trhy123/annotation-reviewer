@@ -32,19 +32,15 @@ At startup, a separate process paints and reads back a small OpenGL image. If th
 
 Run the main application in the release package. Inference tasks are executed by a separate InferenceWorker; retain the dependency directories, presets, media runtime, and inference subprocess alongside the main executable. The `presets_inference/` directory in the release package root is the shared preset source for the GUI and Worker.
 
-### 1.2.3 Locating the Configuration File
+### 1.2.3 Configuration and inference presets
 
-The configuration file is named **settings.ini**. If it cannot be found or read at startup, or lacks a usable class configuration, the application first displays the expected path and the options **Locate settings.ini…**, **Use defaults**, and **Cancel**. The selected INI file is copied to the displayed path and takes effect before the main window reads Class and other settings; the original remains unchanged. Use defaults uses the template bundled for the current platform, and Cancel cancels startup. An existing unusable configuration is backed up before replacement.
+Source installations read `settings.ini` in the project root. Portable Windows and Linux installations use the directory containing the main executable. On macOS, the file beside the `.app` takes priority. Standalone installations use `~/Library/Application Support/AnnotationReviewer/`. The GUI and InferenceWorker share the same configuration location.
 
-On macOS, `settings.ini` alongside the `.app` still takes priority; if absent, `~/Library/Application Support/AnnotationReviewer/settings.ini` is used. The location dialog explicitly displays the destination used for this launch and does not write configuration inside the `.app`. The GUI and InferenceWorker share this path and the platform template inside the Bundle. After selecting a configuration from another location, relative model, cache, and output paths are still interpreted relative to the destination configuration directory.
+If `settings.ini` is unavailable, Reviewer starts with temporary platform defaults. Expand **Configuration warnings** to see the paths and causes. Temporary settings expire on exit. Back up and repair the affected file, then restart and check the classes and ID groups before editing.
 
-| Run Mode | Configuration Location and Handling When Missing |
-| --- | --- |
-| Source, all platforms | `settings.ini` in the project root; if missing, prompts for a file and copies it to the project root |
-| Windows / Linux portable package | `settings.ini` alongside the main executable; if missing, prompts for a file and copies it to the executable directory, without automatically reading Roaming or Linux user configuration directories |
-| macOS compiled package | A configuration alongside the `.app` takes priority; otherwise uses the Application Support directory above, and if still missing, prompts for a file and copies it to that user directory |
+Store inference presets in `presets_inference/`. Reviewer also reads `presets_detection/`. Use UTF-8 JSON with an optional BOM. Reviewer ignores Finder metadata such as `._*`, skips damaged presets and keeps the remaining presets available. If none can be loaded, it provides the built-in General preset. The warning leaves the main window available.
 
-The InferenceWorker subdirectory is not a separate configuration location. Use defaults adopts the class definitions in the platform template; locate the original configuration to retain the original project's classes and groups. When the configuration is missing, a file must be located, defaults selected, or startup canceled; the application does not silently adopt another project's configuration.
+Coordinate, ID list and frame range inputs accept a full-width comma and convert it to a comma followed by a space. File paths and free text retain their original punctuation.
 
 ## 1.3 Opening Files
 

@@ -625,6 +625,18 @@ class ScaleContinuityTests(unittest.TestCase):
             w.canvas_level_check.setChecked(True)
             self.assertAlmostEqual(w.canvas_rotation(), -90.)
 
+    def test_rotate_and_align_can_switch_directly_or_both_be_off(self):
+        w = self.window
+        with patch.object(w, 'camera_canvas_mode', return_value='fixed_canvas'), \
+                patch.object(w, 'origin_canvas_angle', return_value=30.):
+            w.update_view_geometry_controls()
+            rotate, level = w.canvas_rotate_check, w.canvas_level_check
+            for choice in (rotate, level, rotate, rotate):
+                choice.click()
+                self.assertTrue(rotate.isEnabled() and level.isEnabled())
+                self.assertFalse(rotate.isChecked() and level.isChecked())
+            self.assertFalse(rotate.isChecked() or level.isChecked())
+
     def test_fixed_canvas_restores_manual_rotation_when_axis_is_missing(self):
         w = self.window
         w.set_camera_canvas_mode('fixed_canvas', refresh=False)

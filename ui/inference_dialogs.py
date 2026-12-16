@@ -987,10 +987,15 @@ class InferenceSettingsDialog(QDialog):
         path, _ = get_open_file_name(self, tr('Open settings snapshot'), '', 'JSON (*.json)')
         if path:
             try:
-                self.scheme = load_config(overrides=json.loads(Path(path).read_text(encoding='utf-8-sig')))
+                values = json.loads(Path(path).read_text(encoding='utf-8-sig'))
+                if not isinstance(values, dict) or not values:
+                    raise ValueError("Expected a settings snapshot")
+                self.scheme = load_config(overrides=values)
                 self.use_scheme()
-            except (OSError, ValueError) as exc:
-                QMessageBox.warning(self, tr('Settings'), tr(str(exc)))
+            except (OSError, ValueError, TypeError, RecursionError, OverflowError) as exc:
+                from app.config_issues import report
+                report(path, exc)
+                QMessageBox.warning(self, tr('Settings'), f"{path}\n{exc}")
 
     def interval_changed(self, *_):
         self.lab.before_seconds, self.lab.after_seconds = self.before_spin.value(), self.after_spin.value()

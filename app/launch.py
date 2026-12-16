@@ -102,6 +102,8 @@ def _run_window(folder, previous_failure):
     from PySide6.QtCore import QSettings
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication, QMessageBox
+    from app import config as app_config
+    app_config.prepare_session_settings()
     from app.config import SETTINGS_INI_PATH, ensure_startup_settings
     from app.i18n import install as install_language, tr
     from media.gpu import opengl_environment, prepare_render_environment
@@ -166,6 +168,24 @@ def _run_window(folder, previous_failure):
     install(window, app.arguments()[1:])
     if app._reviewer_language_error:
         window.statusBar().showMessage(app._reviewer_language_error, 12000)
+    from app.config_issues import problems
+    if problems:
+        notice = QMessageBox(window)
+        notice.setWindowTitle(tr("Configuration warnings"))
+        notice.setIcon(QMessageBox.Icon.Warning)
+        notice.setText(tr("Some configuration files could not be used. See details for paths and reasons."))
+        if app_config._session_settings is not None:
+            notice.setInformativeText(tr("Temporary settings are active. Changes will not persist after exit."))
+        details = "\n".join(problems)
+        notice.setDetailedText(details)
+        try:
+            with (PROJECT_DIR / "annotation_reviewer_config.log").open("a", encoding="utf-8") as log:
+                log.write(f"{datetime.now().isoformat(timespec='seconds')}\n{details}\n")
+        except OSError:
+            pass  # The dialog remains available on read-only media.
+        notice.setModal(False)
+        window.configuration_notice = notice
+        notice.show()
     stage.write_text(startup_guard.READY, encoding="utf-8")
     return app.exec()
 

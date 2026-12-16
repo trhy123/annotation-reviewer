@@ -25,7 +25,6 @@ def temporary_worker_file(text, suffix):
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', prefix='annotation-reviewer-', suffix=suffix, delete=False) as file:
         file.write(text)
         return Path(file.name)
-from inference.inference_config import default_preset
 MAIN_PARAMETERS = ("MAIN_DET_CONF_THRESHOLD", "LOW_DET_CONF_THRESHOLD", "LOW_CONF_MAX_SECONDS", "MAX_LOST_SECONDS", "RETRIEVAL_WINDOW_SECONDS", "DORMANT_STATIC_SECONDS",
                    "MAX_INTERP_SECONDS", "MAX_DROP_INTERP_SECONDS", "STATIC_RELINK_DIST_FACTOR",
                    "STATIC_MAX_DISPLACEMENT_FACTOR", "HORNET_IDENTITY_MEMORY_SECONDS",
@@ -154,17 +153,19 @@ class InferenceUIController(QObject):
         main.settings.sync()
 
     def restore_config(self):
-        from inference.inference_config import load_config
+        from inference.inference_config import list_presets, load_config
         from app.settings import read_postprocess_settings, write_postprocess_settings
+        from app.config_issues import report
+        presets = list_presets()
         try:
             values = read_postprocess_settings(self.main.settings)
-            preset = values["preset"] if values else str(self.main.settings.value("inference/preset", default_preset()))
-            self.config = load_config(preset, overrides=values)
+            preset = values["preset"] if values is not None else self.main.settings.value("inference/preset")
+            self.config = load_config(preset, overrides=values, presets=presets)
             if self.main.settings.contains('inference/postprocess_config'):
                 write_postprocess_settings(self.main.settings, self.config)
-        except (ValueError, TypeError, KeyError):
-            self.config = load_config()
-            self.set_config(self.config)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
+            report(self.main.settings.fileName(), exc)
+            self.config = load_config(presets=presets)
         if self.config.get('confidence_policy') == 'legacy':
             # Upgrade the editable GUI session, not historical sidecars or reviewed data.
             self.config['confidence_policy'] = 'dual_stream_v1'

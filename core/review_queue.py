@@ -20,7 +20,7 @@ def integer(value, name, minimum=0):
 def target_ids(row):
     values=[]
     for field in ('track_id','other_track_id','target_ids'):
-        for value in re.split(r'[,;\s]+',str(row.get(field) or '').strip()):
+        for value in re.split(r'[,，;\s]+',str(row.get(field) or '').strip()):
             if not value:continue
             number=integer(value,field)
             if number not in values:values.append(number)

@@ -293,7 +293,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
                 widget = QComboBox(dialog)
                 widget.addItems([tr(value) for value in initial])
             else:
-                widget = QLineEdit(str(initial), dialog)
+                widget = QLineEdit(str(initial), dialog, comma_separated=True)
             inputs[key] = widget
             form.addRow(tr(label), widget)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, parent=dialog)
@@ -1505,7 +1505,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         layout = QHBoxLayout(editor)
         layout.setContentsMargins(3, 2, 3, 2)
         layout.setSpacing(3)
-        line_edit = QLineEdit(editor)
+        line_edit = QLineEdit(editor, comma_separated=True)
         set_help(editor, help_message("scale.segment_length"))
         set_help(line_edit, help_message("scale.segment_length"))
         line_edit.setValidator(QDoubleValidator(0.000001, 1000000.0, 6, line_edit))

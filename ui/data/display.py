@@ -232,7 +232,7 @@ class DataDisplayMixin:
         self.assign_colors_btn = QPushButton(tr("Assign ID colors"))
         self.assign_colors_btn.clicked.connect(self.assign_id_colors)
         self.avoid_colors_check = QCheckBox(tr("Avoid colors below"))
-        self.avoid_colors_edit = QLineEdit()
+        self.avoid_colors_edit = QLineEdit(comma_separated=True)
         self.avoid_colors_edit.setPlaceholderText(tr("#ffffff; 255,255,255"))
         self.pick_avoid_color_btn = QPushButton(tr("Pick from video"))
         self.pick_avoid_color_btn.clicked.connect(self.start_pick_avoid_color)
@@ -377,7 +377,7 @@ class DataDisplayMixin:
             check.toggled.connect(self.refresh_display)
             set_help(check, help_message('display.hud.'+name)+'\n\n'+help_message('display.hud.position'))
             self.hud_checks[name] = check
-            position = QLineEdit(HUD_DEFAULTS[name]['position'])
+            position = QLineEdit(HUD_DEFAULTS[name]['position'], comma_separated=True)
             position.setMinimumWidth(60)
             position.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             self.hud_positions[name] = position.text()
@@ -636,9 +636,14 @@ class DataDisplayMixin:
         canvas_layout.addWidget(self.view_geometry_hint, 2, 0, 1, 5)
         set_help(self.canvas_rectify_check, tr('Select Fixed canvas to rectify a valid 2D scale preview or applied scale. A 1D ruler cannot rectify a plane.'))
         self.canvas_rectify_check.toggled.connect(self.refresh_display)
-        self.canvas_level_check.toggled.connect(self.refresh_display)
+        def rotation_mode_changed(checked, other):
+            if checked:
+                self.set_widget_value_quietly(other, False)
+            self.refresh_display()
+
         canvas_layout.setColumnStretch(4, 1)
-        self.canvas_rotate_check.toggled.connect(self.refresh_display)
+        self.canvas_level_check.toggled.connect(lambda checked: rotation_mode_changed(checked, self.canvas_rotate_check))
+        self.canvas_rotate_check.toggled.connect(lambda checked: rotation_mode_changed(checked, self.canvas_level_check))
         self.canvas_angle_spin.valueChanged.connect(self.refresh_display)
 
         overlay_group = QGroupBox(tr("Overlay renderer"))
@@ -1431,8 +1436,8 @@ class DataDisplayMixin:
             widget.setValue(value)
             widget.setBaseMinimumWidth(42)
             widget.valueChanged.connect(self.refresh_display)
-        ids_edit = QLineEdit()
-        range_edit = QLineEdit(str(self.settings.value(f'display/trail_{which}_frame_ranges', '') or ''))
+        ids_edit = QLineEdit(comma_separated=True)
+        range_edit = QLineEdit(str(self.settings.value(f'display/trail_{which}_frame_ranges', '') or ''), comma_separated=True)
         range_edit.setPlaceholderText(tr('All frames, or 100-300, 500-800'))
         set_help(range_edit, help_message('data.display.trail_frame_ranges'))
         range_edit.editingFinished.connect(self.invalidate_trail_preview_cache)
@@ -1558,7 +1563,7 @@ class DataDisplayMixin:
         if raw.startswith("#"):
             color = QColor(raw)
             return color if color.isValid() else QColor(default)
-        parts = [part.strip() for part in raw.replace(";", ",").split(",") if part.strip()]
+        parts = [part.strip() for part in raw.replace("，", ",").replace(";", ",").split(",") if part.strip()]
         if len(parts) >= 3:
             try:
                 return QColor(max(0, min(255, int(float(parts[0])))), max(0, min(255, int(float(parts[1])))), max(0, min(255, int(float(parts[2])))))
@@ -3027,7 +3032,7 @@ class DataDisplayMixin:
 
     def parse_id_text(self, text: str) -> set[int]:
         ids: set[int] = set()
-        for raw in str(text or "").replace(";", ",").split(","):
+        for raw in str(text or "").replace("，", ",").replace(";", ",").split(","):
             part = raw.strip()
             if not part:
                 continue
@@ -3219,7 +3224,7 @@ class DataDisplayMixin:
                 raw = hex_match.group(1)
                 colors.append((int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16)))
                 continue
-            nums = [safe_int(v.strip(), None) for v in item.split(",")]
+            nums = [safe_int(v.strip(), None) for v in item.replace("，", ",").split(",")]
             if len(nums) >= 3 and all(v is not None for v in nums[:3]):
                 colors.append(tuple(max(0, min(255, int(v))) for v in nums[:3]))
         return colors

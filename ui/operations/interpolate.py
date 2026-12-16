@@ -395,7 +395,7 @@ class OperationsInterpolateMixin:
         dialog.setWindowTitle(tr('Delete interval'))
         layout = QFormLayout(dialog)
         if scope is not None:
-            scope_text = QLineEdit(ranges_to_text(scope[1]))
+            scope_text = QLineEdit(ranges_to_text(scope[1]), comma_separated=True)
             scope_text.setReadOnly(True)
             scope_text.setCursorPosition(0)
             layout.addRow(tr('Range:'), scope_text)

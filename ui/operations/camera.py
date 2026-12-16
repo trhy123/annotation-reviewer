@@ -1890,9 +1890,11 @@ class OperationsCameraMixin:
         self.canvas_rectify_check.setEnabled(plane is not None)
         has_axis = fixed and self.origin_canvas_angle() is not None
         self.canvas_level_check.setEnabled(has_axis)
-        manual = fixed and not (has_axis and self.canvas_level_check.isChecked())
-        self.canvas_rotate_check.setEnabled(manual)
-        self.canvas_angle_spin.setEnabled(manual and self.canvas_rotate_check.isChecked())
+        self.canvas_rotate_check.setEnabled(fixed)
+        if self.canvas_rotate_check.isChecked() and self.canvas_level_check.isChecked():
+            # Older settings could contain both flags. Prefer the usable axis.
+            self.set_widget_value_quietly(self.canvas_rotate_check if has_axis else self.canvas_level_check, False)
+        self.canvas_angle_spin.setEnabled(fixed and self.canvas_rotate_check.isChecked())
         hints = []
         if fixed and not has_axis:
             hints.append(tr('To align, pick +X or +Y in Edit → Markers.'))

@@ -440,6 +440,53 @@ def platform_settings_template_path() -> Path:
     return settings_template_path()
 
 
+_session_settings = None
+
+
+def prepare_session_settings():
+    """Validate before Qt, the renderer or migration can write to a broken INI."""
+    import configparser
+    import tempfile
+    from app.config_issues import report
+    from app.settings import read_postprocess_settings
+    from core.class_catalog import load_class_catalog
+    from inference.inference_config import load_config
+    global SETTINGS_INI_PATH, _session_settings
+    path = SETTINGS_INI_PATH
+    template = platform_settings_template_path()
+    try:
+        _initialize_macos_user_files()
+        if not path.exists() and macos_bundle() is not None:
+            shutil.copyfile(template, path)
+        if not path.read_text(encoding='utf-8-sig').strip():
+            raise ValueError('Empty settings file')
+        load_class_catalog(path, fallback=template)
+        settings = QSettings(str(path), QSettings.Format.IniFormat)
+        settings.allKeys()
+        if settings.status() != QSettings.Status.NoError or not settings.isWritable():
+            raise OSError(f'Cannot use settings file ({settings.status().name})')
+        for key in ('inference/yolo_conf', 'inference/yolo_iou', 'inference/yolo_imgsz',
+                    'inference/yolo_max_det', 'inference/lab/before_seconds', 'inference/lab/after_seconds',
+                    'tracking/match_workers', 'display/pick_before_frames', 'display/pick_after_frames'):
+            if not settings.contains(key):
+                continue
+            parser = float if key.endswith(('_conf', '_iou', '_seconds')) else int
+            try:
+                value = parser(settings.value(key))
+                if not math.isfinite(value) or abs(value) > 2147483647:
+                    raise ValueError('out of range')
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f'{key}: {exc}') from exc
+        saved = read_postprocess_settings(settings)
+        if saved is not None:
+            load_config(saved['preset'], saved)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError, configparser.Error) as exc:
+        report(path, exc)
+        _session_settings = tempfile.TemporaryDirectory(prefix='reviewer-defaults-')
+        SETTINGS_INI_PATH = Path(_session_settings.name) / 'settings.ini'
+        shutil.copyfile(template, SETTINGS_INI_PATH)
+
+
 def ensure_startup_settings(parent=None) -> bool:
     """Locate a missing/unreadable INI before constructing the GUI class catalog."""
     import configparser
@@ -509,7 +556,14 @@ def _initialize_macos_user_files() -> None:
     presets = PROJECT_DIR / "presets_inference"
     bundled_presets = bundled_resources_root() / "presets_inference"
     if not presets.exists() and not (PROJECT_DIR / "presets_detection").is_dir() and bundled_presets.is_dir():
-        shutil.copytree(bundled_presets, presets, ignore=shutil.ignore_patterns("postprocess_schema.json"))
+        from app.config_issues import json_files, report
+        presets.mkdir(exist_ok=True)
+        for path in json_files(bundled_presets):
+            if path.name.casefold() != 'postprocess_schema.json':
+                try:
+                    shutil.copyfile(path, presets / path.name)
+                except OSError as exc:
+                    report(path, exc)
     if SETTINGS_INI_PATH.exists():
         return
     legacy_root = macos_legacy_suite_root()
@@ -556,7 +610,8 @@ def ensure_settings_ini() -> None:
     # Source checkouts keep only platform templates. The compiled release already
     # contains its selected template under the active name ``settings.ini``.
     from app.settings import migrate_annotation_file_settings, migrate_inference_settings, order_settings_ini
-    _initialize_macos_user_files()
+    if _session_settings is None:
+        _initialize_macos_user_files()
     if not SETTINGS_INI_PATH.exists():
         template = platform_settings_template_path()
         if template.is_file():
