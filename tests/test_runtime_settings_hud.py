@@ -196,6 +196,8 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                     w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
                     self.assertEqual(w.slider.camera_keyframes, [1, 8] if state == Qt.CheckState.Checked else [])
                     self.assertEqual(bool(w.canvas.overlay_camera_markers), state != Qt.CheckState.Unchecked)
+                    w.show_calibration_page(w.scale_tab_widget)
+                    self.assertEqual(w.slider.camera_keyframes, [1, 8])
                     w.show_calibration_page(w.camera_tab_widget)
                     self.assertEqual(w.slider.camera_keyframes, [1, 8])
                     self.assertEqual(bool(w.canvas.overlay_camera_markers), state != Qt.CheckState.Unchecked)
@@ -207,6 +209,40 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 self.assertEqual(marker.checkState(), Qt.CheckState.Checked)
             with self.window(path) as w:
                 self.assertEqual(w.camera_motion_marker_check.checkState(), Qt.CheckState.Checked)
+
+    def test_calibration_and_coordinate_frames_are_scoped_and_layered(self):
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder) / 'settings.ini') as w:
+            w.session.set_video_info('sample.mp4', fps=25, total_frames=8, width=200, height=100)
+            w.refresh_bounds()
+            w.camera_motion_keyframes = {2: [(30, 40)]}
+            bars = [{'points': [[10, 20], [90, 20]], 'raw_observations': [{'frame': 2}, {'frame': 6}]}]
+            w.session.working_info_points.update(markers=dict(origin=dict(x=2, y=3, frame=2),
+                                                              custom=dict(x=3, y=4, frame=2)))
+            w.session.working_info_points['marker_types'] = [
+                dict(key='custom', kind='coordinate', name='Custom', style=dict(symbol='★'))]
+            w.show_calibration_page(w.camera_tab_widget)
+            with patch.object(w, 'scale_panel_evidence', return_value=(bars, [], set())):
+                w.update_slider_marks()
+            symbols = w.slider.symbol_layout()
+            self.assertEqual([s.text for s in symbols if s.frame == 2], ['+', '|'])
+            self.assertEqual([s.frame for s in symbols if s.text == '|'], [2, 6])
+            w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+            w.edit_tabs.setCurrentWidget(w.markers_tab_widget)
+            symbols = [s.text for s in w.slider.symbol_layout() if s.frame == 2]
+            self.assertEqual(symbols[0], '★')
+            self.assertIn(symbols[-1], ('⁜', '+'))
+            self.assertNotIn('|', symbols)
+
+    def test_close_returns_to_empty_canvas_without_a_synthetic_hud(self):
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder) / 'settings.ini') as w:
+            w.session.set_video_info('sample.mp4', fps=25, total_frames=8, width=200, height=100)
+            w.show_frame(1, frame_override=np.zeros((100, 200, 3), np.uint8))
+            w.close_current_bout()
+            w.refresh_display()
+            self.assertIsNone(w.canvas.picture_size)
+            self.assertIsNone(w.canvas.metric_plane)
+            self.assertFalse(w.slider.band_layout())
+            self.assertFalse(w.slider.symbol_layout())
 
     def test_scale_calibration_bars_only_appear_in_scale(self):
         with tempfile.TemporaryDirectory() as folder, self.window(Path(folder) / 'settings.ini') as w:

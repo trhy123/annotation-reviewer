@@ -428,6 +428,13 @@ class TrackingInteractiveTests(unittest.TestCase):
         self.window.session.redo()
         self.assertAlmostEqual(self.window.session.frame_rows(4).iloc[0].y, expected[1])
 
+    def test_trail_pick_ignores_stale_ids_during_file_switch(self):
+        self.populate()
+        picker = self.window.tracking_input
+        with patch.object(picker, 'pick_ids', return_value={99}), \
+                patch.object(self.window.session, 'track_rows', return_value=pd.DataFrame()):
+            self.assertEqual(len(picker.pickable_trail_points()), 0)
+
     def test_trail_pick_and_curve_drag_under_expanded_transform(self):
         self.populate()
         self.ctrl.manual_active = False

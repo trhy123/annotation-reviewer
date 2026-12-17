@@ -154,6 +154,20 @@ class ImperfectRulerReviewTests(unittest.TestCase):
         self.assertAlmostEqual(guide[1][0]/guide[1][1], .04)
         self.assertEqual(lines[1]['points'][1], [6., 100.])
 
+    def test_angle_conflict_shows_current_reference_plane_but_cannot_apply(self):
+        from ui.scale_fit import evaluate_scale_draft
+        from core.scale_calibration import RulerAngleConflict
+        w = self.ruler()
+        w.scale_pending_bars.append(dict(id='D', role='direction_only', reference_frame=1,
+                                         points=[[100., 50.], [700., 50.]]))
+        w.scale_pending_constraints = [dict(type='angle', line_a='R', line_b='D', deg=60.)]
+        inputs = w.capture_scale_fit('restricted', w.scale_draft_options, use_draft=True)
+        result = evaluate_scale_draft(inputs)
+        self.assertIsInstance(result.error, RulerAngleConflict)
+        self.assertIsNone(result.calibration)
+        self.assertEqual(result.diagnostic_preview['primary_ruler_id'], 'R')
+        self.assertEqual(result.diagnostic_preview['constraints'][0]['deg'], 60.)
+
     def test_directional_angle_conflict_highlights_both_bars_and_translates(self):
         from app.i18n import install
         from core.scale_calibration import RulerAngleConflict

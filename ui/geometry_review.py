@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QFormLayout, QHBoxLayout, QHea
 
 from app.i18n import bind_text, display_text, join_text, tr
 from ui.geometry_diagnostics import (diagnostic_html, evidence_label, evidence_links, evidence_target,
-                                     geometry_issue_text)
+                                     geometry_issue_text, scale_status_style, validation_only, ruler_warning)
 from ui.help_text import set_help
 from ui.scale_fit import conditional_scale_reasons
 from ui.scale_review_state import SCALE_MODE_KEYS, saved_scale_mode, saved_ruler_highlights, compatible_plane_choices
@@ -327,8 +327,15 @@ class GeometryReviewDialog(QDialog):
                 return  # video repaint must not postpone a pending review forever
             self._scheduled_key = key
             self.confirm_button.setEnabled(False)
-            self.status.setText(tr('Updating review; the active geometry remains in use until a new candidate is ready.'))
+            self.status.setText(tr('Updating'))
             self.pending.start(180)  # debounce typing, dragging and evidence edits
+            if self.preview is not None and self.signature != key and not self.uses_scale_draft():
+                self.preview = None
+                self.summary.clear()
+                self.next_step.hide()
+                self.diagnostics.clear()
+                self.findings.setRowCount(0)
+                self.reviewer.refresh_geometry_review_preview()
 
     def watch_evidence(self):
         if not self.owns_project():
@@ -574,7 +581,7 @@ class GeometryReviewDialog(QDialog):
                 elif draft:
                     if outcome.error is not None:
                         raise outcome.error
-                    proposed = outcome.calibration
+                    proposed = outcome.display_calibration
                     ready = outcome.state in ('accepted', 'conditional')
                     if outcome.notice:
                         details.append(dict(text=tr(outcome.notice), severity='warning'))
@@ -598,7 +605,7 @@ class GeometryReviewDialog(QDialog):
                         self.signature = self.evidence_key()
                     if outcome.error is not None:
                         raise outcome.error
-                    proposed, result = outcome.calibration, outcome.diagnostics
+                    proposed, result = outcome.display_calibration, outcome.diagnostics
                     ready = outcome.state in ('accepted', 'conditional')
                     if ready:
                         conditional_reasons = conditional_scale_reasons(proposed, result['status'])
@@ -650,7 +657,8 @@ class GeometryReviewDialog(QDialog):
                 if details:
                     details[-1] = dict(text=details[-1], severity='error')
                 ready = False
-                self.preview = None
+                proposed = outcome.diagnostic_preview if outcome else None
+                self.preview = dict(calibration=proposed, camera=None, ready=False) if proposed is not None else None
         evidence, _ = w.scale_review_observations()
         displayed = active if mode == 'saved' else proposed
         if isinstance(displayed, dict) and displayed.get('geometry_engine_version') == RULER_PLANE:
@@ -715,8 +723,11 @@ class GeometryReviewDialog(QDialog):
         actions += [target for _, target in self.review_actions]
         self.show_next_step(mode, displayed, evidence, actions, ready)
         saved = w.scale_model_name(active)
-        candidate = w.scale_model_name(proposed) if self.preview else saved
-        self.status.setText(tr('Active: {active} · Main canvas preview: {candidate}', active=saved, candidate=candidate))
+        candidate = w.scale_model_name(displayed)
+        self.status.setText(tr('Main canvas preview: {candidate}', candidate=candidate) if mode != 'saved' else
+                            tr('Applied') + ' · ' + saved)
+        state = outcome.state if outcome else 'applied'
+        self.status.setStyleSheet(scale_status_style(displayed, state, bool(ruler_warning(displayed) or conditional_reasons)))
         if self.preview is not None:
             summary = w.scale_result_message(outcome) if draft else self.preview_summary(ready)
             if isinstance(proposed, dict) and proposed.get('cross_scale_assumption') == 'equal_at_first_tick':
@@ -727,7 +738,7 @@ class GeometryReviewDialog(QDialog):
         elif mode == 'saved':
             self.summary.setText(tr('Choose a model to preview it on the main canvas.'))
         else:
-            self.summary.setText(tr('No candidate preview. The main canvas shows the active geometry. Correct the evidence or select another model.'))
+            self.summary.setText(tr('No current mapping. The canvas shows pixels and the available observations.'))
         self.confirm_button.setEnabled(ready)
         self.advanced_changed()
         w.refresh_geometry_review_preview()
@@ -753,6 +764,7 @@ class GeometryReviewDialog(QDialog):
     def fit_details(self, result):
         self.fit_report = result
         status = result['status']
+        only_missing = validation_only(dict(diagnostics=result))
         details = [dict(text=geometry_issue_text(status), severity='warning' if 'conditional' in status or 'ambiguous' in status else '')]
         candidates = result.get('candidates', {})
         focus = result.get('selected_model') or result.get('requested_model') or self.review_mode()
@@ -775,7 +787,7 @@ class GeometryReviewDialog(QDialog):
                                   rulers=item['cv_n_rulers'], angles=len(item.get('cv_angle_predictions', ()))))
             if name != focus:
                 continue  # Do not paint evidence red for an unselected simpler model.
-            for skipped in item.get('cv_skipped_rulers', []):
+            for skipped in (() if only_missing else item.get('cv_skipped_rulers', [])):
                 if skipped.get('reason') == 'weak_training_design':
                     text = tr('Without {bar}, the remaining measurements are poorly distributed. Add known lengths at other positions and directions.', bar=skipped['ruler_id'])
                 else:
@@ -793,7 +805,9 @@ class GeometryReviewDialog(QDialog):
                     details.append(dict(text=tr('Holding out {ruler} exceeded tolerance by a factor of {ratio}.',
                                       ruler=row['held_out_ruler'], ratio=f"{row['normalized_error']:.3g}"), severity='warning'))
             details.extend(self.constraint_details(item))
-            if name in ('affine', 'homography') and not item['rejection_reasons']:
+            if only_missing:
+                details.append(tr('Full rank. The measurements determine the model, but do not provide an independent check.'))
+            elif name in ('affine', 'homography') and not item['rejection_reasons']:
                 if item.get('residual_redundancy') == 0 or item.get('validation_status') == 'insufficient_validation':
                     if item.get('constraint_count') is not None:
                         details.append(dict(text=tr('{count} scalar constraints for {parameters} metric parameters. Constraint count is not an independent sample count.',

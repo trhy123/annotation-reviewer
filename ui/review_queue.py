@@ -36,10 +36,10 @@ def open_documents(window, annotation=None, video=None, *, manual_track=None, ra
     current=window.session.annotation_path
     if path is not None and (current is None or Path(current).resolve()!=path):
         if not window.confirm_save_if_dirty('opening another annotation file'):return False
-        window.load_annotation(path,metadata_override={},preserve_manual=False,auto_open_video=False)
+        window.load_annotation(path,metadata_override={},preserve_manual=False,auto_open_video=video is None,
+                               paired_video=video)
         if window.session.annotation_path is None or Path(window.session.annotation_path).resolve()!=path:
             raise RuntimeError('Annotation loading did not complete; location was not changed.')
-        if not video:window.auto_open_annotation_video(path,{})
     elif path is not None and not window.finish_tracking():return False
     if video and (window.session.video_path is None or Path(window.session.video_path).resolve()!=video):
         window.load_video(video,refresh=refresh,auto_open_csv=path is None)

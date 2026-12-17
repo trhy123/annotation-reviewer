@@ -637,6 +637,38 @@ class TimelineMixin:
             self._merge_slider_ranges_cache = entry
         return tuple(list(ranges) for ranges in entry[1])
 
+    def scale_placement_frames(self):
+        tabs = getattr(self, 'calibrate_tab_widget', None)
+        if tabs is None or self.command_mode_tabs.currentWidget() is not tabs:
+            return ()
+        frames = set()
+        for bar in self.scale_panel_evidence()[0]:
+            observations = bar.get('raw_observations') or ()
+            actual = {obs['frame'] for obs in observations if obs and obs.get('frame')}
+            frames.update(actual)
+            if not actual and bar.get('placement_frame'):
+                frames.add(bar['placement_frame'])
+        return tuple(sorted(frames))
+
+    def coordinate_placement_marks(self, markers):
+        tab = getattr(self, 'markers_tab_widget', None)
+        if (tab is None or self.command_mode_tabs.currentWidget() is not self.edit_tab_widget
+                or self.edit_tabs.currentWidget() is not tab):
+            return ()
+        from core.markers import clean_marker_style, marker_coordinate
+        from rendering.marker_symbols import SYMBOLS
+        marks = []
+        for row in sorted(markers, key=lambda m: m['key'] == 'origin'):
+            if row['kind'] != 'coordinate':
+                continue
+            point = marker_coordinate(self.session, row['key'])
+            if not point or not point.get('frame'):
+                continue
+            style = clean_marker_style('coordinate', row.get('style') or {})
+            symbol = None if row['key'] == 'origin' else SYMBOLS.get(style['symbol'], style['symbol'])
+            marks.append((int(point['frame']), symbol, QColor(style['fill']).getRgb()[:3]))
+        return tuple(marks)
+
     def update_slider_marks(self) -> None:
         if not hasattr(self, "slider"):
             return
@@ -682,6 +714,8 @@ class TimelineMixin:
             source_ranges=source_ranges,
             overlap_ranges=overlap_ranges,
             merge_candidates=merge_candidates,
+            scale_frames=self.scale_placement_frames(),
+            coordinate_marks=self.coordinate_placement_marks(markers),
             camera_keyframes=sorted(self.camera_motion_keyframes) if self.camera_keyframe_marks_visible() else [],
             binding_ranges=self.binding_slider_ranges(),
             review_ranges=self.binding_review_slider_ranges(),

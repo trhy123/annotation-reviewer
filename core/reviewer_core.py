@@ -645,6 +645,38 @@ class AnnotationSession:
         self._save_generation += 1
         self.dirty = True
 
+    def _delta_available(self) -> bool:
+        return (self._store_revision is not None and not self._full_save_generation
+                and not getattr(self, '_source_provenance_needs_upgrade', False)
+                and not self.metadata.get('export_frame_range') and hasattr(self, 'uid_index'))
+
+    def resume_recovered_save(self) -> None:
+        """Keep the row journal only while it describes the same on-disk revision."""
+        source = self.last_saved_path or self.annotation_path
+        self._recovery_source = source
+        if source and not self.requires_separate_save(source):
+            self.mark_metadata_dirty()
+        else:
+            self.invalidate_incremental_save()
+
+    def requires_separate_save(self, path: str | Path) -> bool:
+        import sqlite3
+        from core.annotation_store import read_save_revision
+        target = Path(path)
+        if not (self.is_geometry_revision_source(target)
+                or self._matches_source(target, getattr(self, '_recovery_source', None))):
+            return False
+        if (not self.last_saved_path or self.last_saved_path.resolve() != target.resolve()
+                or not self._delta_available() or not target.is_file()
+                or (getattr(self, '_prepared_save', False) and self.save_mode != 'delta')):
+            return True
+        try:
+            # The destination picker runs on the GUI thread. A busy store is
+            # not a verified incremental target. The writer rechecks in its transaction.
+            return read_save_revision(target, timeout=0) != self._store_revision
+        except (OSError, ValueError, sqlite3.Error):
+            return True
+
     def prepare_save(
         self,
         output_path: str | Path,
@@ -662,13 +694,7 @@ class AnnotationSession:
         current = self.last_saved_path
         same_store = bool(current and current.resolve() == path.resolve() and path.is_file())
         clone_store = bool(current and current.is_file() and current.resolve() != path.resolve() and not path.exists())
-        delta = bool(
-            (same_store or clone_store) and self._store_revision is not None
-            and not self._full_save_generation and not force_full
-            and not getattr(self, '_source_provenance_needs_upgrade', False)
-            and not self.metadata.get('export_frame_range')
-            and hasattr(self, "uid_index")
-        )
+        delta = (same_store or clone_store) and not force_full and self._delta_available()
         snapshot = copy.copy(self)
         snapshot.compact_save = bool(compact)
         snapshot.save_mode = "delta" if delta else "full"
@@ -2420,6 +2446,10 @@ class AnnotationSession:
     def is_geometry_revision_source(self, path: str | Path) -> bool:
         revision = self.metadata.get('geometry_revision')
         source = revision.get('source') if isinstance(revision, dict) else None
+        return self._matches_source(path, source)
+
+    @staticmethod
+    def _matches_source(path, source) -> bool:
         if not source:
             return False
         target, original = Path(path), Path(source)
@@ -2447,8 +2477,8 @@ class AnnotationSession:
         csv_out = Path(csv_out)
         if csv_out.suffix.lower() not in SQLITE_SUFFIXES:
             csv_out = csv_out.with_suffix(".sqlite")
-        if self.is_geometry_revision_source(csv_out):
-            raise ValueError('Choose a new file for the geometry revision.')
+        if self.requires_separate_save(csv_out):
+            raise ValueError('Incremental save is unavailable for the source. Choose a new filename.')
         if getattr(self, 'store_metadata', {}).get('export_frame_range') is not None and self.is_protected_segment_target(csv_out):
             raise ValueError('Save the selected ranges to a separate file.')
         current_path = self.last_saved_path

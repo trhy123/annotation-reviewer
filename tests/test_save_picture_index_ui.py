@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
+from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QApplication
 from core.annotation_store import load_annotations
 from media.video_pts_index import VideoPtsIndex
@@ -44,6 +45,8 @@ class SavePictureIndexUiTests(unittest.TestCase):
         self.window.recovery_timer.stop()
         self.window.recovery_debounce_timer.stop()
         self.window.close()
+        self.window.deleteLater()
+        QCoreApplication.sendPostedEvents(self.window, QEvent.Type.DeferredDelete)
         self.app.processEvents()
         self.temp.cleanup()
 

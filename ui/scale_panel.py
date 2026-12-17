@@ -320,6 +320,12 @@ class ScalePanelMixin:
                     text = tr('{bar}:P{a}–P{b} · enter the measured length',
                               bar=line['id'], a=segment+1, b=segment+2)
                     menu.addAction(text, lambda checked=False, k=line['id'], i=segment: self.focus_scale_evidence(k, i))
+        from ui.geometry_diagnostics import validation_only
+        current = result.calibration if result else self.current_display_scale_calibration()
+        if validation_only(current):
+            menu.addAction(tr('2D complete')).setEnabled(False)
+            menu.popup(self.scale_guide_btn.mapToGlobal(self.scale_guide_btn.rect().bottomLeft()))
+            return
         if result and needs_independent_bar(result.calibration, result.diagnostics):
             menu.addSection(tr('Keep the existing bars. Add independent measurements.'))
         else:

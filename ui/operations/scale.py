@@ -47,7 +47,7 @@ import math
 import re
 import numpy as np
 from ui.widgets import QLineEdit
-from ui.geometry_diagnostics import evidence_links, holdout_notices, ruler_warning
+from ui.geometry_diagnostics import evidence_links, holdout_notices, ruler_warning, scale_status_style, validation_only
 from ui.scale_review_state import (SCALE_MODE_KEYS, scale_bar_role, saved_scale_mode, saved_ruler_highlights, ruler_color,
                                    scale_click_sigma, scale_absolute_available, scale_selection_target, scale_rank_progress)
 
@@ -244,12 +244,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         return result
 
     def scale_pending_calibration(self) -> Any:
-        if self.scale_edit_active:
-            if self.scale_draft.result is not None:
-                return self.scale_draft.result.calibration
-            if not self.scale_pending_bars and calibration_lines(self.scale_edit_baseline):
-                return None
-        return self.current_committed_scale_calibration()
+        return self.current_display_scale_calibration()
 
     def scale_evidence_signature(self):
         return compact_scale_json(dict(lines=self.scale_pending_bars, constraints=self.scale_pending_constraints,
@@ -651,11 +646,13 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
                 return None
             if dialog.preview is not None and dialog.signature == dialog.evidence_key():
                 return dialog.preview
+            return dict(calibration=None, ready=False)
         if self.scale_edit_active:
-            # Retain a drawable prior candidate while fresh evidence is validated.
-            cal = self.scale_draft.last_valid
-            if cal is not None:
-                return dict(calibration=cal, stale=self.scale_draft.result is None or self.scale_draft.result.calibration is not cal)
+            result = self.scale_draft.result
+            if result is not None:
+                return dict(calibration=result.display_calibration, ready=result.state in ('accepted', 'conditional'))
+            if self.scale_draft.pending:
+                return dict(calibration=None, ready=False)
         return None
 
     def current_display_scale_calibration(self):
@@ -664,6 +661,8 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
 
     def refresh_geometry_review_preview(self):
         self.refresh_scale_bar_overlay()
+        if self._geometry_review_dialog is None and not self.scale_calibration_page_visible():
+            self.update_scale_status_labels()
         if not self._closing:
             self.refresh_display()
 
@@ -692,21 +691,17 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         active = self.current_committed_scale_calibration()
         editing = self.scale_edit_active
         result = self.scale_draft.result if editing else None
-        preview = result.calibration if result else None
+        preview = result.display_calibration if result else None
         if result:
             state = tr('Preview') if self._scale_drag_active and result.state in ('accepted', 'conditional') else tr('Choose model' if result.state == 'choice' else result.state.capitalize())
             calibration = preview
             message = self.scale_result_message(result) if result.state != 'accepted' else ''
-            if result.state not in ('accepted', 'conditional') and self.scale_draft.last_valid is not None:
-                message = join_text(' · ', [message, tr('Last valid preview')])
         elif editing and self.scale_draft.pending:
-            state = tr('Updating')
-            calibration = self.scale_draft.last_valid or active
-            message = tr('Last valid preview' if self.scale_draft.last_valid is not None else 'Applied geometry')
+            state, calibration, message = tr('Updating'), None, ''
         else:
             state, calibration, message = tr('Applied'), active, ''
             if not editing and (review := self.preview_geometry()) is not None:
-                message = tr('Canvas preview: {model}', model=self.scale_model_name(review.get('calibration')))
+                state, calibration = tr('Preview'), review['calibration']
         model = self.scale_model_name(calibration)
         actual_type = calibration_type(calibration)
         is_1d = actual_type == 'ruler_1d'
@@ -723,9 +718,9 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         conflict = result is not None and result.state == 'conflict'
         if conflict:
             title = join_text(' · ', [state, message])
-            summary = join_text(' · ', [title, tr('Showing applied scale' if active is not None else 'No valid grid')])
+            summary = join_text(' · ', [title, tr('Diagnostic preview' if calibration is not None else 'No valid grid')])
         warning = ruler_warning(calibration) if not editing or result is not None else None
-        notices = holdout_notices(calibration)
+        notices = [] if validation_only(calibration) else holdout_notices(calibration)
         if notices and (result is None or result.state in ('conditional', 'accepted')):
             summary = join_text(' · ', [state, *notices, model, counts])
         if warning and (not message or notices):
@@ -739,10 +734,12 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
                                        absolute=absolute, affine=affine, homography=homography))
         set_help(self.scale_rank_label, tr('Ranks describe the current independent metric constraints; full rank is not proof of accuracy. A complete simpler model does not need the rank of a more complex model.'))
         if not editing:
-            # Do not display a previously cancelled draft's intent in grey.
-            self.set_scale_field_text(active)
+            self.set_scale_field_text(calibration)
+            selected = self._geometry_review_dialog.review_mode() if review is not None else None
+            if selected not in SCALE_MODE_KEYS:
+                selected = saved_scale_mode(active)
             with QSignalBlocker(self.scale_model_combo):
-                self.scale_model_combo.setCurrentIndex(self.scale_model_combo.findData(saved_scale_mode(active)))
+                self.scale_model_combo.setCurrentIndex(self.scale_model_combo.findData(selected))
         tips = [title, *notices, counts, self.scale_rank_label.text()]
         if editing and result and (conflict or notices or warning or result.state == 'incomplete'):
             missing = next((f"{bar['id']}:P{i+1}–P{i+2}" for bar in bars
@@ -775,8 +772,10 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             if frame is not None:
                 tips.append(help_message('operations.scale.line_frame', v0=line.get('id', f'L{i}'), v1=frame))
         set_help(self.scale_need_label, join_text('\n', tips))
-        self.scale_need_label.setStyleSheet('color: #ef5350;' if result and result.state == 'conflict' else
-                                           'color: #d19b37;' if notices or warning or result and result.state in ('conditional', 'incomplete', 'choice') else '')
+        status = result.state if result else 'pending' if editing and self.scale_draft.pending else 'applied'
+        if not editing and (review := self.preview_geometry()) is not None and not review.get('ready'):
+            status = 'incomplete'
+        self.scale_need_label.setStyleSheet(scale_status_style(calibration, status, bool(notices or warning)))
         self.scale_model_combo.setResolution('Auto', self.scale_auto_label(calibration, result))
         can_apply = (not editing or result is not None and result.state in ('accepted', 'conditional')
                      or not self.scale_draft.pending and result is None
@@ -854,12 +853,12 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             self.offer_suggested_bar(baseline)
 
     def finish_scale_edit_ui(self) -> None:
-        self._scale_rectify_preview = None
         self._suggested_bar = None
         self._suggestion_drag = None
         self.scale_model_combo.setEnabled(False)
         self.scale_draft.clear()
         self._scale_drag_active = False
+        self._scale_drag_plane = None
         self._scale_tick_fits = {}
         self.scale_draw_btn.setChecked(False)
         self.close_scale_segment_editor()
@@ -868,6 +867,8 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         self.scale_edit_baseline = None
         self.scale_pending_bars = []
         self.scale_pending_constraints = []
+        self.slider.scale_frames = self.scale_placement_frames()
+        self.slider.update()
         self.scale_selected_point = None
         self.scale_selected_lines = []
         self.scale_text_user_dirty = False
@@ -890,8 +891,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         if not self.scale_edit_active:
             return
         self.finish_scale_edit_ui()
-        if self.canvas_rectify_check.isChecked() and self.camera_canvas_mode() == 'fixed_canvas':
-            self.refresh_display()
+        self.refresh_display()
         dialog = getattr(self, '_geometry_review_dialog', None)
         if dialog is not None and dialog.owns_project():
             dialog.select_model('saved')
@@ -1202,6 +1202,8 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         self._scale_drag_was_selected = self.scale_selected_point == key
         self._scale_drag_moved = False
         self._scale_drag_start_source = (float(source_x),float(source_y))
+        # Keep the pointer in the same source picture until release, even while the grid updates.
+        self._scale_drag_plane = self.rectified_scale()
         self._scale_drag_active = True
         self.scale_selected_point = key
         self.scale_selected_lines = []
@@ -1236,6 +1238,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
                     source_point=(float(source_x), float(source_y)),
                 )
         self._scale_drag_active = False
+        self._scale_drag_plane = None
         self._scale_drag_preview_timer.stop()
         if moved:
             # Dropping a middle point near either adjacent point is equivalent
@@ -2030,7 +2033,9 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             return
         review = self.preview_geometry()
         show_grid = self.metric_grid_check.isChecked() or review is not None
-        if not (show_grid or self.axis_check.isChecked() or self._marker_origin_preview):
+        if not (show_grid or self.axis_check.isChecked() or self._marker_origin_preview) or (
+                self.canvas.picture_size is None and not self.session.video_path and not self.session.annotation_path
+                and not self.scale_edit_active and review is None and self.session.scale_calibration is None):
             self.canvas.set_metric_overlay(None)
             return
         calibration = self.current_display_scale_calibration()
@@ -2107,7 +2112,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         return None
 
     def refresh_scale_bar_overlay(self, *, interactive: bool = False) -> None:
-        if not hasattr(self, "canvas"):
+        if not hasattr(self, "canvas") or getattr(self, '_installing_annotation', False):
             return
         review_dialog = getattr(self, '_geometry_review_dialog', None)
         reviewing = review_dialog is not None and review_dialog.owns_project()
@@ -2141,7 +2146,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             return
         if self.scale_edit_active:
             result = self.scale_draft.result
-            calibration = result.calibration if result else None
+            calibration = result.display_calibration if result else None
             diagnostics = result.diagnostics if result else {}
             lines = self.scale_pending_bars if interactive else copy.deepcopy(self.scale_pending_bars)
             constraints = [] if interactive else copy.deepcopy(self.scale_pending_constraints)
@@ -2152,9 +2157,10 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         else:
             calibration = self.current_display_scale_calibration()
             diagnostics = calibration.get('diagnostics', {}) if isinstance(calibration, dict) else {}
-            lines = calibration_lines(calibration)
-            constraints = calibration_constraints(calibration)
-            extra = calibration.get('excluded_lines', []) if isinstance(calibration, dict) else []
+            evidence = self.current_committed_scale_calibration() if reviewing and calibration is None else calibration
+            lines = calibration_lines(evidence)
+            constraints = calibration_constraints(evidence)
+            extra = evidence.get('excluded_lines', []) if isinstance(evidence, dict) else []
             lines.extend(copy.deepcopy(extra))
             excluded = {str(line['id']) for line in extra}
             space = str(calibration.get("space", "source") if isinstance(calibration, dict) else "source")

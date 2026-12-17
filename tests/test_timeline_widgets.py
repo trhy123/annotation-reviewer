@@ -173,26 +173,39 @@ class SeekSliderReviewRangeTests(unittest.TestCase):
 
 class SeekSliderPickingTests(unittest.TestCase):
 
-    def test_narrow_band_geometry_preserves_gaps_joins_and_one_frame_overlaps(self):
-        self.slider.setRange(1,1000000)
-        cases=[([(10000,10010),(10012,10020)],'gap'),
-               ([(10000,10010),(10011,10020)],'join'),
-               ([(10000,10010),(10010,10020)],'overlap')]
-        for ranges,relation in cases:
-            self.marks(id_segments=[(*r,(180,50,50)) for r in ranges])
-            a,b=self.slider.band_layout()
-            self.assertGreaterEqual(a.x2-a.x1,3-1e-6)
-            self.assertGreaterEqual(b.x2-b.x1,3-1e-6)
-            if relation=='gap':self.assertGreaterEqual(b.x1-a.x2,2-1e-6)
-            elif relation=='join':self.assertAlmostEqual(a.x2,b.x1)
-            else:self.assertGreaterEqual(min(a.x2,b.x2)-max(a.x1,b.x1),4-1e-6)
-            self.assertEqual(a.color.alpha(),153)
-        self.marks(overlap_ranges=[(10000,10000)])
-        red=self.slider.band_layout()[0];self.assertGreaterEqual(red.x2-red.x1,6-1e-6)
-        self.marks(target_ranges=[(100000,400000)])
-        band=self.slider.band_layout()[0]
-        self.assertAlmostEqual(band.x1,(self.slider.x_for_frame(99999)+self.slider.x_for_frame(100000))/2)
-        self.assertAlmostEqual(band.x2,(self.slider.x_for_frame(400000)+self.slider.x_for_frame(400001))/2)
+    def test_dense_bands_keep_frame_edges_and_group_nearby_id_labels(self):
+        self.slider.setRange(1, 100000)
+        spans = [(i, i + 3, (40, 210, 80), '271', (120, 100, 180)) for i in range(10000, 12000, 7)]
+        self.marks(merge_id_segments=spans)
+        bands = self.slider.band_layout()
+        self.assertEqual(len(bands), len(spans))
+        for band in bands:
+            self.assertAlmostEqual(band.x1, (self.slider.x_for_frame(band.first-1)+self.slider.x_for_frame(band.first))/2)
+            self.assertAlmostEqual(band.x2, (self.slider.x_for_frame(band.last)+self.slider.x_for_frame(band.last+1))/2)
+        self.assertEqual(sum(bool(b.label) for b in bands), 1)
+        self.assertTrue(any(b.fragmented for b in bands))
+        self.marks(merge_id_segments=spans + [(90000, 91000, *spans[0][2:])])
+        self.assertEqual(sum(bool(b.label) for b in self.slider.band_layout()), 2)
+
+    def test_interleaved_id_labels_group_without_changing_any_range(self):
+        self.slider.setRange(1, 10000)
+        spans = [(i, i + 1, (40, 210, 80), str(271+i%2), (100, 110, 180)) for i in range(1000, 1220, 5)]
+        self.marks(merge_id_segments=spans)
+        bands = self.slider.band_layout()
+        self.assertEqual([(b.first, b.last) for b in bands], [s[:2] for s in spans])
+        self.assertCountEqual([b.label for b in bands if b.label], ['271', '272'])
+
+    def test_small_gap_uses_only_inside_edges_and_overlap_keeps_its_true_width(self):
+        self.slider.setRange(1, 10000)
+        self.marks(id_ranges=[(1000,1200), (1202,1450)])
+        a,b = self.slider.band_layout()
+        self.assertGreaterEqual(b.x1-a.x2, 1.99)
+        self.assertAlmostEqual(a.x1,(self.slider.x_for_frame(999)+self.slider.x_for_frame(1000))/2)
+        self.assertAlmostEqual(b.x2,(self.slider.x_for_frame(1450)+self.slider.x_for_frame(1451))/2)
+        self.marks(overlap_ranges=[(1200,1200)])
+        band = self.slider.band_layout()[0]
+        self.assertAlmostEqual((band.x1+band.x2)/2, self.slider.x_for_frame(1200))
+        self.assertLess(band.x2-band.x1, 1.)
 
     def test_selection_color_contrast_tracks_theme_without_changing_alpha_or_ranges(self):
         from PySide6.QtGui import QPalette
@@ -339,7 +352,8 @@ class SeekSliderPickingTests(unittest.TestCase):
         self.slider.set_extra_bands([([(200, 200)], (20, 30, 40), 10),
                                      ([(400, 500)], (0, 0, 0), 15),
                                      ([(450, 460)], (255, 40, 40), 20)])
-        self.assertEqual(self.slider.mark_frame_at(self.point(200, 36)+QPointF(.8, 0)), 200)
+        self.assertEqual(self.slider.mark_frame_at(self.point(200, 36)), 200)
+        self.assertEqual(self.slider.mark_frame_at(self.point(200, 36)+QPointF(.8, 0)), 201)
         self.assertEqual(self.slider.mark_frame_at(self.point(450, 41)), 450)
         self.assertEqual(self.slider.mark_frame_at(self.point(455, 46)), 455)
         self.assertEqual(self.slider.mark_frame_at(self.point(650, 40)), 650)

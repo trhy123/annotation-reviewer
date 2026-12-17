@@ -25,6 +25,8 @@ class Frame_PresenterMixin:
         frame_override: np.ndarray | None = None,
         force_gl_video: bool = False,
     ) -> None:
+        if getattr(self, '_installing_annotation', False):
+            return
         preview = self.preview_geometry()
         previous = getattr(self, '_display_geometry_review', None)
         self._display_geometry_review = preview

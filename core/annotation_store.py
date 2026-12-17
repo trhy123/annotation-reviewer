@@ -115,8 +115,8 @@ def read_connection(path, *, timeout=30):
 
 
 @contextlib.contextmanager
-def reader(path):
-    db = read_connection(path)
+def reader(path, *, timeout=30):
+    db = read_connection(path, timeout=timeout)
     try:
         db.execute('BEGIN')
         if db.execute('PRAGMA application_id').fetchone()[0] != APPLICATION_ID:
@@ -142,8 +142,8 @@ def metadata(path):
         return values
 
 
-def read_save_revision(path):
-    with reader(path) as db:
+def read_save_revision(path, *, timeout=30):
+    with reader(path, timeout=timeout) as db:
         row = db.execute("SELECT value FROM metadata WHERE key='save_revision'").fetchone()
         return int(json.loads(row[0])) if row else 0
 

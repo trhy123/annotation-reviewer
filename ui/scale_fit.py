@@ -6,12 +6,13 @@ import math
 
 import numpy as np
 
+from ui.geometry_diagnostics import validation_only
 from core.camera_geometry import (CANVAS_PADDING_PX, TrailCameraMotion, inverse_camera_matrices, projection_domain_mask,
                                   saved_camera_motion, transform_points_homography)
-from core.scale_calibration import (RulerAngleConflict, RulerLengthConflict, RulerObservationError,
+from core.scale_calibration import (RulerAngleConflict, RulerLengthConflict, RulerObservationError, UNIFORM_SCALE,
                                     _matrix_jacobian_px_to_cm, _same_projection_branch,
                                     calibration_type, calibration_diagnostics_from_parts, declared_uniform_scale,
-                                    line_length_observations,
+                                    line_length_observations, normalize_calibration,
                                     fit_directional_scale, fit_planar_calibration, fixed_local_field,
                                     parallel_ruler_reference, prepare_ruler_evidence, ruler_line_calibration,
                                     unreviewed_scale_evidence, saved_scale_review_reasons)
@@ -163,6 +164,13 @@ def solve_scale_snapshot(inputs, rect):
         if mode != 'restricted' and (primary is None or mode in ('affine', 'homography')
                                      or mode == 'auto' and active_angles and options.get('cross_axis_equal_first_tick')):
             result = fit_planar_calibration(lines, active_angles, pixel_corners=corners, requested=mode, **settings)
+            if result['status'] == 'complex_model_needs_independent_validation':
+                # Auto has ruled out divergent predictions. Request a complete fit for
+                # its preferred plane when only the independent check is missing.
+                candidate = next(name for name, fit in result['candidates'].items() if not fit['rejection_reasons'])
+                if validation_only(dict(type=candidate, diagnostics=result)):
+                    result = fit_planar_calibration(lines, active_angles, pixel_corners=corners,
+                                                    requested=candidate, **settings)
             cal = result['calibration']
             if cal is not None:
                 cal['fit_tolerances'] = settings
@@ -178,12 +186,23 @@ def solve_scale_snapshot(inputs, rect):
                 cross = dict(cross_direction_px=(math.cos(angle), math.sin(angle)),
                     cross_scale_px_per_cm=float(options['scale']),
                     cross_scale_reference_px=tuple(map(float, options['reference'].split(','))))
-            cal, selected = fit_directional_scale(lines, measured, active_angles, pixel_corners=corners,
-                requested=mode, reverse=reverse, cross=cross, click_sigma_px=settings['click_sigma_px'],
-                length_rel_tol=settings['length_rel_tol'], angle_deg_tol=settings['angle_deg_tol'])
+            fit_options = dict(pixel_corners=corners, requested=mode, reverse=reverse, cross=cross,
+                               click_sigma_px=settings['click_sigma_px'], length_rel_tol=settings['length_rel_tol'],
+                               angle_deg_tol=settings['angle_deg_tol'])
+            conflict = None
+            try:
+                cal, selected = fit_directional_scale(lines, measured, active_angles, **fit_options)
+            except (RulerAngleConflict, RulerLengthConflict) as exc:
+                # These checks follow the primary ruler fit. Reconstruct that same plane for display only.
+                conflict = exc
+                cal, selected = fit_directional_scale([primary], [primary], [], **fit_options)
+                cal.update(lines=lines, constraints=active_angles)
             cal['cross_scale_basis'] = basis
             if selected == 'restricted' and inputs.axis_reference is not None:
                 cal = orient_restricted_plane(cal, inputs.axis_reference)
+            if conflict is not None:
+                cal['camera_geometry_fingerprint'] = inputs.camera_fingerprint
+                return None, dict(status=str(conflict), error=conflict, diagnostic_preview=cal)
             result = dict(status=cal['diagnostics']['fit_status'], selected_mode=selected)
             if inputs.provenance:
                 cal.update(inputs.provenance)
@@ -228,9 +247,36 @@ class ScaleFitOutcome:
     area: tuple | None = None
     notice: str = ''
     error: Exception | None = None
+    diagnostic_preview: dict | None = None
+
+    @property
+    def display_calibration(self):
+        return self.diagnostic_preview if self.diagnostic_preview is not None else self.calibration
+
+
+def diagnostic_plane(inputs, report):
+    """Expose a finite trial matrix for drawing only. Never promote it to a saved fit."""
+    from ui.scale_review_state import compatible_plane_choices
+    candidates = report.get('candidates') or {}
+    mode = inputs.mode
+    if mode == 'auto':
+        choices = compatible_plane_choices(report)
+        mode = next(iter(choices), None) or next((name for name in ('homography', 'affine', 'uniform')
+                    if candidates.get(name, {}).get('matrix_px_to_cm') is not None), None)
+    matrix = candidates.get(mode, {}).get('matrix_px_to_cm')
+    if matrix is None or not np.isfinite(matrix).all() or abs(np.linalg.det(matrix)) <= 1e-15:
+        return None
+    data = dict(type=mode, matrix_px_to_cm=matrix, lines=list(inputs.lines), constraints=list(inputs.constraints),
+                measurement_roi_px=report['measurement_roi_px'], camera_geometry_fingerprint=inputs.camera_fingerprint,
+                diagnostics=dict(report, selected_model=mode))
+    if mode == 'uniform':
+        data.update(geometry_engine_version=UNIFORM_SCALE, mean=1 / matrix[0][0])
+    return normalize_calibration(data)
 
 
 def conditional_scale_reasons(calibration, status):
+    if validation_only(calibration):
+        return []
     reasons = saved_scale_review_reasons(calibration)
     if not reasons and any(word in status for word in ('conditional', 'ambiguous', 'exploratory')):
         return [status]
@@ -247,6 +293,9 @@ def evaluate_scale_draft(inputs):
             notice = 'Requested area unavailable. Check the reference image bounds before applying.'
     try:
         cal, result = solve_scale_snapshot(inputs, rect)
+        if error := result.get('error'):
+            return ScaleFitOutcome(None, dict(status=str(error)), 'conflict', rect, notice, error,
+                                   diagnostic_preview=result['diagnostic_preview'])
         if error := result.get('ruler_observation_error'):
             raise RulerObservationError(error['ruler_id'], error['point_index'],
                                         error['along_px'], error['off_line_px'], error['limit_px'])
@@ -266,7 +315,8 @@ def evaluate_scale_draft(inputs):
     else:
         # The explicit first-tick assumption completes the requested 2-D model.
         state = 'accepted'
-    return ScaleFitOutcome(cal, result, state, rect, notice)
+    preview = diagnostic_plane(inputs, result) if cal is None else None
+    return ScaleFitOutcome(cal, result, state, rect, notice, diagnostic_preview=preview)
 
 
 def scale_fit_error(exc, rect=None, notice=''):

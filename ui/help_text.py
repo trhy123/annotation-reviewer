@@ -1,6 +1,7 @@
 """English control help shared by the assembled pages. Keys are widget attributes."""
 from app.i18n import tr, bind_text, bind_item_text, bound_text, join_text
 from PySide6.QtCore import Qt, QObject, QEvent
+from shiboken6 import createdByPython
 from PySide6.QtWidgets import (QWidget, QLayout, QLabel, QLineEdit, QComboBox, QAbstractSpinBox, QAbstractItemView, QListView,
                               QAbstractButton, QCheckBox, QGridLayout, QFormLayout,
                               QBoxLayout, QStackedWidget, QToolTip)
@@ -79,10 +80,10 @@ def set_help(widget, text):
 
 def bind_label_help(root):
     """Connect adjacent label/input groups in the existing layouts; never change geometry."""
-    # Keep the live layouts owned by this window. Qt layout items also wrap
-    # spacers and private controls, especially when a window is reopened.
+    # Qt can replace private popup and status-bar spacers without notifying
+    # Python. Only walk the layouts where the application placed labels.
     layouts = {owner: layout for layout in root.findChildren(QLayout)
-               if isinstance(owner := layout.parent(), QWidget)}
+               if createdByPython(layout) and isinstance(owner := layout.parent(), QWidget)}
     def descriptions(widget):
         if not isinstance(widget, QWidget):
             return []
@@ -383,6 +384,8 @@ WINDOW_HELP = {
     'zoom_out_btn': 'Zoom the video view out without changing annotation coordinates.',
     'zoom_in_btn': 'Zoom the video view in without changing annotation coordinates.',
     'zoom_reset_btn': 'Reset video zoom and pan.',
+    'canvas_angle_spin': 'Rotate the fixed canvas clockwise for display. Source pixels and measurement axes stay unchanged.',
+    'time_review_btn': 'Review video timing and track coverage in the analysis window.',
     'open_files_btn': 'Choose an input action: bout list, video, annotations or manual trajectory.',
     'save_current_btn': 'Save changes to the current SQLite file (Ctrl+S). When target-segment output is checked, reviewed annotations are limited to Start–End inclusively. Imported CSV annotations first need a SQLite destination.',
     'save_btn': 'Save as a new SQLite project, export legacy CSV, or export a registered metric CSV (Ctrl+Shift+S). Registered output records the Scale evidence and row validity. CSV export keeps the current working file.',

@@ -34,6 +34,39 @@ def geometry_issue_text(code):
     return tr(code)
 
 
+def validation_only(calibration):
+    """The selected plane is usable. Only the independent check is missing."""
+    if not isinstance(calibration, dict):
+        return False
+    diag = calibration.get('diagnostics') or {}
+    name = diag.get('selected_model') or calibration.get('type')
+    fit = (diag.get('candidates') or {}).get(name) or diag
+    if (name not in ('uniform', 'affine', 'homography') or not fit.get('required_rank')
+            or fit.get('rank') != fit['required_rank'] or fit.get('domain_valid') is not True
+            or fit.get('rejection_reasons') or fit.get('cv_invalid_holdouts') or fit.get('cv_invalid_rulers')
+            or fit.get('cv_uncertain_rulers') or ruler_warning(calibration)):
+        return False
+    reasons = set(diag.get('review_reasons', ())) | set(fit.get('review_reasons', ()))
+    return (not reasons - {'some_rulers_not_independently_validated'}
+            and (fit.get('validation_status') == 'insufficient_validation' or bool(fit.get('cv_skipped_rulers')))
+            and all(row.get('reason') == 'insufficient_training_constraints'
+                    for row in fit.get('cv_skipped_rulers', ())))
+
+
+def scale_status_style(calibration, state, warning=False):
+    if state == 'conflict':
+        return 'color: #ef5350;'
+    if warning or state in ('conditional', 'incomplete', 'choice'):
+        return 'color: #d19b37;'
+    if calibration is None or state == 'pending':
+        return ''
+    from PySide6.QtGui import QGuiApplication, QPalette
+    dark = QGuiApplication.palette().color(QPalette.Window).lightness() < 128
+    if validation_only(calibration):
+        return 'color: #82ccff;' if dark else 'color: #247cb5;'
+    return 'color: #67d791;' if dark else 'color: #188346;'
+
+
 def holdout_notices(calibration):
     """Identify the omitted observations, separately from residual errors."""
     if not isinstance(calibration, dict):

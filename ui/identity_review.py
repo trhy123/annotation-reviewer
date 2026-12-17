@@ -289,7 +289,7 @@ def build_swap_panel(w, layout):
     w.range_edit.textEdited.connect(w.identity_review.refresh_source_table)
     w.edit_tabs.currentChanged.connect(w.identity_review.mini_tab_changed)
     w.command_mode_tabs.currentChanged.connect(w.identity_review.mini_tab_changed)
-    w.tabs.tabBar().tabBarClicked.connect(w.identity_review.mini_tab_changed)
+    w.tabs.tabBarClicked.connect(w.identity_review.mini_tab_changed)
     for which, fields in w.swap_field_edits.items():
         for name,edit in fields.items():
             edit.setAlignment(Qt.AlignCenter);edit.setMinimumWidth(35)

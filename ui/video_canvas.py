@@ -385,7 +385,7 @@ class _VideoCanvasMixin:
             self.promote_mpv_staging(token, request_update=False)
         # Queuing this avoids changing MainWindow state re-entrantly during
         # QOpenGLWidget.paintGL().
-        QTimer.singleShot(0, lambda: self.mpvFrameStaged.emit(serial, token))
+        QTimer.singleShot(0, self, lambda: self.mpvFrameStaged.emit(serial, token))
         return True
 
     def promote_mpv_staging(self, token: int, *, request_update: bool = True) -> bool:

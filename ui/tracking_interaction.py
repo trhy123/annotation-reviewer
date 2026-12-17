@@ -281,12 +281,16 @@ class TrackingCanvasInteraction(QObject):
             for track_id in sorted(ids):
                 if preview:
                     rows = track_rows(lab, self.preview_pick_keys[track_id])
+                    if rows.empty:
+                        continue
                     values = rows[['frame', 'x', 'y']].dropna().drop_duplicates('frame').to_numpy(float)
                 elif ctrl.buffer and track_id == ctrl.buffer.track_id:
                     rows = ctrl.buffer.merged_rows()
                     values = np.asarray([(f, r['x'], r['y']) for f, r in rows.items()], dtype=float).reshape(-1, 3)
                 else:
                     rows = window.session.track_rows(track_id)
+                    if rows.empty:
+                        continue
                     values = rows[['frame', 'x', 'y']].dropna().drop_duplicates('frame').to_numpy(float)
                 if len(values):
                     batches.append(np.column_stack((np.full(len(values), track_id), values)))

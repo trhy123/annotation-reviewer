@@ -46,7 +46,18 @@ def test_model_choice_prefers_validation_not_minimum_training_residual():
     assert outcome.state=='choice' and outcome.calibration is None
 
 
-def test_minimal_valid_manual_fit_requires_conditional_confirmation():
+def test_rejected_uniform_trial_uses_its_matrix_without_refitting_the_bars():
+    lines = (dict(id='L1', points=[[0, 0], [200, 0]], segments_cm=[10.]),
+             dict(id='L2', points=[[0, 0], [0, 200]], segments_cm=[16.]))
+    options = dict(direction=0, length_rel_tol=.01, angle_deg_tol=.5, click_sigma_px=1.,
+                   model_disagreement_rel=.01, area_policy='canvas')
+    result = evaluate_scale_draft(ScaleFitInputs('uniform', options, lines, (), (), 'x', {}, (0, 0, 200, 200)))
+    assert result.state == 'conflict' and result.calibration is None
+    expected = result.diagnostics['candidates']['uniform']['matrix_px_to_cm']
+    np.testing.assert_allclose(result.display_calibration['matrix_px_to_cm'], expected)
+
+
+def test_missing_rank_and_domain_cannot_bypass_conditional_confirmation():
     inp=SimpleNamespace(area=(0,0,100,100),coverage=None,mode='homography')
     cal=dict(type='homography',diagnostics=dict(validation_level='conditional_minimum_constraints'))
     with patch('ui.scale_fit.solve_scale_snapshot',return_value=(cal,dict(status='constraints_compatible'))), \

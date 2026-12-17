@@ -106,7 +106,7 @@ Direction bars legitimately lack length: they provide angular rather than absolu
 
 Distribute measured rulers, direction bars and independent physical angles across the study region. Auto compares compatible models live. Explicitly select Affine or Homography when the experimental design justifies it. A manual choice is retained; reasonable noise is jointly fitted. Diagnose conditional candidates, conflicts, missing rank and invalid domains as described in §9.5.
 
-Independent validation omits each named bar and its constraints in turn and predicts its measurements from the remaining evidence. Missing constraints, an unavailable prediction or an unstable prediction do not establish that the named bar was misplaced. Compare fitted residuals and held-out predictions in Review Scale.
+Independent validation omits one bar and its constraints at a time, then uses the remaining measurements to predict that bar. A full-rank fit that passes all other checks can be applied directly when omission leaves too few constraints. See **Review Scale → Advanced** for details. If predictions are possible but unstable, compare the measurements, point positions and predictions.
 
 ## 9.4 All seven choices: scope, evidence and equations
 
@@ -130,7 +130,7 @@ Auto has no separate coordinate equation. It validates points and complete inter
 
 - For complete single/parallel rulers, fit the longitudinal relation first. Constant scale selects Uniform; a supported gradient selects Ruler-based 2D. Other parallel rulers must be compatible.
 - With independent planar evidence, compare Uniform, Affine and Homography using residuals, rank, domain and validation. Prefer a simpler acceptable model when ROI distance/local-scale predictions agree. Material disagreement is model ambiguity, not something a grid can resolve by itself.
-- Complex models without independent validation require review. An explicitly requested Homography stays Homography; the application must not silently substitute Affine or Local field.
+- When Auto requests a model choice, use the recorded plane and measured lengths to decide. An explicit Homography selection keeps that model.
 
 ### 9.4.2 Confirming first-tick equal cross scale
 
@@ -221,12 +221,13 @@ The panel and **Review Scale** share a draft. Auto shows the resolved model in p
 
 | Status | Meaning | Action |
 |---|---|---|
-| Accepted | Valid mapping, compatible evidence and sufficient quality for the selected model | Apply; ordinary compatible batch candidates can be automatic |
-| Conditional | Valid mapping with limited independent validation or a specific plausible discrepancy | Inspect the concrete reason and explicitly accept the current candidate |
+| Accepted (green) | The selected model meets the calibration requirements | Apply directly |
+| Accepted (light blue) | Full rank with insufficient evidence for an independent check only | Apply directly. See Advanced for details |
+| Conditional (yellow) | A usable mapping with a specific discrepancy or unstable independent predictions | Inspect the highlighted measurements and conditions before confirming |
 | Conflict | Substantially incompatible declared evidence | Locate and verify observations, uncertainty and reference binding; ordinary acceptance cannot bypass it |
 | Incomplete / Invalid | Missing required evidence, rank deficiency, degeneracy or invalid projection/domain | Supply evidence or correct the choice/domain; no complete-model commitment |
 
-Updating indicates a pending calculation. The canvas uses the same calibration preview across tabs. When evidence is incomplete, the panel identifies any retained valid preview. Grid style and opacity follow Display settings. Apply requires a validated candidate matching the current evidence.
+Updating indicates a pending fit. The picture, grid and scale readout follow the same draft across tabs. When measurements conflict, a drawable trial mapping remains visible for comparison with physical marks. If no mapping can be drawn, the canvas shows pixels and available observations. Previewing does not change saved annotations. Only a fit that passes the checks can be applied. Grid style and opacity follow Display settings.
 
 Outside editing, Review Scale initially displays the saved active model without refitting. When Auto finds multiple compatible models with material prediction differences, it requests an explicit choice and recommends compatible models with independent validation and simpler structure first; this is not an automatic commitment.
 
@@ -238,8 +239,8 @@ Use **Guide** next to Review Scale for the complete list of measurements and pro
 
 - **Missing length.** Select the interval and enter the measured length. Use a direction bar for angle evidence alone. Affine requires rank 3 and Homography rank 5. Repeating evidence at the same position and orientation may leave the rank unchanged.
 - **Interval or angle outside tolerance.** The menu identifies the constraint and shows the input, fitted or independently predicted value and available tolerance. Select the entry to locate it. Check source ticks, coplanarity, placement frames and camera compensation. Where the constraints determine a correction, dashed guides indicate proposed ticks or angle directions. A length alone cannot identify which endpoint to move. Never substitute predictions for measurements.
-- **Insufficient constraints or unstable prediction after omission.** Each check leaves out one bar and its associated constraints and attempts to predict it from the remainder. Insufficient evidence leaves the model undetermined. Unstable predictions are sensitive to point errors. A listed bar can still be correct. Keep it and add independent measured lengths at different locations or orientations, then check the status again.
-- **Additional bars.** When omitting one bar weakens validation, a green dashed line suggests where to find another known length. Guide prioritizes directions absent from the measured bars, then positions away from parallel bars. With two diagonals and a central vertical bar, look for a known width and a vertical length away from the center. Click the line to create a draft bar, drag the line to move it or drag an endpoint to aim it. Align the endpoints with real marks on the same plane and enter the measured length. Click elsewhere to dismiss. A suggestion has no effect on the fit.
+- **Unstable independent prediction.** After omitting a bar, small errors in the remaining points can shift its predicted measurements substantially. Check measured values and positions before adding known lengths at other locations or angles.
+- **Additional bars.** When additional evidence is needed and a location can be suggested, a green dashed line indicates where to look for a known length. Guide prioritizes directions absent from the measured bars, then positions away from parallel bars. With two diagonals and a central vertical bar, look for a known width and a vertical length away from the center. Click the line to create a draft bar, drag the line to move it or drag an endpoint to aim it. Align the endpoints with real marks on the same plane and enter the measured length. Click elsewhere to dismiss. A suggestion has no effect on the fit.
 
 Apply or Apply selection commits the same current solution to History. Save/Save as persists it to SQLite. Prefer a new file for significant revisions; Undo/Redo does not replace file backups.
 
@@ -258,7 +259,7 @@ In the Scale overlay, each visible ruler always has its L identifier. Show L1:P1
 
 Read the selected model's diagnostics first. An angle belongs to a pair of bars: highlight both, with text explaining that a residual cannot identify a unique culprit. Colour is accompanied by a severity label.
 
-A Homography may have rank 5/5 but only five scalar constraints (e.g. two lengths and three angles). It can then fit these constraints almost exactly, yet extrapolate poorly between and beyond them. Do not clear an otherwise valid length to force zero residual. Keep independent measured lengths distributed over depth. Compare accepted candidate predictions in the ROI, including for an explicitly chosen Homography; a large discrepancy is model sensitivity, not a measured accuracy error. A weak or minimally constrained model may still be previewed and explicitly accepted, but should not be automatically treated as independently verified.
+Two nonparallel three-point rulers give four lengths. With one known angle, a nondegenerate layout can reach Homography rank 5/5. Exactly five independent constraints can determine the model even though a near-zero residual cannot verify accuracy farther away. When an independent check is the only missing evidence, the status is light blue. No extra bar or adjustment of aligned ticks is required.
 
 General plane and directional-ruler review retain the 1% length and 0.5-degree angle tolerance floors. Interactive Scale fits start with an adjustable 4-pixel click uncertainty; preserve any previously declared budget. The pixel unit is a **pixel in the Scale reference-image coordinate system**, not an enlarged on-screen pixel; preview zoom does not change this unit. For each observation, use the larger of its stated tolerance floor and three propagated click standard deviations through the fitted map. A short direction bar legitimately has a larger angular noise budget than a long one; this is not a blanket increase in angle tolerance. Leave-one review separates observation noise from training-parameter sensitivity. Broad prediction uncertainty is not automatic validation or a calibrated global confidence interval.
 
@@ -326,7 +327,7 @@ Run a read-only preflight. Check model choice, independent validation, domain, C
 
 | Symptom | Action |
 |---|---|
-| Apply selection disabled; no new preview | Select a candidate; read diagnostics; correct missing ticks/intervals via locate and edit the observations; recalculation is automatic |
+| Apply selection disabled | Wait for the fit or use the diagnostics to locate and correct the observations. A conflict grid is for inspection only |
 | Grid unchanged after moving a tick | Check for Updating, Incomplete or Conflict, then verify the ticks, actual lengths and Grid coverage |
 | Grid only occupies part of the canvas | Check coverage, valid branch and model type; do not enlarge the scientific domain just to draw more lines |
 | Scale stale/grid missing after Camera edit | Check the fixed source-plane binding, current Camera quality and grid coverage; a fingerprint change alone does not invalidate a known fixed plane |

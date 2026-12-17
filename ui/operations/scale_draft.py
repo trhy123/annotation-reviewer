@@ -129,10 +129,10 @@ class ScaleDraftMixin:
             self.point_scale_edit.setText(state['ratio'] or self._scale_start_ratio)
         self.scale_text_user_dirty = state['ratio'] is not None
         self._scale_draft_current = state
-        self.scale_evidence_changed(record=False, keep_preview=False)
+        self.scale_evidence_changed(record=False)
         return True
 
-    def scale_evidence_changed(self, *, record=True, keep_preview=True):
+    def scale_evidence_changed(self, *, record=True):
         if not self.scale_edit_active:
             return
         self._scale_tick_fits = {}
@@ -140,9 +140,13 @@ class ScaleDraftMixin:
         self._suggestion_drag = None
         if record and not self._scale_drag_active:
             self.record_scale_draft_edit()
-        self.scale_draft.invalidate(keep_preview=keep_preview)
+        self.scale_draft.invalidate()
+        self.slider.scale_frames = self.scale_placement_frames()
+        self.slider.update()
         if not self._scale_drag_active:
+            self.set_scale_field_text(None)
             self.update_scale_status_labels()
+            self.refresh_metric_grid_overlay()
         dialog = getattr(self, '_geometry_review_dialog', None)
         if dialog is not None and dialog.owns_project() and dialog.uses_scale_draft():
             dialog.confirm_button.setEnabled(False)
@@ -155,19 +159,14 @@ class ScaleDraftMixin:
         from ui.scale_review_state import scale_draft_highlights
         self._scale_diagnostic_colors = scale_draft_highlights(result)
         if not self.scale_text_user_dirty:
-            if result.state == 'conflict':
-                self.set_scale_field_text(self.current_committed_scale_calibration())
-            elif result.calibration:
-                self.set_scale_field_text(result.calibration)
+            self.set_scale_field_text(result.display_calibration)
         if self._scale_drag_active:
             self.update_scale_status_labels()
+            self.refresh_metric_grid_overlay(preview=True)
             return
         if result.state in ('conditional', 'accepted', 'incomplete') and result.error is None:
             self.offer_suggested_bar(result.calibration, result.diagnostics)
-        # Keep the pointer-to-source transform fixed during a drag.
-        self._scale_rectify_preview = self.scale_draft.last_valid
-        if self.canvas_rectify_check.isChecked() and self.camera_canvas_mode() == 'fixed_canvas':
-            self.refresh_display()
+        self.refresh_display()
         self.refresh_scale_bar_overlay()
         dialog = getattr(self, '_geometry_review_dialog', None)
         if dialog is not None and dialog.owns_project() and dialog.uses_scale_draft():

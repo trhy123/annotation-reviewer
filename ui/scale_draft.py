@@ -18,7 +18,6 @@ class ScaleDraftController(QObject):
         self.reviewer = reviewer
         self.generation = 0
         self.result = None
-        self.last_valid = None
         self._result_key = None
         self._requested = False
         self._future = None
@@ -33,19 +32,18 @@ class ScaleDraftController(QObject):
     def pending(self):
         return self._requested
 
-    def invalidate(self, *, keep_preview=True):
+    def invalidate(self):
         self.generation += 1
         self.result = None
-        if not keep_preview:
-            self.last_valid = None
         self._requested = True
-        self.debounce.start()
+        if not self.debounce.isActive():
+            self.debounce.start()
 
     def clear(self):
         self.generation += 1
         self._requested = False
         self.debounce.stop()
-        self.result = self.last_valid = self._result_key = None
+        self.result = self._result_key = None
 
     def close(self):
         self.clear()
@@ -128,9 +126,4 @@ class ScaleDraftController(QObject):
         self._result_key = key
         self._requested = False
         self.result = result
-        if result.state in ('accepted', 'conditional'):
-            self.last_valid = result.calibration
-        elif result.state == 'conflict':
-            # A transient fit during a drag must not survive a rejected draft.
-            self.last_valid = None
         w.scale_draft_completed(result)

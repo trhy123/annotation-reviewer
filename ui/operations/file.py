@@ -343,7 +343,7 @@ class OperationsFileMixin:
             return
         self.refresh_unit_name()
         video_text = self.display_file_path(self.session.video_path)
-        annotation_text = self.display_file_path(self.session.annotation_path)
+        annotation_text = self.display_file_path(self.session.last_saved_path or self.session.annotation_path)
         if self.session.dirty:
             annotation_text = (annotation_text + " (" + tr("To be saved") + ")") if annotation_text else tr("To be saved")
         manual_text = self.display_file_path(self.manual_track_path)
@@ -1446,7 +1446,8 @@ class OperationsFileMixin:
                 self._active_document_load = None
 
     def load_annotation(self, path: Path, metadata_override: dict[str, Any] | None = None, *,
-                        preserve_manual: bool = True, auto_open_video: bool = True, from_boutlist: bool = False) -> None:
+                        preserve_manual: bool = True, auto_open_video: bool = True, from_boutlist: bool = False,
+                        paired_video: Path | None = None) -> None:
         if not self.finish_tracking():
             return
         path = Path(path)
@@ -1576,6 +1577,11 @@ class OperationsFileMixin:
                 dialog.reject()
             self._manual_prepare_context = None
             self._manual_match_context = None
+            # Control signals may repaint during the handoff. Never combine new
+            # calibration observations with the preceding video's timeline.
+            self._installing_annotation = True
+            if self.session.annotation_path != path:
+                self.clear_document_canvas()
             self.session=loaded
             if not keep_boutlist:
                 self.clear_open_boutlist_row()
@@ -1622,7 +1628,12 @@ class OperationsFileMixin:
             self.clear_selection()
             self.persistent_trails_text_changed(None)
             try:
-                video_note = self.auto_open_annotation_video(path, metadata_override) if auto_open_video else ''
+                if paired_video is not None:
+                    video_note = ''
+                    if self.session.video_path is None or Path(self.session.video_path).resolve() != paired_video:
+                        self.load_video(paired_video, refresh=False, auto_open_csv=False)
+                else:
+                    video_note = self.auto_open_annotation_video(path, metadata_override) if auto_open_video else ''
             except (OSError, ValueError) as exc:
                 video_note = f'| Corresponding video lookup failed: {exc}'
             if generation!=getattr(self,'_document_load_generation',0):
@@ -1655,6 +1666,7 @@ class OperationsFileMixin:
                 self.session.total_frames = index.frame_count
                 self.session.video_frame_count_verified = True
                 self.session.video_duration_seconds = index.frame_to_pts(index.frame_count) + 1/max(1., self.session.fps)
+            self._installing_annotation = False
             self.refresh_bounds()
             self.finish_scale_edit_ui()
             self.schedule_overlay_snapshot_rebuild("Annotation loaded")
@@ -1674,6 +1686,7 @@ class OperationsFileMixin:
         except Exception as exc:
             QMessageBox.critical(self, tr("Annotation load failed"), tr(str(exc)))
         finally:
+            self._installing_annotation = False
             self.update_file_panel()
             self.end_loading()
 
@@ -1867,6 +1880,18 @@ class OperationsFileMixin:
         choice, ok = QInputDialog.getItem(self, tr("Choose annotation database"), tr('Multiple annotation files match:\n{v0}', v0=(video_path.name)), items, 0, False)
         return Path(choice) if ok and choice else None
 
+    def clear_document_canvas(self):
+        self.canvas.reset_overlay_presentation()
+        self.canvas.set_overlay([])
+        self.canvas.set_scale_bar_overlay([], visible=False, angles=[])
+        self.canvas.suggested_bar = None
+        self.canvas.set_metric_overlay(None)
+        self.canvas.local_view = None
+        self.canvas.set_coordinate_transform(None)
+        self.canvas.set_exact_paused_video_active(False)
+        self.canvas.set_image(QImage())
+        self.canvas.reset_view()
+
     def clear_file_visual_state(self):
         self.clear_linear_change_preview()
         if hasattr(self,'identity_review'):self.identity_review.reset()
@@ -2057,11 +2082,7 @@ class OperationsFileMixin:
                 dialog.hide()
         self.finish_scale_edit_ui()
 
-        self.canvas.reset_overlay_presentation()
-        self.canvas.set_overlay([])
-        self.canvas.set_coordinate_transform(None)
-        self.canvas.set_image(QImage())
-        self.canvas.set_video_dimensions(1, 1)
+        self.clear_document_canvas()
         self.refresh_bounds()
         self.update_marker_table()
         self.update_info_events_table()
@@ -2130,6 +2151,7 @@ class OperationsFileMixin:
             width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
             height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
             if self.session.video_path is None or Path(self.session.video_path).resolve() != Path(path).resolve():
+                self.clear_document_canvas()
                 self.clear_file_visual_state()
                 if not preserve_browse:
                     self.browse_history.reset()
@@ -2546,7 +2568,7 @@ class OperationsFileMixin:
             QMessageBox.information(self, tr("Save running"), tr("The annotation database is already being saved."))
             return
         previous_project = self.session.last_saved_path or self.session.annotation_path
-        if previous_project and self.session.is_geometry_revision_source(previous_project):
+        if previous_project and self.session.requires_separate_save(previous_project):
             save_as = True
         self._review_submission = None
         review_target = getattr(self.session, 'review_queue_target', None)
@@ -2575,16 +2597,12 @@ class OperationsFileMixin:
         target_ranges = (self.session.analysis_ranges() or [(1, self.session.max_frame)]) if target_only else []
         frame_range = (target_ranges[0] if len(target_ranges) == 1 else tuple(target_ranges)) if target_ranges else None
         stem = self.clean_annotation_save_stem()
-        default_dir = (
-            self.session.video_path.parent
-            if self.session.video_path is not None
-            else (self.session.annotation_path.parent if self.session.annotation_path is not None else resolve_config_path(self.settings.value("paths/last_save_dir", "."), SCRIPT_DIR))
-        )
+        previous = review_source or previous_project
+        source = previous or self.session.video_path
+        default_dir = (Path(source).parent if source else
+                       resolve_config_path(self.settings.value("paths/last_save_dir", "."), SCRIPT_DIR))
         stamp_suffix = f"_{time.strftime('%Y%m%d_%H%M%S')}" if save_as else ""
         default_path = default_dir / f"{stem}_annotations{stamp_suffix}.sqlite"
-        previous = review_source or getattr(self.session, "last_saved_path", None) or getattr(self, "last_annotation_save_path", None) or self.session.annotation_path
-        if not save_as and not target_only and previous and Path(previous).suffix.lower() in {'.sqlite', '.sqlite3', '.db'}:
-            default_path = Path(previous)
         if target_only:
             suffix = f"{target_ranges[0][0]}_{target_ranges[0][1]}" if len(target_ranges) == 1 else "analysis_ranges"
             default_path = default_dir / f"{stem}_annotations_segment_{suffix}{stamp_suffix}.sqlite"
@@ -2609,8 +2627,9 @@ class OperationsFileMixin:
         if provisional and (csv_export or Path(out_path).exists()):
             QMessageBox.warning(self, tr("Save failed"), tr("Choose a new SQLite filename for the estimated copy."))
             return
-        if self.session.is_geometry_revision_source(out_path):
-            QMessageBox.warning(self, tr('Review Scale'), tr('Choose a separate file for the reviewed calibration.'))
+        if self.session.requires_separate_save(out_path):
+            QMessageBox.warning(self, tr('Save failed'),
+                                tr('Incremental save is unavailable for the source. Choose a new filename.'))
             return
         if target_only and self.session.is_protected_segment_target(out_path):
             QMessageBox.warning(self, tr('Save failed'), tr('Save the selected ranges to a separate file.'))
@@ -2673,12 +2692,11 @@ class OperationsFileMixin:
             scale_calibration_text = compact_scale_json(scale_payload) if scale_payload is not None else ""
             camera_payload = self.camera_save_payload()
             saving_session = self.session
-            from ui.time_review import timeline_for_save, review_states, track_warnings
+            from ui.time_review import timeline_for_save, review_states
             source_clock_fields = dict(geometry_timeline=timeline_for_save(self),
                                        geometry_review_states=review_states(self))
             if provisional:
                 source_clock_fields['geometry_timeline']['frame_mapping'] = 'provisional'
-            window_warning = track_warnings(saving_session, self.selected_track_ids)
             match_fields = self.saved_match_metadata()
             display_styles = self.remember_project_display_styles()
             saved_project_state = self.capture_project_state(frozen=True)
@@ -2812,8 +2830,6 @@ class OperationsFileMixin:
             if provisional:
                 show_saved("Saved", msg + '\n' + tr("Estimated copy saved. Save again after indexing to keep corrected frames."))
                 return
-            if window_warning:
-                msg += '\n' + window_warning
             if (not target_only and review_submission and getattr(self.session, 'review_queue_target', None) is review_target
                     and self._annotation_revision == save_revision == review_submission[5]):
                 self.prompt_update_boutlist_fields(review_submission[4], reason="Saved verification",

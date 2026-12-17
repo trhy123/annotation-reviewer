@@ -38,7 +38,9 @@ def correction_rows(diagnostics):
 
 
 def needs_independent_bar(calibration, diagnostics=None):
-    from ui.geometry_diagnostics import holdout_notices
+    from ui.geometry_diagnostics import holdout_notices, validation_only
+    if validation_only(calibration):
+        return False
     if holdout_notices(calibration):
         return True
     diag = diagnostics or (calibration.get('diagnostics') if isinstance(calibration, dict) else None) or {}

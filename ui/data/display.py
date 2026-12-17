@@ -2367,12 +2367,15 @@ class DataDisplayMixin:
         stored = stored if isinstance(stored, dict) else {}
         values = stored.get('global')
         values = values if isinstance(values, dict) else {}
+        current = self.display_style_settings_values()
 
         def value(key, default):
             saved = values.get(key)
             if isinstance(saved, (str, int, float)):
                 return saved
-            return self.settings.value(key, default)
+            if key == 'display/metric_grid_opacity_percent' and 'display/metric_grid_alpha' in values:
+                return None
+            return current.get(key, default)
 
         self._loading_display_settings = True
         try:

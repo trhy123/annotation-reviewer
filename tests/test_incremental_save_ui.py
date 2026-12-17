@@ -154,6 +154,35 @@ class IncrementalSaveUiTests(unittest.TestCase):
             rebuild.assert_called_once()
         pd.testing.assert_frame_equal(reopened.working_df, original, check_dtype=False)
 
+    def test_reviewed_current_store_and_recovery_use_only_matching_incremental_target(self):
+        from ui.operations.file import OperationsFileMixin
+        fake = self.dialog_fake()
+        fake.save_target_only = False
+        self.session.metadata['geometry_revision'] = {'source': str(self.path)}
+        self.session.video_path = self.path.parent / 'videos' / 'original.mp4'
+        uid = self.session.working_df['_review_uid'].iloc[0]
+        self.session.add_command(EditCommand('update_box', dict(track_id=1, uid=uid, box=dict(x=70))))
+        with patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=('', '')) as choose:
+            with self.assertRaisesRegex(RuntimeError, 'destination chosen'):
+                OperationsFileMixin.save_current_annotations(fake)
+            choose.assert_not_called()
+            self.assertEqual(fake.chosen, str(self.path))
+            recovered = self.session.copy_for_recovery()
+            stale = self.session.copy_for_recovery()
+            recovered.resume_recovered_save()
+            self.assertEqual(recovered.prepare_save(self.path)[0].save_mode, 'delta')
+            recovered.save_edited_as(self.path)
+            self.assertEqual(load_annotations(self.path)[0].set_index('_review_uid').loc[uid, 'x'], 70)
+            stale.resume_recovered_save()
+            fake.session = stale
+            OperationsFileMixin.save_current_annotations(fake)
+            self.assertEqual(Path(choose.call_args.args[2]).parent, self.path.parent)
+            with self.assertRaises(ValueError):
+                stale.save_edited_as(self.path)
+            destination = self.path.with_name('recovered.sqlite')
+            self.assertEqual(stale.prepare_save(destination)[0].save_mode, 'full')
+            stale.save_edited_as(destination)
+
     def test_current_save_requests_a_separate_destination_for_a_segment(self):
         from ui.operations.file import OperationsFileMixin
         fake = self.dialog_fake()
@@ -242,6 +271,42 @@ class SaveButtonsTests(unittest.TestCase):
         self.app.processEvents()
         self.assertIsNone(window.annotation_save_thread)
 
+    def test_review_pair_never_draws_new_annotations_over_previous_video(self):
+        from test_settings_roundtrip import SettingsRoundtripTests
+        from ui.review_queue import open_documents
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, video = root.resolve() / 'compact.sqlite', root.resolve() / 'paired.mp4'
+            video.touch()
+            with ResultStore(source) as store:
+                store.save(rows(), compact=True)
+            with SettingsRoundtripTests.window(self, root / 'settings.ini') as w, \
+                    patch.object(w, 'configured_boutlist_path', return_value=None), \
+                    patch.object(w, 'schedule_recovery_snapshot'), \
+                    patch('ui.operations.file.QMessageBox.critical') as failed:
+                w.session.video_path = root / 'previous.mp4'
+                w.canvas.set_video_dimensions(1920, 1080)
+                w.canvas.zoom = 2.
+                w.show_calibration_page(w.scale_tab_widget)
+                rendered = []
+
+                def attach(path, **kwargs):
+                    self.assertIsNone(w.canvas.picture_size)
+                    self.assertIsNone(w.canvas.metric_plane)
+                    self.assertEqual(w.canvas.zoom, 1.)
+                    w.session.video_path = path
+
+                def draw(*args, **kwargs):
+                    if w.session.annotation_path == source:
+                        rendered.append(w.session.video_path)
+
+                with patch.object(w, 'load_video', side_effect=attach), \
+                        patch.object(w, '_show_frame', side_effect=draw):
+                    self.assertTrue(open_documents(w, source, video))
+                failed.assert_not_called()
+                self.assertEqual(set(rendered), {video.resolve()})
+
     def test_sqlite_display_styles_follow_the_saved_project(self):
         from PySide6.QtGui import QColor
         from core.display_settings import PROJECT_DISPLAY_STYLE_KEY
@@ -264,7 +329,6 @@ class SaveButtonsTests(unittest.TestCase):
                  patch('ui.operations.file.QMessageBox.critical') as failed:
                 window.verify_before_save_check.setChecked(False)
                 initial_box = window.box_thickness_spin.value()
-                initial_grid = window.metric_grid_opacity_spin.value()
                 window.load_annotation(source, auto_open_video=False)
                 failed.assert_not_called()
 
@@ -319,11 +383,16 @@ class SaveButtonsTests(unittest.TestCase):
                 window.load_annotation(legacy, auto_open_video=False)
                 self.assertIsNone(window.export_selection['frame_rect'])
                 self.assertEqual(window.before_persistent_trail_edit.text(), '')
-                self.assertEqual(window.box_thickness_spin.value(), initial_box)
-                self.assertEqual(window.metric_grid_opacity_spin.value(), initial_grid)
-                self.assertTrue(window.hud_checks['camera'].isChecked())
+                self.assertEqual(window.box_thickness_spin.value(), 2.5)
+                self.assertEqual(window.metric_grid_opacity_spin.value(), 43)
+                self.assertFalse(window.hud_checks['camera'].isChecked())
                 self.assertEqual(window.id_color_overrides, {})
                 self.assertFalse(window.session.dirty)
+
+                window.session.metadata[PROJECT_DISPLAY_STYLE_KEY] = {'global': {'display/box_line': 4.}}
+                window.restore_project_display_styles()
+                self.assertEqual(window.box_thickness_spin.value(), 4.)
+                self.assertEqual(window.metric_grid_opacity_spin.value(), 43)
 
                 window.load_annotation(copy, auto_open_video=False)
                 failed.assert_not_called()
@@ -868,7 +937,8 @@ class SaveButtonsTests(unittest.TestCase):
                          patch.object(window, 'schedule_recovery_snapshot'), \
                          patch('ui.operations.file.QFileDialog.getSaveFileName') as choose, \
                          patch('ui.operations.file.QMessageBox.information'), \
-                         patch('ui.operations.file.QMessageBox.critical') as failed:
+                         patch('ui.operations.file.QMessageBox.critical') as failed, \
+                         patch('ui.time_review.track_warnings') as check_tracks:
                         window.save_current_btn.click()
                         deadline = time.monotonic() + 10
                         while window.annotation_save_thread is not None and time.monotonic() < deadline:
@@ -878,6 +948,7 @@ class SaveButtonsTests(unittest.TestCase):
                         self.assertIsNone(window.annotation_save_thread)
                         choose.assert_not_called()
                         failed.assert_not_called()
+                        check_tracks.assert_not_called()
                         self.assertFalse(window.session.dirty)
                         self.assertEqual(load_annotations(result)[0].loc[lambda d: d._review_uid.eq(uid), 'x'].iloc[0], 75)
                         # Deleting every row must persist deletions rather than

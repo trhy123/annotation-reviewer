@@ -548,6 +548,25 @@ class SettingsRoundtripTests(unittest.TestCase):
                 QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 self.app.processEvents()
 
+    def test_label_help_leaves_qt_owned_combo_spacers_unwrapped(self):
+        import shiboken6
+        from PySide6.QtWidgets import QHBoxLayout, QLabel, QSpacerItem, QWidget
+        from ui.help_text import bind_label_help
+
+        root = QWidget()
+        layout = QHBoxLayout(root)
+        label, combo = QLabel('Axis'), QComboBox()
+        layout.addWidget(label)
+        layout.addWidget(combo)
+        combo.addItems(['x', 'y'])
+        set_help(combo, 'Axis name.')
+        def spacers():
+            return {id(obj) for obj in shiboken6.getAllValidWrappers() if isinstance(obj, QSpacerItem)}
+        before = spacers()
+        bind_label_help(root)
+        self.assertEqual(label.toolTip(), 'Axis name.')
+        self.assertFalse(spacers() - before)
+
     def test_help_preserves_editable_text_and_emits_no_value_change(self):
         for editable, value in ((True, '1'), (True, '1.25'), (True, ''), (False, '1')):
             combo = QComboBox()

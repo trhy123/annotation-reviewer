@@ -25,22 +25,24 @@ class ScaleContinuityTests(unittest.TestCase):
         w.scale_evidence_changed()
         return w
 
-    def test_draft_visible_on_camera_and_incomplete_keeps_grid_style(self):
+    def test_incomplete_draft_clears_old_grid_on_both_pages(self):
         w = self.start()
         w.metric_grid_opacity_spin.setValue(91)
         cal = w.scale_draft.request_now().calibration
         self.assertIsNotNone(cal)
+        self.assertRegex(w.scale_need_label.styleSheet(), '#(188346|67d791)')
         w.set_scale_option('cross_axis_equal_first_tick', False)
+        self.assertIsNone(w.canvas.metric_plane['calibration'])
         self.assertEqual(w.scale_draft.request_now().state, 'incomplete')
-        self.assertEqual(w.canvas.metric_plane['style'], w.metric_grid_style())
+        self.assertIsNone(w.canvas.metric_plane['calibration'])
         w.show_calibration_page(w.camera_tab_widget)
         w.refresh_metric_grid_overlay()
-        self.assertIs(w.canvas.metric_plane['calibration'], cal)
-        self.assertEqual(w.canvas.metric_plane['style'], w.metric_grid_style())
+        self.assertIsNone(w.canvas.metric_plane['calibration'])
+        self.assertEqual(w.metric_grid_opacity_spin.value(), 91)
         w.cancel_scale_edit()
         self.assertIsNone(w.preview_geometry())
 
-    def test_conflict_retires_draft_grid_and_identifies_failed_segment(self):
+    def test_conflict_draws_current_trial_without_applying_it_and_identifies_failed_segment(self):
         from core.scale_calibration import fit_planar_calibration
         from ui.scale_fit import ScaleFitOutcome
 
@@ -61,9 +63,17 @@ class ScaleContinuityTests(unittest.TestCase):
         lines[1]['segments_cm'][1] = 20.
         fit = fit_planar_calibration(lines, [], **options)
         self.assertIsNone(fit['calibration'])
-        bad = ScaleFitOutcome(None, fit, 'conflict')
+        from ui.scale_fit import evaluate_scale_draft
+        from dataclasses import replace
+        inputs = w.capture_scale_fit('homography', w.scale_draft_options, use_draft=True)
+        bad = evaluate_scale_draft(replace(inputs, lines=tuple(lines), area=(0, 0, 1900, 1200)))
+        self.assertEqual(bad.state, 'conflict')
+        self.assertIsNone(bad.calibration)
         draft._publish(draft.generation, w.scale_draft_key(), bad, 0., False)
-        self.assertIsNone(w.preview_geometry())
+        self.assertFalse(w.preview_geometry()['ready'])
+        np.testing.assert_allclose(w.canvas.metric_plane['calibration']['matrix_px_to_cm'],
+                                   fit['candidates']['homography']['matrix_px_to_cm'])
+        self.assertIsNone(w.current_committed_scale_calibration())
         self.assertIn('L8:P2', w.scale_need_label.text())
         from ui.scale_guidance import correction_rows
         rows = correction_rows(fit)
@@ -458,7 +468,7 @@ class ScaleContinuityTests(unittest.TestCase):
         self.assertGreaterEqual(table.viewport().height(), 4 * table.rowHeight(0),
             (w.command_mode_tabs.height(), table.height(), header.height(), table.viewport().height(), table.rowHeight(0)))
 
-    def test_applied_scale_reopens_with_holdout_ids_and_rectifies_metric_squares(self):
+    def test_full_rank_without_holdouts_is_informational_and_rectifies_squares(self):
         from core.scale_calibration import fit_planar_calibration, metrics_to_pixel, calibration_to_json_value
         from core.camera_geometry import transform_points_homography
         w = self.window
@@ -473,7 +483,13 @@ class ScaleContinuityTests(unittest.TestCase):
         w.set_camera_canvas_mode('fixed_canvas', refresh=False)
         w.update_scale_status_labels()
         self.assertTrue(w.canvas_rectify_check.isEnabled())
-        self.assertIn('L1', w.scale_need_label.text())
+        self.assertNotIn('L1', w.scale_need_label.text())
+        self.assertRegex(w.scale_need_label.styleSheet(), '#(247cb5|82ccff)')
+        ambiguous = w.solve_scale_review('auto', dict(w.default_scale_options(), click_sigma_px=4.))
+        self.assertEqual(ambiguous.state, 'choice')
+        automatic = w.solve_scale_review('auto', dict(w.default_scale_options(), click_sigma_px=1.))
+        self.assertEqual(automatic.state, 'accepted')
+        self.assertEqual(automatic.calibration['type'], 'affine')
         w.set_widget_value_quietly(w.canvas_rectify_check, True)
         matrix = w.camera_reference_matrix(1)
         xy = metrics_to_pixel(cal, np.array([[0.,0.],[1.,0.],[0.,1.]]), origin_px=(50., 50.))
@@ -484,15 +500,41 @@ class ScaleContinuityTests(unittest.TestCase):
         w.show_calibration_page(w.scale_tab_widget)
         w.begin_scale_edit()
         w.update_scale_status_labels()
-        self.assertTrue(w.canvas.suggested_bar)
+        self.assertFalse(w.canvas.suggested_bar)
         self.assertEqual(len(w.scale_pending_bars), 3)
-        self.assertIn('L1', w.scale_need_label.text())
+        self.assertNotIn('L1', w.scale_need_label.text())
         w.cancel_scale_edit()
         from core.scale_calibration import ruler_line_calibration
         w.session.scale_calibration = ruler_line_calibration(lines[0], positive_direction_px=(1., 0.))
         w.update_scale_status_labels()
         self.assertFalse(w.canvas_rectify_check.isEnabled())
         self.assertIsNone(w.rectified_scale())
+
+    def test_minimal_homography_is_ready_with_neutral_advanced_note(self):
+        from core.scale_calibration import fit_planar_calibration, calibration_to_json_value
+        w = self.window
+        w.session.width, w.session.height, w.session.total_frames = 600, 540, 10
+        lines = [dict(id='L1', points=[[200, 100], [200, 400], [200, 500]], segments_cm=[30., 10.]),
+                 dict(id='L2', points=[[200, 100], [300, 100], [400, 100]], segments_cm=[10., 10.])]
+        angle = dict(type='angle', line_a='L1', line_b='L2', deg=90.)
+        fit = fit_planar_calibration(lines, [angle], requested='homography',
+                                     pixel_corners=[[0, 0], [600, 0], [600, 540], [0, 540]])
+        w.session.scale_calibration = calibration_to_json_value(fit['calibration'])
+        w.update_scale_status_labels()
+        self.assertRegex(w.scale_need_label.styleSheet(), '#(247cb5|82ccff)')
+        dialog = w.open_geometry_review('homography')
+        self.assertTrue(dialog.confirm_button.isEnabled())
+        self.assertRegex(dialog.status.styleSheet(), '#(247cb5|82ccff)')
+        self.assertTrue(dialog.next_step.isHidden(), dialog.next_step.text())
+        self.assertFalse(dialog.preview['conditional_reasons'])
+        self.assertIn('Full rank.', dialog.diagnostics.toPlainText())
+        self.assertIsNone(dialog.suggested_pair)
+        dialog.select_model('affine')
+        dialog.recalculate()
+        self.assertEqual(w.scale_model_combo.currentData(), 'affine')
+        self.assertEqual(w.current_display_scale_calibration()['type'], 'affine')
+        dialog.reject()
+        self.assertEqual(w.scale_model_combo.currentData(), 'homography')
 
     def test_fixed_canvas_uses_valid_scale_preview_until_cancel(self):
         w = self.start()

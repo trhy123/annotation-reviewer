@@ -572,7 +572,7 @@ class GeometryGuiTests(unittest.TestCase):
 
         w = self.window
         src = self.project_folder / 'legacy.sqlite'
-        w.settings.setValue('display/metric_grid_enabled', 1)
+        w.metric_grid_check.setChecked(True)
         rows = pd.DataFrame({'frame':[1], 'track_id':[1], 'x':[15.], 'y':[25.], 'w':[5.], 'h':[5.],
                              'class':['bee'], 'detected':[True], 'confidence':[95.]})
         lines = [dict(id='L1', points=[[20., 30.], [20., 180.], [20., 245.]],
@@ -760,7 +760,7 @@ class GeometryGuiTests(unittest.TestCase):
         with ResultStore(src) as store:
             store.save(rows, metadata_values=dict(scale_calibration=10., info_video=dict(size=[200, 300])))
         original = src.read_bytes()
-        w.settings.setValue('display/metric_grid_enabled', 1)
+        w.metric_grid_check.setChecked(True)
         with patch.object(w, 'show_geometry_revision') as prompt, patch.object(QMessageBox, 'critical') as load_error:
             w.load_annotation(src, metadata_override={}, auto_open_video=False)
             prompt.assert_not_called()

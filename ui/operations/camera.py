@@ -308,7 +308,9 @@ class OperationsCameraMixin:
 
     def camera_keyframe_marks_visible(self) -> bool:
         marker = getattr(self, "camera_motion_marker_check", None)
-        return self.camera_page_active() or (marker is not None and marker.checkState() == Qt.CheckState.Checked)
+        tabs = getattr(self, 'calibrate_tab_widget', None)
+        return ((tabs is not None and self.command_mode_tabs.currentWidget() is tabs)
+                or (marker is not None and marker.checkState() == Qt.CheckState.Checked))
 
     def camera_settings_changed(self, *, recompute: bool = False) -> None:
         if getattr(self, "_loading_camera_settings", False):
@@ -340,7 +342,7 @@ class OperationsCameraMixin:
             )
         self._camera_enable_committed_state = enabled
         if enabled != previous and getattr(self, 'scale_edit_active', False):
-            self.scale_evidence_changed(record=False, keep_preview=False)
+            self.scale_evidence_changed(record=False)
         self.camera_settings_changed(recompute=False)
         controller = getattr(self,'filter_controller',None)
         if controller and controller.query is not None and controller.query.get('coordinates') == 'Camera':
@@ -801,7 +803,7 @@ class OperationsCameraMixin:
         if controller and controller.query is not None and controller.query.get('coordinates') == 'Camera':
             controller.invalidate()
         if getattr(self, 'scale_edit_active', False):
-            self.scale_evidence_changed(record=False, keep_preview=False)
+            self.scale_evidence_changed(record=False)
 
     def compile_camera_motion_interpolator(self) -> None:
         signature = self.camera_interpolator_signature()
@@ -1875,9 +1877,9 @@ class OperationsCameraMixin:
 
     def rectifiable_scale(self):
         from rendering.view_geometry import can_rectify
-        cal = getattr(self, '_scale_rectify_preview', None)
-        if cal is None:
-            cal = self.current_committed_scale_calibration()
+        if self._scale_drag_active:
+            return self._scale_drag_plane
+        cal = self.current_display_scale_calibration()
         if can_rectify(cal) and not self.scale_revision_stale(cal):
             return cal
         return None
@@ -1899,14 +1901,14 @@ class OperationsCameraMixin:
         if fixed and not has_axis:
             hints.append(tr('To align, pick +X or +Y in Edit → Markers.'))
         if fixed and plane is None:
-            candidate = getattr(self, '_scale_rectify_preview', None) or self.current_committed_scale_calibration()
+            candidate = self.current_display_scale_calibration()
             if isinstance(candidate, dict) and candidate.get('type') == 'ruler_1d':
                 hints.append(tr('A 1D ruler cannot rectify a plane. Set a 2D scale.'))
             elif candidate is not None and self.scale_revision_stale(candidate):
                 hints.append(tr('Review Scale after changing Camera registration.'))
             else:
                 hints.append(tr('To rectify, complete a 2D scale with a valid measurement area.'))
-        elif plane is not None and self.canvas_rectify_check.isChecked() and plane is getattr(self, '_scale_rectify_preview', None):
+        elif plane is not None and self.canvas_rectify_check.isChecked() and self.preview_geometry() is not None:
             hints.append(tr('View and video export use the Scale preview. Apply to keep this calibration.'))
         self.view_geometry_hint.setText(join_text(' ', hints))
         self.view_geometry_hint.setVisible(bool(hints))
@@ -2011,14 +2013,17 @@ class OperationsCameraMixin:
                 (max(1, int(self.session.width or 1)), max(1, int(self.session.height or 1))))
         review = getattr(self, '_display_geometry_review', None)
         motion = None if review is None else review.get('motion')
+        plane = self.rectified_scale()
+        if plane is not None and not self._scale_drag_active and self.preview_geometry() is None:
+            # Normalizing the saved JSON can allocate a different object at every frame.
+            plane = self.session.scale_calibration
         return (
             max(1, int(self.session.max_frame or 1)),
             *size,
             self.camera_interpolator_signature(),
             legacy_motion,
             self.canvas_rotation(), self.camera_enabled_for_display(),
-            id(getattr(self, '_scale_rectify_preview', None) or self.session.scale_calibration)
-            if self.rectified_scale() is not None else None,
+            id(plane) if plane is not None else None,
             motion,
         )
 
