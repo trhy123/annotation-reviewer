@@ -1087,7 +1087,7 @@ class TrackingCanvasInteraction(QObject):
                 return
             canvas = self.window.canvas
             gl_drawn = False
-            if ctrl.camera_anchor is None and canvas.gl_overlay_enabled:
+            if ctrl.camera_anchor is None and canvas.gl_overlay_enabled and not canvas.gl_tracking_error:
                 gl_drawn = canvas.render_gl_overlay(painter, tracking_packet=self.track_packet())
             if not gl_drawn and ctrl.camera_anchor is None:
                 self.paint_trail(painter)

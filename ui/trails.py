@@ -1080,11 +1080,24 @@ class TrailsMixin:
             "overlay_prefetch_frames": int(self.overlay_prefetch_frames_spin.value()) if hasattr(self, "overlay_prefetch_frames_spin") else 0,
         }
 
+    def export_axis_settings(self):
+        return {
+            "width": self.axis_width_spin.value(),
+            "color": self.color_tuple(self.axis_color),
+            "alpha": self.axis_alpha_spin.value(),
+            "outline_width": self.axis_outline_width_spin.value(),
+            "tick_len": self.axis_tick_len_spin.value(),
+            "tick_min_spacing": self.axis_tick_min_spacing_spin.value(),
+            "label_font_size": self.axis_label_font_spin.value(),
+            "label_color": self.color_tuple(self.axis_label_color),
+            "label_outline_width": self.axis_label_outline_spin.value(),
+        }
+
     def export_display_options(self) -> dict[str, Any]:
         reference = self.marker_reference_point('origin')
         origin = reference[:2] if reference is not None else None
         origin_is_hive = reference is not None and reference == self.marker_reference_point('hive')
-        scale_for_export = self.rectified_scale() or self.current_committed_scale_calibration()
+        scale_for_export = self.rectified_scale() or self.scale_with_annotation_area(self.current_committed_scale_calibration())
         metric_grid = self.export_metric_grid()
         metric_axes = None
         if self.axis_check.isChecked() and origin is not None:
@@ -1124,17 +1137,7 @@ class TrailsMixin:
             "show_axes": self.axis_check.isChecked(),
             "axis_origin": origin,
             "axis_origin_is_hive": origin_is_hive,
-            "axis_settings": {
-                "width": self.axis_width_spin.value(),
-                "color": self.color_tuple(self.axis_color),
-                "alpha": self.axis_alpha_spin.value(),
-                "outline_width": self.axis_outline_width_spin.value(),
-                "tick_len": self.axis_tick_len_spin.value(),
-                "tick_min_spacing": self.axis_tick_min_spacing_spin.value(),
-                "label_font_size": self.axis_label_font_spin.value(),
-                "label_color": self.color_tuple(self.axis_label_color),
-                "label_outline_width": self.axis_label_outline_spin.value(),
-            },
+            "axis_settings": self.export_axis_settings(),
             "manual_points_by_frame": self.manual_points_by_frame,
             "camera_motion_by_frame": {
                 int(frame): self.camera_motion_for_frame(int(frame))
@@ -1149,7 +1152,7 @@ class TrailsMixin:
             "expanded_camera_canvas": self.camera_expanded_canvas_enabled(),
             "expanded_canvas_geometry": self.camera_canvas_geometry() if self.camera_expanded_canvas_enabled() else None,
             "overlay_export_backend": {'cpu': 'Qt raster', 'opengl': 'OpenGL'}.get(backend, 'Auto'),
-            "hud": self.hud_settings(),
+            "hud": self.hud_settings(export=True),
             "metric_grid": metric_grid,
             "metric_axes": metric_axes,
             "frame_rect": self.export_selection.get('frame_rect'),
@@ -1168,7 +1171,7 @@ class TrailsMixin:
         }
 
     def export_metric_grid(self):
-        calibration = self.rectified_scale() or self.current_committed_scale_calibration()
+        calibration = self.rectified_scale() or self.scale_with_annotation_area(self.current_committed_scale_calibration())
         if calibration is None or not self.metric_grid_check.isChecked():
             return None
         return dict(self.metric_overlay_scene(calibration), style=self.metric_grid_style())

@@ -58,7 +58,7 @@ Cross-check table rows, timeline bands, and canvas diagnostic layers: the appear
 
 A single selected ID has a yellow band. Multiple selected IDs use their assigned colors with brightness adjusted to the theme. Each band has opacity 0.6, so overlapping portions blend.
 
-Bands cover retained frames including both endpoints. Adjacent frames meet without a gap. A narrow gap between runs can take a little space from their inner edges. Closely spaced runs form stripes, with two thin horizontal strokes indicating intermittent coverage at high density. The outside edges stay at the actual frame limits. Nearby runs of the same ID share a label.
+Bands cover the actual frames, including both ends. A real gap can borrow space from the inner edges of its neighbours. Dense short runs look like stripes. Two thin horizontal lines mark a cluster only when at least three runs share the ID and colour, both runs and gaps are under two display pixels wide, and there is too little space to make the gaps clear. Ordinary runs stay solid. Nearby runs of one ID share a label.
 
 | Type | When Enabled | Band Appearance and Purpose |
 | --- | --- | --- |
@@ -130,6 +130,10 @@ The pending Tracking box in the current frame has two diagonals `⊠` to disting
 ## 2.7 HUD Display
 
 HUD displays information above the image. Frame shows the frame number and count. Time shows the source video's elapsed time and duration in preview and export. Scale, Counts, Events, and Camera show the scale bar, class counts, event text, and camera keyframes or motion hints. Each type has independent visibility, position, font color, size, outline color, and outline thickness. Set thickness to 0 to disable the outline. HUD fonts are independent of target ID fonts.
+
+Click **HUD items** to add, delete or rename items. Double-click a Content cell to edit its template. Select Enable to list the item in Display. The checkbox in the HUD group controls visibility. Default templates follow the interface language. Custom text appears as entered.
+
+For example, `Frame {frame}/{total}` displays the current frame and frame count. Use `{time}` and `{duration}` for elapsed and total time, `{fps}` for frame rate, `{counts}` for class counts, `{events}` for events and `{key}` for the camera key label. Use `{px_per_cm}` for the scale summary. The Scale item also accepts `{cm:g}` for the scale bar length.
 
 The position input format is `horizontal, vertical, priority`, for example `L, B, 2`. Horizontal values are L (left), C (center), R (right); vertical values are T (top), M (middle), B (bottom). Items at the same position are ordered by ascending priority: smaller values in T/B lie closer to the top/bottom edge; smaller values in M lie closer to the image center, with subsequent items extending above and below. Equal priorities follow settings-row order. Spacing is reserved between items; Events or Camera with no content occupy no layout position. Invalid position input reverts to the last valid value when editing ends.
 

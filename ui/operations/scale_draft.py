@@ -16,6 +16,9 @@ class ScaleDraftMixin:
         values = {key: value for key, _, value in self.scale_review_fields()}
         values['cross_axis_equal_first_tick'] = self.scale_ruler_assumption_default()
         values['area_policy'] = self.saved_scale_panel_options()['area_policy']
+        baseline = getattr(self, 'scale_edit_baseline', None)
+        values['placement_frame'] = (baseline.get('placement_frame') if isinstance(baseline, dict) else
+                                     int(self.current_frame) if baseline is None else None)
         return values
 
     def saved_scale_panel_options(self):
@@ -155,7 +158,7 @@ class ScaleDraftMixin:
     def scale_draft_completed(self, result):
         policy = self.scale_draft_options['area_policy']
         if result.area and not result.notice and policy in ('coverage', 'canvas'):
-            self._scale_coverage = ((policy, self.scale_coverage_key()), result.area)
+            self._scale_coverage = ((policy, self.scale_coverage_key()), result.canvas_area or result.area)
         from ui.scale_review_state import scale_draft_highlights
         self._scale_diagnostic_colors = scale_draft_highlights(result)
         if not self.scale_text_user_dirty:

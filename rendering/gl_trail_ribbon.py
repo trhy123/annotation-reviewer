@@ -341,6 +341,9 @@ uniform highp vec2 u_tile_origin;
 uniform highp vec2 u_tile_size;
 uniform highp vec2 u_viewport;
 uniform int u_samples;
+#if __VERSION__ < 130
+uniform vec2 u_texture_size;
+#endif
 out highp vec4 frag_color;
 void main() {
     ivec2 origin = ivec2(u_tile_origin.x, u_viewport.y - u_tile_origin.y - u_tile_size.y);
@@ -348,7 +351,11 @@ void main() {
     highp vec4 sum = vec4(0.0);
     for (int y = 0; y < u_samples; ++y) {
         for (int x = 0; x < u_samples; ++x) {
+#if __VERSION__ < 130
+            sum += texture2D(u_layer, (vec2(base + ivec2(x, y)) + 0.5) / u_texture_size);
+#else
             sum += texelFetch(u_layer, base + ivec2(x, y), 0);
+#endif
         }
     }
     frag_color = sum / float(u_samples * u_samples);
@@ -398,13 +405,34 @@ class GlTrailRibbonRenderer:
         self._active_records = ()
 
     @staticmethod
+    def _shader_version(context):
+        if context.isOpenGLES():
+            return "300 es"
+        version = context.format().version()
+        if version >= (3, 3):
+            return "330"
+        if version >= (3, 2):
+            return "150"
+        return "130" if version >= (3, 0) else "120"
+
+    @staticmethod
     def _program(vertex, fragment, *, temporal=False):
         from PySide6.QtGui import QOpenGLContext
         from PySide6.QtOpenGL import QOpenGLShader, QOpenGLShaderProgram
         context = QOpenGLContext.currentContext()
         # Qt and strict core drivers need an explicit version before the
         # temporal variant's preprocessor definitions.
-        version = "#version 300 es\n" if context.isOpenGLES() else "#version 330\n"
+        language = GlTrailRibbonRenderer._shader_version(context)
+        version = f"#version {language}\n"
+        if language == "120":
+            # Every vertex of a segment carries identical stroke data, so interpolation
+            # is constant even in a compatibility context without flat qualifiers.
+            vertex = vertex.replace("flat out ", "varying ").replace("in highp ", "attribute highp ")
+            fragment = fragment.replace("flat in ", "varying ").replace("out highp vec4 frag_color;", "")
+            fragment = fragment.replace("frag_color", "gl_FragColor")
+        if language in ("120", "130"):
+            vertex = vertex.replace("highp ", "")
+            fragment = fragment.replace("highp ", "")
         defines = "#define TEMPORAL\n" if temporal else ""
         program = QOpenGLShaderProgram()
         if not program.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Vertex, version + defines + vertex):
@@ -735,6 +763,7 @@ class GlTrailRibbonRenderer:
         program.bind()
         for name, value in (("u_tile_origin", origin), ("u_tile_size", size), ("u_viewport", viewport)):
             self._uniform(gl, program, name, value)
+        self._uniform(gl, program, "u_texture_size", (target.width(), target.height()))
         gl.glUniform1i(program.uniformLocation("u_layer"), 0)
         gl.glUniform1i(program.uniformLocation("u_samples"), int(scale))
         location = program.attributeLocation("a_unit")

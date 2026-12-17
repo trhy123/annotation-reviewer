@@ -2393,6 +2393,12 @@ class OperationsFileMixin:
         self._export_request = None
         saved = saved if isinstance(saved, dict) else {}
         rect = saved.get('frame_rect')
+        positions = saved.get('hud_positions')
+        self.export_hud_positions = {
+            key: xy for key, xy in (positions.items() if isinstance(positions, dict) else ())
+            if isinstance(xy, list) and len(xy) == 2 and all(type(v) in (int, float) and 0 <= v <= 1 for v in xy)}
+        self.export_crop_controller.hud_rects.clear()
+        self.export_crop_controller.hud_drag = None
         valid = (isinstance(rect, list) and len(rect) == 4 and all(isinstance(n, int) for n in rect)
                  and min(rect[:2]) >= 0 and min(rect[2:]) > 0)
         self.export_selection = dict(range_text=str(saved.get('range_text') or ''),
@@ -2704,7 +2710,8 @@ class OperationsFileMixin:
             save_source = copy.copy(saving_session)
             if not csv_export:
                 saved_project_state[1][PROJECT_DISPLAY_STYLE_KEY] = display_styles
-                save_source.metadata = {**saving_session.metadata, PROJECT_DISPLAY_STYLE_KEY: display_styles}
+                sqlite_styles = self.sqlite_display_styles(display_styles)
+                save_source.metadata = {**saving_session.metadata, PROJECT_DISPLAY_STYLE_KEY: sqlite_styles}
             save_source._save_command_signatures = {}
             save_state = self.compact_save_check.checkState()
             compact_save = provisional or csv_export or save_state == Qt.CheckState.Checked
@@ -2947,6 +2954,9 @@ class OperationsFileMixin:
                 if raw_choice.get('raw_cache'):
                     saving_session.metadata.update(raw_cache=str(Path(result[0]).resolve()), raw_storage='embedded')
                 saving_session._saved_project_state = saved_project_state
+                saving_session._inherited_style_values = {
+                    k: v for k, v in display_styles['global'].items()
+                    if compact_save or k not in sqlite_styles.get('global', {})}
                 self.update_saved_display_style_settings(display_styles['global'])
                 if self._current_project_display_styles == display_styles:
                     saving_session.metadata[PROJECT_DISPLAY_STYLE_KEY] = display_styles

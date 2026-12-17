@@ -3,7 +3,6 @@ from datetime import datetime, timezone
 from fractions import Fraction
 import json
 
-import pandas as pd
 from PySide6.QtWidgets import QFormLayout
 from ui.widgets import QCheckBox, QDialog, QDialogButtonBox, QLabel, QLineEdit, QMessageBox, QPlainTextEdit
 from app.i18n import tr
@@ -54,33 +53,6 @@ def review_states(window):
         state = previous.get(key) or {}
         result[key] = state if state.get('fingerprint') == digest else dict(reviewed=False, fingerprint=digest)
     return result
-
-
-def track_warnings(session, selected):
-    start, end = session.working_analysis_start_frame or 1, session.working_analysis_end_frame
-    rows = session.working_df
-    if not end or rows is None or not {'frame', 'track_id'} <= set(rows):
-        return ''
-    frame = pd.to_numeric(rows.frame, errors='coerce')
-    valid = frame.between(start, end) & frame.mod(1).eq(0)
-    if selected:
-        valid &= rows.track_id.isin(selected)
-    frames = frame[valid].groupby(rows.track_id[valid]).agg(['nunique', 'size', 'max'])
-    if selected:
-        frames = frames.reindex(list(selected)).fillna(0)
-    missing = end - start + 1 - frames['nunique']
-    early = frames['max'] < end
-    duplicates = frames['size'] > frames['nunique']
-    affected = frames[(missing > 0) | duplicates]
-    if affected.empty:
-        return ''
-    lines = [tr('Window {a}–{b} · {n} tracks to check', a=start, b=end, n=len(affected))]
-    for key in affected.index[:10]:
-        lines.append(tr('ID {id} · missing {n} · last frame {last} · duplicates {d}',
-                        id=key, n=int(missing[key]), last=int(frames.loc[key, 'max']),
-                        d=int(frames.loc[key, 'size']-frames.loc[key, 'nunique']))
-                     + (' · ' + tr('Ends early') if early[key] else ''))
-    return '\n'.join(lines)
 
 
 def show_time_review(window):
@@ -149,9 +121,6 @@ def show_time_review(window):
         check = checks[key] = QCheckBox(label)
         check.setChecked(bool(states[key].get('reviewed')))
         layout.addRow(QLabel(tr('Reviewed (optional):')) if key == 'scale' else QLabel(), check)
-    warning = track_warnings(session, window.selected_track_ids)
-    if warning:
-        layout.addRow(QLabel(warning))
     buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
     layout.addRow(buttons)
     buttons.rejected.connect(dialog.reject)

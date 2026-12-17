@@ -170,6 +170,27 @@ class TrackingInteractiveTests(unittest.TestCase):
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         self.app.processEvents()
 
+    def test_tracking_shader_failure_does_not_disable_playback(self):
+        from unittest.mock import MagicMock
+        canvas = self.window.canvas
+        canvas.gl_overlay_enabled = True
+        canvas.gl_overlay_epoch = canvas.presentation_epoch
+        canvas.gl_overlay_expected_frame = None
+        canvas.gl_overlay_packet = packet = self.window.tracking_input.track_packet()
+        painter = MagicMock()
+        with patch.object(canvas.gl_tracking_renderer, 'render', side_effect=RuntimeError("GLSL")) as tracking, \
+             patch.object(canvas.gl_overlay_renderer, 'render', return_value=None) as playback, \
+             patch.object(canvas, 'defaultFramebufferObject', return_value=0):
+            self.assertFalse(canvas.render_gl_overlay(painter, tracking_packet=packet))
+            self.assertTrue(canvas.gl_overlay_enabled)
+            self.assertIs(canvas.gl_overlay_packet, packet)
+            self.assertFalse(canvas.render_gl_overlay(painter, tracking_packet=packet))
+            tracking.assert_called_once()
+            self.assertTrue(canvas.render_gl_overlay(painter))
+            playback.assert_called_once()
+            self.assertEqual(painter.endNativePainting.call_count, 2)
+        canvas.clear_gl_overlay()
+
     def mouse(self, kind, x, y, modifiers=Qt.KeyboardModifier.NoModifier):
         position = self.window.tracking_input.point(x, y)
         event = SimpleNamespace(type=lambda: kind, position=lambda: QPointF(position),

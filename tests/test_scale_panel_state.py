@@ -58,7 +58,7 @@ def test_rejected_uniform_trial_uses_its_matrix_without_refitting_the_bars():
 
 
 def test_missing_rank_and_domain_cannot_bypass_conditional_confirmation():
-    inp=SimpleNamespace(area=(0,0,100,100),coverage=None,mode='homography')
+    inp=SimpleNamespace(area=(0,0,100,100),coverage=None,mode='homography',annotation_points=None)
     cal=dict(type='homography',diagnostics=dict(validation_level='conditional_minimum_constraints'))
     with patch('ui.scale_fit.solve_scale_snapshot',return_value=(cal,dict(status='constraints_compatible'))), \
          patch('ui.scale_fit.calibration_type',return_value='homography'):

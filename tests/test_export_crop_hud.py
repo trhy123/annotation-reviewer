@@ -28,6 +28,140 @@ class ExportCropHudTests(unittest.TestCase):
     setUpClass = fixtures.EditInteractionFollowupTests.__dict__['setUpClass']
     setUp = fixtures.EditInteractionFollowupTests.setUp
 
+    def test_file_hud_uses_output_pixels_and_drag_is_export_only(self):
+        from PySide6.QtTest import QTest
+        from rendering.hud_renderer import hud_layout
+        w, canvas = self.w, self.w.canvas
+        w.command_mode_tabs.setCurrentWidget(w.file_tab_widget)
+        w.export_selection['frame_rect'] = (100, 50, 640, 360)
+        for key, check in w.hud_checks.items():
+            check.setChecked(key == 'frame')
+        canvas.resize(800, 600)
+        canvas.set_image(QImage(1600, 900, QImage.Format.Format_RGB32))
+        canvas.set_overlay([], video_info={'hud': w.hud_settings()})
+        controller = w.export_crop_controller
+        def drawn_rect():
+            layer = QImage(800, 600, QImage.Format.Format_ARGB32_Premultiplied)
+            layer.fill(Qt.transparent)
+            painter = QPainter(layer)
+            try:
+                canvas.draw_fixed_hud(painter)
+            finally:
+                painter.end()
+            return controller.hud_rects['frame']
+        initial = drawn_rect()
+        self.assertAlmostEqual(initial.left(), 112.)
+        self.assertAlmostEqual(initial.bottom(), 398.)
+        start = canvas.video_to_widget_float(initial.center().x(), initial.center().y(), output=True)
+        end = start + type(start)(30, -20)
+        QTest.mousePress(canvas, Qt.LeftButton, pos=start)
+        QTest.mouseMove(canvas, end)
+        QTest.mouseRelease(canvas, Qt.LeftButton, pos=end)
+        after = drawn_rect()
+        self.assertAlmostEqual(after.left()-initial.left(), 60, delta=1)
+        self.assertAlmostEqual(after.top()-initial.top(), -40, delta=1)
+        self.assertNotIn('export_position', w.hud_settings()['frame'])
+        export = w.export_display_options()['hud']
+        block = hud_layout(640, 360, canvas.overlay_frame_id, canvas.overlay_total_frames, {}, {}, settings=export)[0]
+        self.assertEqual(after, block['rect'].translated(100, 50))
+        canvas.zoom = 2.
+        self.assertEqual(after, drawn_rect())
+        w.reset_hud_positions()
+        self.assertEqual(initial, drawn_rect())
+
+    def test_file_hud_matches_export_pixels_after_crop(self):
+        from rendering.export_annotations import finish_export_frame, image_for_frame
+        w, canvas = self.w, self.w.canvas
+        w.command_mode_tabs.setCurrentWidget(w.file_tab_widget)
+        bounds = w.export_selection['frame_rect'] = (60, 26, 600, 320)
+        w.export_hud_positions = {'frame': [.26, .4]}
+        for key, check in w.hud_checks.items():
+            check.setChecked(key == 'frame')
+        canvas.resize(800, 440)
+        canvas.set_image(QImage(800, 440, QImage.Format.Format_RGB32))
+        canvas.set_overlay([], frame_id=3, total_frames=30, video_info={'hud': w.hud_settings()})
+        data = np.zeros((440, 800, 3), np.uint8)
+        image = image_for_frame(data)
+        painter = QPainter(image)
+        try:
+            canvas.draw_fixed_hud(painter)
+        finally:
+            painter.end()
+        actual = finish_export_frame(np.zeros_like(data), 3, dict(total_frames=30), {},
+                                     dict(hud=w.hud_settings(export=True)), bounds, None)
+        self.assertGreater(actual.sum(), 0)
+        np.testing.assert_array_equal(actual, data[26:346, 60:660])
+
+    def test_file_overlays_use_one_output_pixel_for_geometry_grid_and_labels(self):
+        w, canvas = self.w, self.w.canvas
+        w.command_mode_tabs.setCurrentWidget(w.file_tab_widget)
+        canvas.resize(400, 300)
+        canvas.set_image(QImage(800, 400, QImage.Format.Format_RGB32))
+        w.export_selection['frame_rect'] = (12, 8, 600, 350)
+        canvas.set_overlay([], video_info={})
+        layer = QImage(400, 300, QImage.Format.Format_ARGB32_Premultiplied)
+        painter = QPainter(layer)
+        records = []
+        def sample(painter):
+            records.append((canvas.display_scale(), painter.transform().m11(),
+                            canvas.video_to_widget_float(50, 70).toTuple()))
+        try:
+            with patch.object(canvas, 'draw_vector_boxes', side_effect=sample), patch.object(
+                    canvas, 'draw_metric_grid_overlay', side_effect=sample):
+                for zoom in (1., 3.):
+                    canvas.zoom = zoom
+                    canvas._update_rects()
+                    before = canvas._draw_rect
+                    canvas.draw_export_preview(painter, False)
+                    self.assertEqual(canvas._draw_rect, before)
+                    self.assertTrue(painter.transform().isIdentity())
+        finally:
+            painter.end()
+        self.assertEqual(records, [(1., .5, (50,70))]*2 + [(1., 1.5, (50,70))]*2)
+
+    def test_file_packet_omits_selection_without_clearing_the_review_selection(self):
+        from rendering.overlay_data_store import FLAG_SELECTED, OverlayStyle
+        w = self.w
+        item = dict(frame=1, track_id=1, x=150, y=76, w=64, h=40, detected=1,
+                    _review_uid='row', **{'class': 'bee'})
+        def selected():
+            packet = w.build_overlay_packet(1, generation=3, style=OverlayStyle(), trails=[],
+                trail_config=None, manual_points=[], dynamic_items=[item], use_snapshot=False,
+                selected_uids={'row'}, image_size=(800, 440))
+            return bool(packet.flags[0] & FLAG_SELECTED)
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        self.assertTrue(selected())
+        w.command_mode_tabs.setCurrentWidget(w.file_tab_widget)
+        self.assertFalse(selected())
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        self.assertTrue(selected())
+
+    def test_file_box_width_matches_export_and_ignores_review_selection(self):
+        from rendering.qt_export_renderer import OffscreenQtCompositor, image_for_frame
+        from rendering.gl_export_renderer import OffscreenFrameRequest
+        from rendering.overlay_data_store import OverlayDataStore, OverlayStyle
+        w, canvas = self.w, self.w.canvas
+        w.command_mode_tabs.setCurrentWidget(w.file_tab_widget)
+        canvas.resize(800, 440)
+        canvas.set_image(QImage(800, 440, QImage.Format.Format_RGB32))
+        item = dict(frame=1, track_id=1, x=150, y=76, w=64, h=40, detected=1,
+                    _review_uid='row', **{'class': 'bee'})
+        canvas.set_overlay([item], show_ids=False, selected_uids={'row'}, box_thickness=2)
+        preview = np.zeros((440, 800, 3), np.uint8)
+        image = image_for_frame(preview)
+        painter = QPainter(image)
+        try:
+            canvas._update_rects()
+            canvas.draw_export_preview(painter, False)
+        finally:
+            painter.end()
+        packet = OverlayDataStore().build_packet(1, generation=1, image_size=(800, 440),
+            style=OverlayStyle(show_ids=False, box_width=2), dynamic_items=[item], use_snapshot=False)
+        req = OffscreenFrameRequest(1, np.zeros_like(preview), packet)
+        output = OffscreenQtCompositor((800, 440)).render_batch([req])[0][1]
+        self.assertGreater(output.max(), 0)
+        np.testing.assert_array_equal(preview.any(axis=2), output.any(axis=2))
+
     def test_file_description_scroll_and_copy(self):
         from PySide6.QtCore import QPoint
         from PySide6.QtTest import QTest

@@ -12,7 +12,10 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainterPath, QPen
 
 
-HUD_TYPES = ('frame', 'time', 'scale', 'counts', 'events', 'camera')
+HUD_TEMPLATES = dict(frame='Frame {frame}/{total}', time='Time {time}/{duration}',
+                     scale='{cm:g} cm', counts='{counts}', events='{events}', camera='Cam')
+HUD_TYPES = tuple(HUD_TEMPLATES)
+HUD_VARIABLES = ('frame', 'total', 'time', 'duration', 'fps', 'counts', 'events', 'key', 'px_per_cm')
 HUD_DEFAULTS = {
     'frame': dict(font_size=25, position='L, B, 2', weight=700),
     'time': dict(font_size=25, position='L, B, 3', weight=600, enabled=False),
@@ -157,10 +160,11 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
     from rendering.reviewer_render import frame_marker_labels
     options = dict(settings or {})
     blocks = []
-    for name in HUD_TYPES:
+    for name in (*HUD_TYPES, *(k for k in options if k.startswith('custom_'))):
         style = dict(color=(255, 255, 255), outline_color=(0, 0, 0), outline_width=2, enabled=True)
-        style.update(HUD_DEFAULTS[name])
+        style.update(HUD_DEFAULTS.get(name, HUD_DEFAULTS['frame']))
         setting = options.get(name, {})
+        style.setdefault('text', HUD_TEMPLATES.get(name, ''))
         style.update(setting if isinstance(setting, dict) else {'enabled': bool(setting)})
         if style['enabled']:
             blocks.append(dict(name=name, style=style, texts=[], width=0, height=0))
@@ -201,29 +205,35 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
                        font_size=16, position='L, T, 0', weight=600), texts=[], width=0, height=0)
         blocks.append(warning)
         add_text(warning, tr('Source frame · registration unavailable'))
+    fps = safe_float(video_info.get('fps'), 0.)
+    variables = dict(frame=frame, total=total, events=', '.join(labels), key=(camera or {}).get('keyframe_label') or '',
+                     counts=format_class_counts(counts, options.get('counts')), time='', duration='', fps='',
+                     px_per_cm=f'{scale/display_scale:g}' if math.isfinite(scale) else '')
+    if math.isfinite(fps) and fps > 0:
+        timestamps = video_info.get('frame_pts')
+        if timestamps:
+            elapsed = timestamps[max(1, min(frame, len(timestamps)))-1] - timestamps[0]
+            interval = timestamps[-1] - timestamps[-2] if len(timestamps) > 1 else 0.
+            duration = timestamps[-1] - timestamps[0] + (interval if interval > 0 else 1/fps)
+        else:
+            elapsed, duration = (frame-1)/fps, total/fps
+        variables.update(fps=f'{fps:g}', time=format_video_time(elapsed, show_hours=duration >= 3600),
+                         duration=format_video_time(duration, show_hours=duration >= 3600))
+
+    def content(block, **extra):
+        text = block['style']['text']
+        return text.format(**(variables | extra))
+
     for block in blocks:
         name = block['name']
-        if name == 'frame':
-            add_text(block, block['style'].get('text','Frame {frame}/{total}').format(frame=frame,total=total))
-        elif name == 'time':
-            fps = safe_float(video_info.get('fps'), 0.)
-            if not fps or fps <= 0 or not math.isfinite(fps):
+        if name == 'registration':
+            continue
+        if name in ('frame', 'time', 'counts', 'events') or name.startswith('custom_'):
+            if name == 'time' and not variables['time'] or name == 'events' and not labels:
                 continue
-            timestamps = video_info.get('frame_pts')
-            if timestamps:
-                elapsed = timestamps[max(1, min(frame, len(timestamps)))-1] - timestamps[0]
-                interval = timestamps[-1] - timestamps[-2] if len(timestamps) > 1 else 0.
-                duration = timestamps[-1] - timestamps[0] + (interval if interval > 0 else 1/fps)
-            else:
-                elapsed, duration = (frame-1)/fps, total/fps
-            show_hours = duration >= 3600
-            text = block['style'].get('text', 'Time {time}/{total}')
-            add_text(block, text.format(time=format_video_time(elapsed, show_hours=show_hours),
-                                        total=format_video_time(duration, show_hours=show_hours)))
-        elif name == 'counts':
-            add_text(block, format_class_counts(counts, block['style']))
-        elif name == 'events' and labels:
-            add_text(block, ', '.join(labels))
+            text = content(block)
+            if text:
+                add_text(block, text)
         elif name == 'scale' and math.isfinite(scale) and scale > 0:
             cal = normalize_calibration(video_info.get('scale_calibration'), scale/display_scale)
             pw, ph = video_info.get('scale_picture_size', (video_info.get('width') or width/display_scale,
@@ -237,7 +247,7 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
             start, end, cm = measured
             memory['cm'] = cm
             delta = (end-start)*display_scale
-            label = block['style'].get('text','{cm:g} cm').format(cm=cm)
+            label = content(block, cm=cm)
             if isinstance(cal, dict) and cal['type'] == 'ruler_1d':
                 from app.i18n import tr
                 label += ' · ' + tr('Along ruler')
@@ -265,7 +275,7 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
             dx, dy = float(motion.get('dx', 0)), float(motion.get('dy', 0))
             magnitude = math.hypot(dx, dy)
             if motion.get('active') and math.isfinite(magnitude) and magnitude > 0:
-                add_text(block, block['style'].get('text','Cam'), top=block['height']+4, factor=.4, weight=500)
+                add_text(block, content(block), top=block['height']+4, factor=.4, weight=500)
                 length = max(24, min(max(36, width/10), 18+float(motion.get('scale', 3))*magnitude))
                 block['width'] = max(block['width'], length+24)
                 center = QPointF(block['width']/2, block['height']+12+length/2)
@@ -317,13 +327,20 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
                 if visible:
                     rect = block['rect'] = min(visible, key=lambda r: abs(r.top()-rect.top()))
             occupied.append(rect)
+    for block in result:
+        position = block['style'].get('export_position')
+        if position is not None:
+            rect = block['rect']
+            rect.moveLeft(min(position[0]*width, max(0., width-rect.width())))
+            rect.moveTop(min(position[1]*height, max(0., height-rect.height())))
     return result
 
 
 def draw_hud(painter, width, height, frame, total, video_info, counts, camera=None,
              *, settings=None, display_scale=1.0):
-    for block in hud_layout(width, height, frame, total, video_info, counts, camera,
-                            settings=settings, display_scale=display_scale):
+    blocks = hud_layout(width, height, frame, total, video_info, counts, camera,
+                        settings=settings, display_scale=display_scale)
+    for block in blocks:
         style, rect = block['style'], block['rect']
         color, outline, stroke = style['color'], style['outline_color'], style['outline_width']
         for x, y, value, size, weight, text_stroke in block['texts']:
@@ -345,3 +362,4 @@ def draw_hud(painter, width, height, frame, total, video_info, counts, camera=No
                 painter.drawLine(start+origin, end+origin)
                 for head in heads:
                     painter.drawLine(end+origin, head+origin)
+    return blocks

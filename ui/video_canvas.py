@@ -133,6 +133,7 @@ class _VideoCanvasMixin:
         self.overlay_class_counts: dict[str, int] | None = None
         self.overlay_selected_uids: set[str] = set()
         self.overlay_trails: list[dict[str, Any]] = []
+        self._export_clip = None
         self.overlay_ribbons = ()
         self.overlay_manual_points: list[dict[str, Any]] = []
         self.overlay_camera_motion: dict[str, Any] = {}
@@ -210,6 +211,7 @@ class _VideoCanvasMixin:
         self.overlay_gpu_enabled = False
         self.gl_overlay_renderer = GlOverlayRenderer()
         self.gl_tracking_renderer = GlOverlayRenderer()
+        self.gl_tracking_error = ''
         self.gl_static_overlay_renderer = GlOverlayRenderer()
         self.gl_video_renderer = GlVideoFrameRenderer()
         self.gl_video_enabled = False
@@ -247,6 +249,7 @@ class _VideoCanvasMixin:
     def initializeGL(self) -> None:  # noqa: N802
         from media.gpu import render_gpu_name
         self.render_gpu_name = render_gpu_name(QOpenGLContext.currentContext())
+        self.gl_tracking_error = ''
         try:
             self.gl_overlay_renderer.initialize()
         except Exception as exc:
@@ -836,6 +839,8 @@ class _VideoCanvasMixin:
         packet = self.gl_overlay_packet if tracking_packet is None else tracking_packet
         renderer = self.gl_overlay_renderer if tracking_packet is None else self.gl_tracking_renderer
         if tracking_packet is not None:
+            if self.gl_tracking_error:
+                return False
             renderer.set_packet(packet)
         if not self.gl_overlay_enabled or packet is None:
             return False
@@ -862,7 +867,8 @@ class _VideoCanvasMixin:
                 framebuffer=int(self.defaultFramebufferObject()),
                 source_to_output=self.video_to_display_matrix,
                 output_size=self.picture_size,
-                pixel_ratio=pixel_ratio,
+                pixel_ratio=pixel_ratio * self.display_scale() if self.file_preview_active() else pixel_ratio,
+                output_pixels=self.file_preview_active(),
                 draw_geometry=True if tracking_packet is not None else self.gl_overlay_draw_geometry,
                 draw_trails=True if tracking_packet is not None else self.gl_overlay_draw_trails,
                 draw_text=False if tracking_packet is not None else self.gl_overlay_draw_text,
@@ -881,9 +887,17 @@ class _VideoCanvasMixin:
                 self.gl_overlay_last_drawn_frame = int(packet.frame_id)
             return True
         except Exception as exc:
+            renderer.set_packet(None)
+            if tracking_packet is not None:
+                # Tracking has its own Qt drawing path. Leave the playback packet and GL state enabled.
+                self.gl_tracking_error = str(exc) or type(exc).__name__
+                window = self.window()
+                if hasattr(window, 'report_trail_shader_status'):
+                    message = 'Shader fallback: Tracking (Qt) · ' + self.gl_tracking_error
+                    QTimer.singleShot(0, window, lambda: window.report_trail_shader_status(message))
+                return False
             self.gl_overlay_last_error = str(exc)
             self.gl_overlay_enabled = False
-            renderer.set_packet(None)
             self.glOverlayFailed.emit(self.gl_overlay_last_error)
             return False
         finally:
@@ -1675,8 +1689,9 @@ class _VideoCanvasMixin:
                 ribbons = ribbons_from_trails(resolved)
             source = (geometry, ribbons, ribbon_signature(ribbons))
             self._qt_trail_source_cache = source
-        dpr = max(.1, float(painter.device().devicePixelRatioF()))
-        size = self.physical_viewport(dpr)
+        exporting = self._export_clip is not None
+        dpr = 1. if exporting else max(.1, float(painter.device().devicePixelRatioF()))
+        size = self.picture_size if exporting else self.physical_viewport(dpr)
         transform = np.array(((scale * dpr, 0., self._draw_rect.x() * dpr),
                               (0., scale * dpr, self._draw_rect.y() * dpr),
                               (0., 0., 1.)), dtype=float)
@@ -1689,7 +1704,8 @@ class _VideoCanvasMixin:
             self._qt_trail_raster_cache = cached
         if not cached[1].isNull():
             painter.save()
-            painter.resetTransform()
+            if not exporting:
+                painter.resetTransform()
             painter.setOpacity(1.)
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
             painter.drawImage(cached[2], cached[1])
@@ -1761,7 +1777,7 @@ class _VideoCanvasMixin:
             pos = self.video_to_widget_float(float(x), float(y))
             cls = str(point.get("class", "")).strip().lower()
             size = 8
-            if self.manual_point_key(point) in self.overlay_selected_manual_keys:
+            if self._export_clip is None and self.manual_point_key(point) in self.overlay_selected_manual_keys:
                 radius = max(12, int(round(size * 1.65)))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.setPen(QPen(QColor(0, 0, 0), 5))
@@ -1885,7 +1901,7 @@ class _VideoCanvasMixin:
             pos = self.video_to_widget_float(float(x), float(y))
             radius = 8
             color = self.tuple_qcolor(marker.get("color", (0, 255, 255)), 235)
-            if idx is not None and self.selected_camera_anchor_index == int(idx):
+            if self._export_clip is None and idx is not None and self.selected_camera_anchor_index == int(idx):
                 fill = QColor(color)
                 fill.setAlpha(80)
                 painter.setBrush(fill)
@@ -1982,7 +1998,7 @@ class _VideoCanvasMixin:
             if rect is None:
                 continue
             uid = str(item.get("_review_uid") or item.get("row_uid") or "")
-            selected = bool(uid and uid in self.overlay_selected_uids)
+            selected = self._export_clip is None and bool(uid and uid in self.overlay_selected_uids)
             color = self.class_qcolor(item)
             if item.get('_preview_discarded'):
                 color = QColor(0,0,0)
@@ -2047,7 +2063,8 @@ class _VideoCanvasMixin:
                     or (safe_int(item.get("_binding_candidate_preview"), 0) == 1)
                 )
                 display_thickness = box_width * (2.0 if manual_matched else 1.0)
-                painter.setPen(QPen(box_color, display_thickness))
+                # The export packet adds half a pixel to each nonzero box outline.
+                painter.setPen(QPen(box_color, display_thickness + (.5 if self._export_clip is not None else 0.)))
                 self.paint_box_outline(painter, rect, quad)
                 if manual_matched:
                     diagonal_color = color if merge_final else self.manual_identity_color(item, color)
@@ -2083,6 +2100,10 @@ class _VideoCanvasMixin:
                                     style, id_label=display_track_id(track_id) + str(item.get('_lab_marker', '')),
                                     id_rgb=self.track_qcolor(track_id).getRgb()[:3])
         for instance in text:
+            if self._export_clip is not None:
+                from rendering.hud_renderer import draw_text_instance
+                draw_text_instance(painter, instance, QPointF(instance.x, instance.y))
+                continue
             for pos, part, weight, italic in positioned_text_runs(painter, instance, QPointF(instance.x, instance.y)):
                 self.draw_outlined_text(painter, pos, part, QColor(*instance.rgba), size=instance.size,
                                         weight=weight, outline=QColor(*instance.outline_rgba),
@@ -2103,7 +2124,7 @@ class _VideoCanvasMixin:
     def metric_overlay_view(self):
         """Map the visible canvas, including the area beside a fixed video."""
         self._update_rects()
-        clip = QRectF(self.rect())
+        clip = QRectF(self._export_clip if self._export_clip is not None else self.rect())
         if self.video_to_display_matrix is not None:
             clip = clip.intersected(self._draw_rect)
         scale = max(self.display_scale(), 1e-9)
@@ -2405,6 +2426,40 @@ class _VideoCanvasMixin:
         finally:
             painter.restore()
 
+    def file_preview_active(self):
+        crop = getattr(self, 'export_crop_controller', None)
+        return crop is not None and crop.preview()
+
+    def draw_export_preview(self, painter, gl_overlay_drawn):
+        # Resolve sizes, label offsets and line patterns before zooming the whole output.
+        from rendering.export_annotations import draw_export_axes
+        controller = self.export_crop_controller
+        target = self._draw_rect
+        painter.save()
+        try:
+            painter.translate(target.topLeft())
+            painter.scale(self.display_scale(), self.display_scale())
+            self._draw_rect = QRectF(0, 0, *self.picture_size)
+            self._export_clip = self._draw_rect if self._painting_local else controller.output_rect()
+            painter.setClipRect(self._draw_rect, Qt.IntersectClip)
+            painter.setRenderHint(QPainter.Antialiasing)
+            if not gl_overlay_drawn:
+                self.draw_vector_trails(painter)
+                self.draw_manual_points(painter)
+                self.draw_vector_boxes(painter)
+                painter.setOpacity(1.)
+            self.draw_camera_motion_marker(painter)
+            if self.overlay_video_info.get('camera_frame_status') not in ('source_fallback', 'unregistered', 'review_unresolved'):
+                self.draw_metric_grid_overlay(painter)
+                plane = self.metric_plane
+                if self.overlay_show_axes and plane and plane['has_origin']:
+                    draw_export_axes(painter, self._export_clip, plane, plane['transform'],
+                                     dict(axis_settings=controller.window.export_axis_settings()))
+        finally:
+            self._draw_rect = target
+            self._export_clip = None
+            painter.restore()
+
     def draw_fixed_hud(self, painter: QPainter) -> None:
         if self.picture_size is None:
             return
@@ -2412,6 +2467,10 @@ class _VideoCanvasMixin:
         counts = self.overlay_class_counts
         if counts is None:
             counts = count_classes(self.overlay_items)
+        crop = getattr(self, 'export_crop_controller', None)
+        if crop is not None and crop.preview():
+            crop.draw_hud(painter, counts)
+            return
         painter.save()
         bounds = (*self.widget_to_video_float(QPoint(0, 0), allow_outside=True, output=True),
                   *self.widget_to_video_float(QPoint(self.width(), self.height()), allow_outside=True, output=True))
@@ -2465,7 +2524,7 @@ class _VideoCanvasMixin:
             self._draw_rect = QRectF()
             self._rects_key = None
             return
-        if self._painting_local:
+        if self._painting_local or self._export_clip is not None:
             return
         img_w, img_h = size
         widget_w, widget_h = self.width(), self.height()
@@ -2659,6 +2718,13 @@ class _VideoCanvasMixin:
                     outline=QColor(0,0,0), outline_width=2)
                 return
             gl_overlay_drawn = self.render_gl_overlay(painter)
+            if self.file_preview_active():
+                self.draw_export_preview(painter, gl_overlay_drawn)
+                if self._painting_local:
+                    self._finish_local_scene(painter, image)
+                self.draw_fixed_hud(painter)
+                self.export_crop_controller.paint(painter)
+                return
             self.refresh_gl_static_overlay_packet()
             gl_static_overlay_drawn = self.render_gl_static_overlay(painter)
             for point, style in self.coordinate_markers:

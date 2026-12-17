@@ -15,6 +15,76 @@ class SettingsScopeTests(unittest.TestCase):
     setUpClass = classmethod(test_settings_roundtrip.SettingsRoundtripTests.setUpClass.__func__)
     window = test_settings_roundtrip.SettingsRoundtripTests.window
 
+    def test_hud_ok_updates_preview_but_only_save_settings_writes_defaults(self):
+        from ui.hud_types import HudTypesDialog
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:
+            def edit(dialog):
+                dialog.table.item(0, 2).setText('Picture {frame}')
+                dialog.add_item()
+                dialog.accept()
+                return dialog.result()
+            w.settings.sync()
+            before = dict((k, w.settings.value(k)) for k in w.settings.allKeys())
+            with patch.object(HudTypesDialog, 'exec', edit), patch.object(w, 'show_frame') as refresh:
+                w.hud_items_button.click()
+                self.assertTrue(refresh.called)
+                refresh.reset_mock()
+                key = w.hud_definitions[-1]['key']
+                w.hud_controls[key]['font'].setValue(37)
+                self.assertTrue(refresh.called)
+            self.assertEqual(w.hud_settings()['frame']['text'], 'Picture {frame}')
+            self.assertEqual(w.hud_settings()[key]['font_size'], 37)
+            self.assertEqual({k: w.settings.value(k) for k in w.settings.allKeys()}, before)
+            w.save_display_settings(scope='HUD')
+            w.hud_controls[key]['font'].setValue(38)
+            self.app.processEvents()
+            self.assertIn('HUD', w.unsaved_settings_groups)
+            w.settings_scope_combo.setCurrentText('HUD')
+            w.reset_display_settings_btn.click()
+            self.assertEqual(w.hud_settings()[key]['font_size'], 37)
+
+    def test_personal_defaults_survive_project_styles_and_scoped_reset(self):
+        from core.display_settings import PROJECT_DISPLAY_STYLE_KEY as styles
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:
+            w._recovery_enabled = False
+            w.box_thickness_spin.setValue(3)
+            w.save_display_settings(scope='Box')
+            w.metric_grid_opacity_spin.setValue(33)
+            w.session.annotation_path = Path(folder)/'test.sqlite'
+            w.session.metadata[styles] = {'global': {'display/box_line': 5.}}
+            w.restore_project_display_styles()
+            w.session._saved_project_state = w.capture_project_state(frozen=True)
+            self.app.processEvents()
+            self.assertFalse(w.session.dirty)
+            self.assertEqual(w.box_thickness_spin.value(), 5)
+            self.assertEqual(w.metric_grid_opacity_spin.value(), 33)
+            w.overlay_packet_prefetch_frames_spin.setValue(12)
+            w.refresh_settings_dirty_state()
+            self.assertFalse(w.session.dirty)
+            w.box_thickness_spin.setValue(6)
+            w.metric_grid_opacity_spin.setValue(44)
+            w.refresh_settings_dirty_state()
+            self.assertTrue(w.session.dirty)
+            w.settings_scope_combo.setCurrentText('Box')
+            w.reset_display_settings_btn.click()
+            self.assertEqual(w.box_thickness_spin.value(), 3)
+            self.assertEqual(w.metric_grid_opacity_spin.value(), 44)
+            self.assertTrue(w.session.dirty)
+            w.settings_scope_combo.setCurrentText('All')
+            w.reset_display_settings_btn.click()
+            self.app.processEvents()
+            self.assertFalse(w.session.dirty)
+            self.assertFalse(w.unsaved_settings_groups)
+            w.box_thickness_spin.setValue(4)
+            w.refresh_settings_dirty_state()
+            self.assertTrue(w.session.dirty)
+            w.set_widget_value_quietly(w.camera_motion_threshold_spin, 9)
+            w.session.working_info_points['start_frame'] = 42
+            w.reset_display_settings_btn.click()
+            self.assertTrue(w.session.dirty)
+            self.assertNotEqual(w.pending_project_changes()[3], 'Display styles changed')
+            self.assertEqual(w.camera_motion_threshold(), 9)
+
     def test_time_units_and_live_language_save_and_reset_in_others_scope(self):
         from app.i18n import install
         install(self.app,'en')

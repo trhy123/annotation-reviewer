@@ -330,6 +330,7 @@ uniform highp vec3 u_source_to_output_0;
 uniform highp vec3 u_source_to_output_1;
 uniform highp vec3 u_source_to_output_2;
 varying lowp vec4 v_color;
+uniform highp float u_pattern_scale;
 varying highp float v_along;
 varying highp float v_style;
 varying highp float v_across;
@@ -368,7 +369,7 @@ void main() {
                            1.0 - widget.y / u_viewport.y * 2.0);
     gl_Position = vec4(clip, 0.0, 1.0);
     v_color = i_color;
-    v_along = (a_unit.x + i_offset / max(length(i_segment.zw-i_segment.xy), 0.0001)) * length_px;
+    v_along = (a_unit.x + i_offset / max(length(i_segment.zw-i_segment.xy), 0.0001)) * length_px / u_pattern_scale;
     v_style = i_params.y;
     v_across = (a_unit.y*2.0-1.0)*(half_width+wave_amp);
     v_half_width = half_width;
@@ -916,6 +917,7 @@ class GlOverlayRenderer:
         source_to_output: np.ndarray | None = None,
         output_size: tuple[int, int] | None = None,
         pixel_ratio: float = 1.0,
+        output_pixels: bool = False,
         draw_geometry: bool = True,
         draw_trails: bool = True,
         draw_text: bool = True,
@@ -924,6 +926,7 @@ class GlOverlayRenderer:
         if self.packet is None:
             return RenderMetrics() if collect_metrics else None
         self.initialize()
+        self._pattern_scale = max(1e-6, float(pixel_ratio)) if output_pixels else 1.0
         temporal = self.packet.shader_trails
         # Trajectories have their own coverage/age pass. The ordinary stroke
         # program below remains for axes/boxes; a shader failure must not turn
@@ -1249,8 +1252,9 @@ class GlOverlayRenderer:
         )
         gl.glUniform1f(
             program.uniformLocation("u_pixel_scale"),
-            max(0.1, float(pixel_ratio)),
+            max(1e-6, float(pixel_ratio)),
         )
+        gl.glUniform1f(program.uniformLocation("u_pattern_scale"), self._pattern_scale)
         for row in range(3):
             gl.glUniform3f(
                 program.uniformLocation(f"u_source_to_output_{row}"),

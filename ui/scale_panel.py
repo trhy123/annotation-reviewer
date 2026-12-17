@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QRubberBand, QScrollArea,
 from app.i18n import tr
 from ui.help_text import set_help
 from ui.scale_review_state import proportional_button_rows, scale_point_display, saved_scale_mode, saved_scale_click_sigma, scale_bar_role
-from core.scale_calibration import calibration_lines, calibration_constraints
+from core.scale_calibration import calibration_lines, calibration_constraints, calibration_type
 from ui.widgets import (CompactTextButton, QCheckBox, QComboBox, QDialog, QLabel, QLineEdit,
                         QMenu, QPushButton, ResolvedComboBox)
 
@@ -206,6 +206,7 @@ class ScalePanelMixin:
                       self.apply_point_scale_btn, self.scale_cancel_btn)
 
         self.scale_area_combo = combo(SCALE_AREAS, 90)
+        set_help(self.scale_area_combo, tr('Expanded canvas includes registered annotations and markers where the mapping remains valid. Custom area keeps fixed bounds.'))
         self.scale_area_combo.setPlaceholderText('—')
         self.scale_area_combo.activated.connect(lambda _: self.set_scale_area(self.scale_area_combo.currentData()))
         self.scale_draw_btn = button('Draw', self.change_scale_draw, checkable=True)
@@ -231,8 +232,6 @@ class ScalePanelMixin:
         self.scale_settings_menu.addAction(tr('Undo'), lambda: self.undo_scale_draft())
         self.scale_settings_menu.addAction(tr('Redo'), lambda: self.undo_scale_draft(redo=True))
         self.scale_settings_menu.addAction(tr('Select bars'), self.select_scale_rulers)
-        panel.add_row(caption('Area:', True), self.scale_area_combo, self.scale_draw_btn, caption('Cross:'),
-                      self.scale_cross_combo, caption('Click σ (px):'), self.scale_sigma_edit, scale_settings)
         set_help(self.scale_sigma_edit, tr('Click uncertainty (one standard deviation, in Scale reference pixels). Larger values tolerate less precise observations, not greater guaranteed accuracy.'))
 
         self.scale_bar_combo = combo(width=48, width_labels=('L888 ×', 'Multiple…', '20 bars'))
@@ -272,6 +271,8 @@ class ScalePanelMixin:
         panel.add_row(caption('Constraint:', True), self.scale_constraint_combo, self.scale_constraint_edit,
                       self.scale_constraint_unit, self.scale_intervals_btn, self.scale_add_angle_btn,
                       self.scale_clear_constraint_btn)
+        panel.add_row(caption('Area:', True), self.scale_area_combo, self.scale_draw_btn, caption('Cross:'),
+                      self.scale_cross_combo, caption('Click σ (px):'), self.scale_sigma_edit, scale_settings)
 
         self.scale_need_label = flexible(QLabel(), 0)
         self.scale_need_label.setTextFormat(Qt.TextFormat.RichText)
@@ -632,7 +633,11 @@ class ScalePanelMixin:
             kinds = {source for _, source in observations}
             kind = next(iter(kinds)) if len(kinds) == 1 else 'mixed'
             values = (None, None, next(iter(frames)) if len(frames) == 1 else None)
-        self.scale_frame_caption.setText(tr('Ref:' if kind in ('reference', 'unknown') else 'Frame:'))
+        numeric = not bars and (self.scale_edit_active or
+                                calibration_type(self.current_committed_scale_calibration()) == 'uniform')
+        if numeric:
+            values = (None, None, self.numeric_scale_frame())
+        self.scale_frame_caption.setText(tr('Ref:' if not self.scale_edit_active and kind in ('reference', 'unknown') else 'Frame:'))
         tip = (tr('Source picture pixels and frame') if kind == 'source' else
                tr('Reference pixels and reference frame; original point observation unavailable. Re-place the point to record a source observation.') if kind == 'reference' else
                tr('Reference pixels; original point observation and reference frame unavailable.') if kind in ('mixed', 'unknown') else
@@ -642,18 +647,21 @@ class ScalePanelMixin:
             if not self.scale_edit_active or not field.hasFocus() or not field.isModified():
                 field.setText('' if value is None else str(round(value)))
                 field.setModified(False)
-            field.setEnabled(bool(bars) if field is frame else point is not None)
-            field.setReadOnly(not self.scale_edit_active or kind != 'source')
+            field.setEnabled(bool(bars) or numeric if field is frame else point is not None)
+            field.setReadOnly(not self.scale_edit_active or (field is not frame and kind != 'source'))
             field.setToolTip(tip)
         self._scale_locate_frame = values[2]
-        if kind == 'source':
+        if numeric:
+            tip = tr('Placement frame for the numeric scale. The ratio stays unchanged.')
+        elif self.scale_edit_active and bars:
             tip = tr('Change the selected point, selected bars or all bars when none are selected. Coordinates are reprojected through Camera.')
-            if point:
+            if point and kind == 'source':
                 observation = self.scale_point_observation(bars[0], point[1])
                 original = observation.get('original_observation')
                 if original:
                     tip = tr('Reprojected from frame {frame}. Editing X or Y records an observation in the displayed frame.',
                              frame=original['frame'])
+        frame.setToolTip(tip)
         self.scale_frame_caption.setToolTip(tip)
         if len(frames) > 1:
             frame.setPlaceholderText(tr('Multiple'))
@@ -722,21 +730,36 @@ class ScalePanelMixin:
         self.scale_evidence_changed()
         self.refresh_scale_bar_overlay()
 
+    def numeric_scale_frame(self):
+        if self.scale_edit_active:
+            return self.scale_draft_options.get('placement_frame')
+        cal = self.current_committed_scale_calibration()
+        return cal.get('placement_frame') if isinstance(cal, dict) else None
+
     def reframe_scale_selection(self, frame):
         """Prepare every projection before modifying anything in the draft."""
         bars = self.scale_pending_bars
         selected = self.scale_selected_bar_indexes() or range(len(bars))
-        targets = ([self.scale_selected_point] if self.scale_selected_point is not None else
+        if not bars:
+            self.set_scale_option('placement_frame', frame)
+            return True
+        targets = ([self.scale_selected_point] if self.scale_selected_point is not None and len(selected) == 1 else
                    [(i, j) for i in selected for j in range(len(bars[i]['points']))])
         width, height = self.session.annotation_view_size()
         changes = []
         for index, point in targets:
             observation = self.scale_point_observation(bars[index], point)
             if observation is None:
-                return False
-            if observation['frame'] == frame:
-                continue
-            source = observation.get('original_observation', observation)
+                (x, y, ref), _ = scale_point_display(bars[index], point)
+                if (ref is None and self.camera_motion_enable_check.isChecked()
+                        and (self.camera_motion_keyframes or self.camera_motion_by_frame)):
+                    self.statusBar().showMessage(tr('Source frame · registration unavailable'), 5000)
+                    return False
+                source = dict(self.geometry_observation((x, y), ref or frame), derived='reference')
+            else:
+                if observation['frame'] == frame:
+                    continue
+                source = observation.get('original_observation', observation)
             matrix = self.camera_reference_matrix(source['frame'], frame, expanded=False)
             mapped = self.camera_canvas_transform_point(matrix, *source['source_px'])
             if mapped is None or not (0 <= mapped[0] < width and 0 <= mapped[1] < height):
@@ -747,7 +770,14 @@ class ScalePanelMixin:
                 revised = dict(self.geometry_observation(mapped, frame), derived='reprojection', original_observation=source)
             changes.append((index, point, revised))
         for index, point, revised in changes:
-            bars[index]['raw_observations'][point] = revised
+            bar = bars[index]
+            bar.setdefault('raw_observations', [None]*len(bar['points']))[point] = revised
+        for index in {i for i, _, _ in changes}:
+            bar = bars[index]
+            if all(obs and obs['frame'] == frame for obs in bar['raw_observations']):
+                bar['placement_frame'] = frame
+            else:
+                bar.pop('placement_frame', None)
         if changes:
             self.scale_evidence_changed()
         return True

@@ -480,6 +480,55 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
                     reference_frame=frame, reference_px=(width / 2., height / 2.) if sized else (0., 0.),
                     positive_x_px=(1., 0.))
 
+    def scale_annotation_points(self, reference):
+        """Cache centres and marker endpoints in the same frame as the fitted ruler."""
+        from core.camera_geometry import TrailCameraMotion, saved_camera_motion, transform_points_homography
+        from core.markers import reference_markers
+
+        session = self.session
+        key = (id(session), getattr(self, '_document_load_generation', 0), session.navigation_revision,
+               self._annotation_revision, reference, self.scale_coverage_key())
+        cached = getattr(self, '_scale_positions', None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        moving = self.camera_motion_enable_check.isChecked() and bool(self.camera_motion_keyframes or self.camera_motion_by_frame)
+        points = []
+        for marker in reference_markers(session.annotation_markers(), default_origin_frame=reference).values():
+            obs = marker['observation']
+            if not obs:
+                continue
+            for source, xy in [(obs, [obs['x'], obs['y']]),
+                               (obs.get('direction_observation') or obs, obs.get('direction_px'))]:
+                frame = source.get('source_observation_frame', source.get('frame'))
+                if xy is not None and (frame or not moving):
+                    points.append((frame or reference, *xy))
+        values = np.asarray(points, dtype=float).reshape(-1, 3)
+        rows = session.working_df
+        if rows is not None and {'frame', 'x', 'y'} <= set(rows):
+            values = np.vstack((values, rows[['frame', 'x', 'y']].to_numpy(dtype=float, na_value=np.nan)))
+        frames = values[:, 0]
+        valid = np.isfinite(values).all(axis=1) & (frames >= 1) & (frames <= session.max_frame) & (frames == np.floor(frames))
+        xy = values[valid, 1:]
+        if moving and len(xy):
+            motion = (saved_camera_motion(self.compact_camera_state()) if self.camera_motion_keyframes else
+                      TrailCameraMotion('scale-coverage', (), self.camera_motion_by_frame, 0.))
+            xy = transform_points_homography(motion.to_reference(frames[valid], xy), motion.matrix(reference))
+        self._scale_positions = key, xy
+        return xy
+
+    def scale_with_annotation_area(self, cal):
+        from core.scale_calibration import extend_measurement_domain
+        if (not isinstance(cal, dict) or (cal.get('scale_editor') or {}).get('area', 'canvas') != 'canvas'
+                or not (cal.get('measurement_roi_px') or cal.get('field_domain_px'))):
+            return cal
+        points = self.scale_annotation_points(self.scale_view_reference(cal))
+        cached = getattr(self, '_scale_auto_area', None)
+        if cached is not None and cached[0] is points and cached[1] == cal:
+            return cached[2]
+        result = extend_measurement_domain(cal, points)
+        self._scale_auto_area = points, cal, result
+        return result
+
     def capture_scale_fit(self, mode, options, *, use_draft=False):
         from types import MappingProxyType
         from ui.scale_fit import ScaleFitInputs
@@ -492,6 +541,8 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         baseline = self.scale_edit_baseline if use_draft else self.current_committed_scale_calibration()
         if not raw and not calibration_lines(baseline) and numeric is None and calibration_type(baseline) == 'uniform':
             numeric = str(calibration_mean_scale(baseline))
+            if isinstance(baseline, dict):
+                options.setdefault('placement_frame', baseline.get('placement_frame', int(self.current_frame)))
         space = self.scale_pending_space if use_draft else (baseline.get('space', 'source') if isinstance(baseline, dict) else 'source')
         if numeric is None and space != 'source':
             raise ValueError('Re-register canvas rulers in source pixels before fitting Scale.')
@@ -532,7 +583,8 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             stored_plane = copy.deepcopy(baseline)
         return ScaleFitInputs(mode, MappingProxyType(options), tuple(lines), tuple(copy.deepcopy(constraints)),
                               tuple(copy.deepcopy(excluded)), self.scale_camera_fingerprint(),
-                              MappingProxyType(provenance), area, numeric, coverage, axes, stored_plane)
+                              MappingProxyType(provenance), area, numeric, coverage, axes, stored_plane,
+                              self.scale_annotation_points(reference) if mode != 'ruler_1d' and policy == 'canvas' else None)
 
     def solve_scale_review(self, mode, options=None):
         # Explicit historical review uses the same snapshot evaluator.
@@ -542,7 +594,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
         inputs = self.capture_scale_fit(mode, options)
         result = evaluate_scale_draft(inputs)
         if inputs.coverage and result.area and not result.notice:
-            self._scale_coverage = ((options['area_policy'], self.scale_coverage_key()), result.area)
+            self._scale_coverage = ((options['area_policy'], self.scale_coverage_key()), result.canvas_area or result.area)
         return result
 
     def scale_for_camera_revision(self, cal, camera):
@@ -657,7 +709,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
 
     def current_display_scale_calibration(self):
         review = self.preview_geometry()
-        return review['calibration'] if review is not None else self.current_committed_scale_calibration()
+        return review['calibration'] if review is not None else self.scale_with_annotation_area(self.current_committed_scale_calibration())
 
     def refresh_geometry_review_preview(self):
         self.refresh_scale_bar_overlay()
@@ -965,6 +1017,16 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             if idx is not None and 0 <= idx < len(points) - 1 and math.isfinite(cm) and cm > 0:
                 result[int(idx)] = float(cm)
         return result
+
+    def scale_point_readings(self, line):
+        lengths = self.scale_length_map(line)
+        values = [line.get('reading_start_cm', 0.)]
+        for index in range(len(line['points']) - 1):
+            if index not in lengths:
+                break
+            value = values[-1] + line.get('reading_direction', 1) * lengths[index]
+            values.append(0. if abs(value) < 1e-12 else value)
+        return values
 
     @staticmethod
     def write_scale_length_map(line: dict[str, Any], values: dict[int, float]) -> None:
@@ -1543,7 +1605,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             set_help(editor, help_text)
             set_help(line_edit, help_text)
             if len(lengths) == len(points)-1:
-                line_edit.setText(', '.join(f'{v:.12g}' for v in np.cumsum([0.] + [lengths[i] for i in range(len(points)-1)])))
+                line_edit.setText(', '.join(f'{v:.12g}' for v in self.scale_point_readings(line)))
         layout.addWidget(line_edit)
         layout.addWidget(role)
         layout.addWidget(confirm)
@@ -1584,6 +1646,8 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
                 QMessageBox.warning(self, tr('Invalid length'), tr('Enter one strictly increasing or decreasing reading per point.'))
                 return
             line['role'] = 'metric_ruler'
+            line['reading_start_cm'] = readings[0]
+            line['reading_direction'] = 1 if delta[0] > 0 else -1
             self.write_scale_length_map(line, dict(enumerate(abs(delta))))
         elif self.scale_segment_direction_only.isChecked():
             line['role'] = 'direction_only'
@@ -2211,26 +2275,33 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
                         minor_step = major_step / 2.0
                     length_cm = float(fitted.get("length_cm", 0.0))
                     if length_cm > 0 and minor_step > 0:
-                        count = int(math.floor(length_cm / minor_step + 1e-9))
-                        for tick_index in range(count + 1):
-                            distance_cm = tick_index * minor_step
-                            if distance_cm > length_cm + 1e-8:
-                                break
-                            point = bar_point_at_cm(fitted, distance_cm)
-                            if point is None:
+                        readings = []
+                        if 'reading_start_cm' in line and fitted['start_point'] == 0:
+                            readings = self.scale_point_readings(line)
+                        direction = line.get('reading_direction', 1) if readings else 1
+                        start = readings[0] if readings else 0.
+                        # Keep entered graduations at their clicked points, even between regular ticks.
+                        for index, value in enumerate(readings):
+                            ticks.append(dict(point=display_points[index], major=True, label=f'{value:.12g}'))
+                        first = math.ceil(direction * start / minor_step)
+                        last = math.floor((direction * start + length_cm) / minor_step + 1e-9)
+                        for tick_index in range(first, last + 1):
+                            value = direction * tick_index * minor_step
+                            gap = min((abs(value - r) for r in readings), default=math.inf)
+                            if gap < minor_step * .45:
                                 continue
-                            mapped = map_point(*point)
+                            point = bar_point_at_cm(fitted, direction * (value - start))
+                            mapped = map_point(*point) if point is not None else None
                             if mapped is None:
                                 continue
-                            ratio = distance_cm / major_step if major_step > 0 else 0.0
-                            major = abs(ratio - round(ratio)) <= 1e-6
-                            ticks.append({"point":[float(mapped[0]),float(mapped[1])],"major":bool(major),"label":f"{distance_cm:g}" if major else ""})
-                        if not ticks or abs((count * minor_step) - length_cm) > 1e-6:
+                            ratio = value / major_step
+                            major = abs(ratio - round(ratio)) <= 1e-6 and gap >= major_step * .45
+                            ticks.append(dict(point=list(mapped), major=major, label=f'{value:g}' if major else ''))
+                        if not readings and (not ticks or abs(last * minor_step - length_cm) > 1e-6):
                             point = bar_point_at_cm(fitted, length_cm)
-                            if point is not None:
-                                mapped = map_point(*point)
-                                if mapped is not None:
-                                    ticks.append({"point":[float(mapped[0]),float(mapped[1])],"major":True,"label":f"{length_cm:g}"})
+                            mapped = map_point(*point) if point is not None else None
+                            if mapped is not None:
+                                ticks.append(dict(point=list(mapped), major=True, label=f'{length_cm:g}'))
             dimensions: list[dict[str, Any]] = []
             if not interactive and not direction_only:
                 length_map = self.scale_length_map(line)

@@ -192,7 +192,7 @@ def test_compatibility_uses_saved_reference_and_explicit_origin_outside_measurem
     assert contract['scale_reference_frame'] == 3
     assert contract['geometry_reference_frame'] == 3
     assert contract['markers']['origin']['position_cm'] == [0.,0.]
-    assert contract['markers']['origin']['status'] == 'extrapolated'
+    assert contract['markers']['origin']['status'] == 'valid'
     assert coords['metric_status'].tolist() == ['valid'] * 3
     meta['scale_calibration'] = dict(type='projective_1d',lines=[LINE])
     _, issue = resolve_effective_scale_calibration(meta['scale_calibration'], image_size=(240,180), camera_active=True, mode='upgrade_candidate')

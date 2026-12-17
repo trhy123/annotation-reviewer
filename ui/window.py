@@ -213,6 +213,7 @@ class MainWindow(
         remove_transient_settings(self.settings)
         self.save_target_only = False
         self.export_selection = {'range_text': '', 'range_start_end': 0, 'frame_rect': None}
+        self.export_hud_positions = {}
         self.export_settings_dialog = None
         # Migrate runtime-directory settings back to their portable textual form.
         # Older builds could persist the fully expanded TEMP/project path, which
@@ -950,7 +951,13 @@ class MainWindow(
             self.update_manual_binding_table()
         if self.camera_page_active():
             self.sync_camera_motion_table_current_key(center=True)
-        if getattr(self, 'file_tab_widget', None) is not None and self.command_mode_tabs.currentWidget() is self.file_tab_widget:
+        file_page = self.command_mode_tabs.currentWidget() is getattr(self, 'file_tab_widget', None)
+        if (file_page != getattr(self, '_file_page_visible', False) and self.canvas.gl_overlay_enabled
+                and (self.selected_uids or self.selected_track_ids or self.selected_manual_keys)):
+            self.show_frame(self.current_frame, update_panels=False)
+        self._file_page_visible = file_page
+        self.canvas.update()
+        if file_page:
             self.update_file_panel()
         self.update_slider_marks()
         self.update_marker_table()

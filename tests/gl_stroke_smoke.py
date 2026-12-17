@@ -50,7 +50,39 @@ for zoom in (.63, 1, 1.37):
             for edge in (left, right):
                 assert any(lit(x, y) for x in range(math.floor(edge) - 1, math.floor(edge) + 2)), (zoom, pan, edge, y)
                 checks += 1
+# File preview uses the export width in image pixels at twice the display size.
+fbo.bind()
+gl.glClear(0x4000)
+renderer.render(draw_rect=(0., -20., 200., 200.), viewport=(128, 128), framebuffer=fbo.handle(),
+                pixel_ratio=2., output_pixels=True, draw_trails=False, draw_text=False)
+image = fbo.toImage()
+# The shared packet adds 0.5 px to a box stroke. Count fractional edge coverage.
+coverage = sum(image.pixelColor(92, y).alphaF() for y in range(46, 55))
+assert abs(coverage - 2 * 1.5) < .02, coverage
 renderer.destroy()
+
+# Compile both continuous variants and exercise the resolve pass on a partial tile.
+from dataclasses import replace
+from unittest.mock import patch
+from rendering.gl_trail_ribbon import GlTrailRibbonRenderer
+from rendering.trail_ribbon import make_ribbon
+trail = make_ribbon(('tracking',), [[10, 80, 90, 80]], [[1, 0, 0, 1]], [[0, 0, 1, 1]],
+                    [[4, 4]], [[0, 1]], [0], [0])
+actual = GlTrailRibbonRenderer._shader_version(context)
+versions = ('120', '130', '150', actual) if actual == '330' else (actual,)
+for version in versions:
+    with patch.object(GlTrailRibbonRenderer, '_shader_version', return_value=version):
+        renderer = GlOverlayRenderer()
+        renderer.set_packet(replace(packet, ribbon_batches=(trail,)))
+        fbo.bind()
+        gl.glClear(0x4000)
+        renderer.render(draw_rect=(0, 0, 100, 100), viewport=(128, 128),
+                        framebuffer=fbo.handle(), draw_trails=True, draw_text=False)
+        image = fbo.toImage()
+        assert image.pixelColor(20, 80).red() > 160 and image.pixelColor(80, 80).blue() > 160, version
+        assert image.pixelColor(20, 70).alpha() == 0, version
+        renderer.destroy()
+        print('PASS: continuous Trail GLSL', version)
 fbo.release()
 del fbo
 context.doneCurrent()

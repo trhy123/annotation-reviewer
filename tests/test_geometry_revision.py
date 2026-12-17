@@ -228,13 +228,63 @@ class CameraRevisionTests(unittest.TestCase):
 
 
 class ContractTests(unittest.TestCase):
+    def test_auto_area_registers_observations_and_markers_without_changing_scale(self):
+        from core.annotation_geometry import registered_annotation_rows
+        from examples.analysis_example.utils.readers import normalize_rows
+        from pathlib import Path
+        scale = dict(type='uniform', mean=10., geometry_engine_version='uniform-v2',
+                     scale_editor={'area': 'canvas'}, measurement_roi_px=[[0, 0], [30, 0], [30, 30], [0, 30]])
+        meta = dict(scale_calibration=scale, info_points=dict(axis_origin=dict(x=-10., y=-5., frame=1)))
+        points = pd.DataFrame(dict(frame=[1, 2], track_id=[1, 1], x=[15., 45.], y=[15., 15.]))
+        values, contract = registered_annotation_rows(points, meta)
+        self.assertEqual(values['metric_status'].tolist(), ['valid', 'valid'])
+        self.assertEqual(contract['markers']['origin']['status'], 'valid')
+        self.assertEqual(contract['scale']['roi_px'][0], [-10., -5.])
+        self.assertEqual(scale['measurement_roi_px'][0], [0, 0])
+        np.testing.assert_allclose(values['registered_x_cm'], [2.5, 5.5])
+        meta['metric_coordinate_contract'] = contract
+        self.assertTrue(normalize_rows(points.assign(**values), meta, 'test', Path('p.csv')).point_valid.all())
+
+    def test_standalone_sqlite_auto_area_keeps_points_and_respects_custom_area(self):
+        from examples.analysis_example.utils.demo_io import write_sqlite
+        from examples.analysis_example.utils.readers import read_sqlite
+        from pathlib import Path
+        import tempfile
+        rows = pd.DataFrame(dict(frame=[1, 2], track_id=1, x=[20., 45.], y=20.))
+        meta = dict(info_video={'fps': 25, 'total_frames': 2}, info_points={'axis_origin': dict(x=0, y=0, frame=1)})
+        with tempfile.TemporaryDirectory() as directory:
+            for policy, expected in [('canvas', True), ('manual', False)]:
+                path = Path(directory) / (policy + '.sqlite')
+                scale = dict(type='uniform', mean=10., geometry_engine_version='uniform-v2', scale_editor=dict(area=policy),
+                             measurement_roi_px=[[0, 0], [30, 0], [30, 30], [0, 30]])
+                write_sqlite(path, rows, dict(meta, scale_calibration=scale))
+                self.assertEqual(read_sqlite(path).point_valid.tolist(), [True, expected])
+
+    def test_auto_area_stops_at_horizon_and_keeps_field_anchor(self):
+        from core.scale_calibration import extend_measurement_domain, fixed_local_field
+        scale = dict(type='homography', geometry_engine_version='plane-v2', mean=10.,
+                     matrix_px_to_cm=[[.1, 0, 0], [0, .1, 0], [-.01, 0, 1]],
+                     measurement_roi_px=[[0, 0], [30, 0], [30, 30], [0, 30]])
+        grown = extend_measurement_domain(scale, [(110, 25), (50, 20), (np.nan, 0)])
+        self.assertEqual(grown['measurement_roi_px'][2], [50., 30.])
+        self.assertEqual(grown['matrix_px_to_cm'], scale['matrix_px_to_cm'])
+        line = dict(points=[[0, 0], [0, 20]], length_cm=2)
+        fixed = fixed_local_field(dict(type='local_field', lines=[line]), anchor_px=[2, 2], domain_px=[0, 0, 30, 30])
+        grown = extend_measurement_domain(fixed, [(-5, 40)])
+        self.assertEqual(grown['field_domain_px'], [-5, 0, 30, 40])
+        self.assertEqual(grown['field_anchor_px'], [2, 2])
+        self.assertEqual(grown['field_softening_px'], fixed['field_softening_px'])
+        from unittest.mock import patch
+        with patch('core.scale_calibration._field_jacobian', return_value=np.zeros((4, 2, 2))):
+            self.assertIs(extend_measurement_domain(fixed, [(-5, 40)]), fixed)
+
     def test_reader_keeps_extrapolated_rows_and_requires_an_explicit_policy(self):
         from core.annotation_geometry import registered_annotation_rows
         from examples.analysis_example.utils.readers import normalize_rows
         from pathlib import Path
 
         meta = dict(scale_calibration=dict(type='uniform', mean=10., geometry_engine_version='uniform-v2',
-                    measurement_roi_px=[[0, 0], [30, 0], [30, 30], [0, 30]]))
+                    scale_editor={'area': 'manual'}, measurement_roi_px=[[0, 0], [30, 0], [30, 30], [0, 30]]))
         points = pd.DataFrame(dict(frame=[1, 2], track_id=[1, 1], x=[15., 45.], y=[15., 15.]))
         values, meta['metric_coordinate_contract'] = registered_annotation_rows(points, meta)
         rows = points.assign(**values)

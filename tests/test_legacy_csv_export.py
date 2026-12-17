@@ -174,16 +174,12 @@ class LegacyCsvExportTests(unittest.TestCase):
         self.assertFalse(list(self.root.glob('*.bak')))
 
     def test_registered_export_adds_coordinates_qc_and_bound_metadata(self):
-        import importlib.util
+        from examples.analysis_example.utils import readers as reader
 
-        reader_path = Path(__file__).resolve().parents[1] / 'examples' / 'analysis_example' / 'utils' / 'readers.py'
-        spec = importlib.util.spec_from_file_location('registered_reader_check', reader_path)
-        reader = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(reader)
         self.session.add_command(EditCommand('set_scale_calibration', dict(scale_calibration={
             'type': 'affine', 'geometry_engine_version': 'plane-v2', 'mean': 10.,
             'matrix_px_to_cm': [[.1, 0, 0], [0, .1, 0], [0, 0, 1]],
-            'measurement_roi_px': [[0, 0], [12, 0], [12, 30], [0, 30]],
+            'scale_editor': {'area': 'manual'}, 'measurement_roi_px': [[0, 0], [12, 0], [12, 30], [0, 30]],
         })))
         csv, _, sidecar = self.session.export_legacy_csv(self.output, registered=True)
         table = pd.read_csv(csv)

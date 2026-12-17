@@ -29,17 +29,17 @@ Open **Calibrate → Scale** and choose Edit. The panel shows the model, measure
 | Row | Controls | Purpose |
 |---|---|---|
 | 1 Scale/model | px/cm, Model, Edit/Apply, Cancel | Numeric ratio, Auto or explicit model, commit/cancel the draft |
-| 2 Area/assumption | Area, Draw, Cross, Click σ (px), settings | Measurement extent, cross-axis assumption, click uncertainty and advanced settings |
-| 3 Bars | Bar, Add bar, Metric, Direction, Enable, Disable, Delete | Select, create, set role, enable/disable or remove bars |
-| 4 Points | Point, X, Y, Frame, Locate, Add point | Select L/P identity, edit integer pixel observations, locate the source picture or insert a point |
-| 5 Constraints | Constraint, value, unit, Set intervals, Add angle, Clear | Edit lengths and real angles, enter genuinely equal intervals together, add/clear constraints |
+| 2 Bars | Bar, Add bar, Metric, Direction, Enable, Disable, Delete | Select, create, set role, enable/disable or remove bars |
+| 3 Points | Point, X, Y, Frame, Locate, Add point | Select L/P identity, edit integer pixel observations, locate the source picture or insert a point |
+| 4 Constraints | Constraint, value, unit, Set intervals, Add angle, Clear | Edit lengths and real angles, enter genuinely equal intervals together, add/clear constraints |
+| 5 Area/assumption | Area, Draw, Cross, Click σ (px), settings | Measurement extent, cross-axis assumption, click uncertainty and advanced settings |
 | Summary | Completeness, model, counts, primary issue | See pending/accepted/conditional/conflict/incomplete status; the second compact line gives absolute-scale and affine/homography rank progress; Review Scale gives the full report |
 
 Select a bar, tick or constraint on the canvas or in the panel. X and Y are integer source-image pixels. Frame identifies a decoded picture. With a tick selected it refers to that observation. Select whole bars to inspect their frames, or clear the selection to inspect all bars. A shared frame number enables Locate. Different frames display Multiple. Ref indicates that only reference coordinates are known. A question mark indicates an unknown frame. Inspection preserves subpixel precision.
 
 Place ticks on one clear picture where possible. If the camera moves, place L1 when the upper ruler is visible and L2 when the lower ruler becomes visible. Camera registers observations into a shared Scale reference plane. This requires connected static background references and stationary rulers on the same measurement plane.
 
-In Edit, enter a target Frame to reproject a selected point, selected bars or all bars when nothing is selected. The source record is retained. The entire change is cancelled if any point is unregistered or outside the target image. Use Locate to verify the projected positions. They provide no independent measurement evidence.
+In Edit, enter a target Frame and press Enter to reproject a selected point, selected bars or all bars when nothing is selected. The source record is retained. The entire change is cancelled if any point is unregistered or outside the target image. Use Locate to verify the projected positions. They provide no independent measurement evidence. Placement frames belong to individual ticks. For a numeric scale without bars, enter a Frame and press Enter to record the picture used for the ratio. The ratio and Camera reference frame stay unchanged.
 
 Use **Rebind to Camera reference** in the settings menu to change an eligible reference binding. Ordinary multi-frame calibration uses Camera registration directly.
 
@@ -56,7 +56,7 @@ If 5 cm spans 150 px, enter `30` px/cm; 60 px then equals 2 cm. A variable range
 1. Seek a clear frame with a fixed reference. Open Calibrate → Scale, click Edit and Add bar, and keep Metric selected.
 2. Place the two endpoints on the actual tick centres. Alternatively choose Bar=L1 and Point=P1/P2 and edit X/Y or nudge with the arrow keys. Locate seeks the original observation.
 3. Click the body of a bar to select or deselect it. Double-click an interval and enter its length, e.g. 10 cm. You can also select `L1:P1–P2` in Constraint. Confirm the entry to update the candidate, Grid, model and diagnostics.
-   Double-click a **point** on a measured bar to enter the readings for the entire bar on the image. Entering `0, 30, 45` for P1, P2 and P3 sets intervals of 30 and 15 cm. Give one reading per point, strictly increasing or decreasing. Double-click a **segment** to change only that length.
+   Double-click a **point** on a measured bar to enter the readings for the entire bar on the image. Entering `0, 30, 45` for P1, P2 and P3 sets intervals of 30 and 15 cm. Give one reading per point, strictly increasing or decreasing. The ticks retain the starting value and direction. For example, `5, 25` labels the bar from 5 up to 25 with the same 20 cm intervals. Double-click a **segment** to change only that length.
 4. A complete two-point ruler in Auto normally yields 2-D Uniform with equal-axis scale. Inspect the preview and Apply an accepted candidate directly; conditional candidates require reviewing their specific reason.
    Choose long references with clear endpoints in one plane. For 2D measurements, cover both directions and the edges of the measurement area. Avoid concentrating every bar at a single point. For observations on different frames, verify Camera registration before comparing the grid with independent landmarks.
 5. Save or Save as writes the final parameters. Moving evidence or viewing a candidate alone does not modify the committed model.
@@ -301,9 +301,11 @@ Enter/the confirmation button commits a floating length/angle entry; confirming 
 
 Area defaults to **Expanded canvas**. With Camera enabled, the canvas encloses the registered corners of valid pictures and the reference picture. Its edges are rounded outwards with 4 px of drawing space on each side. This padding may be blank and supplies no measurement evidence.
 
-**Video coverage** bounds the valid picture corners in the Scale reference plane without padding. Rotation or perspective can also change the bounds. With Camera off, both choices use the source picture. **Current view** captures the visible region at selection time and stays fixed during zoom. Draw a rectangle or enter bounds for **Custom area**. Reopening a project retains the saved measurement domain.
+Expanded canvas starts with this rectangle. The program registers box centres, Origin and other coordinate and direction markers in the Scale reference plane and extends the bounds to cover them. The fitted parameters stay fixed. Perspective projections must remain on the same valid branch. A Local field must pass a fold check over the enlarged area. Extending the bounds adds no independent measurements.
 
-Advanced bounds are `left, top, right, bottom` in Scale reference pixels. Manual editing selects Custom area. The selected strategy remains visible. Apply saves the actual rectangle and applicable strategy; analysis uses the saved rectangle, unaffected by display changes. Calculable values outside it are extrapolated.
+**Video coverage** bounds the valid picture corners in the Scale reference plane without padding. Rotation or perspective can also change the bounds. With Camera off, both choices start from the source picture. **Current view** captures the visible region at selection time and stays fixed during zoom. Draw a rectangle or enter bounds for **Custom area**. Reopening a project retains the saved measurement domain.
+
+Advanced bounds are `left, top, right, bottom` in Scale reference pixels. Manual editing selects Custom area. The selected strategy remains visible. Apply keeps the rectangle and its policy. Choose Custom area for fixed bounds. Calculable values outside it are extrapolated.
 
 In Display → Metric grid enable Grid; set Grid coverage to Entire canvas, Measurement area or Observation area. Set Size (cm), e.g. 5; Width, e.g. 1.5; Opacity (%), e.g. 80; Style, Color and Outline as needed. Zero is fully transparent, 100 fully opaque. Thin dotted lines can look faint at low opacity.
 

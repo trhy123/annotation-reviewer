@@ -150,6 +150,18 @@ def event_differences(before, after, operations):
         yield None, record(identity)
 
 
+def display_edits(styles):
+    """Scheduling, caches and picking can be retained without prompting to save annotations."""
+    if not styles:
+        return {}
+    options = {key: value for key, value in styles.get('global', {}).items()
+               if not key.startswith('display/pick_')
+               and not (key.startswith('display/overlay_') and
+                        key.endswith(('_workers', '_batch', '_queue', '_frames', '_mib', '_cache_layers')))
+               and key not in ('display/gpu_layer_cache_limit', 'display/gpu_allow_tf32')}
+    return {**styles, 'global': options}
+
+
 class PendingChangesMixin:
     def capture_project_state(self, *, frozen=False):
         session = self.session
@@ -218,7 +230,8 @@ class PendingChangesMixin:
             if scope is None or fields.keys() & scope:
                 pending_history[key] = action
         reason = "Continuous position edit in progress" if getattr(self, "_continuous_steps", ()) else ""
-        if not reason and before.get(PROJECT_DISPLAY_STYLE_KEY) != after.get(PROJECT_DISPLAY_STYLE_KEY):
+        if (not reason and before.get(PROJECT_DISPLAY_STYLE_KEY) != after.get(PROJECT_DISPLAY_STYLE_KEY)
+                and display_edits(before.get(PROJECT_DISPLAY_STYLE_KEY)) != display_edits(after.get(PROJECT_DISPLAY_STYLE_KEY))):
             reason = "Display styles changed"
         return pending_actions, pending_history, fields, reason
 

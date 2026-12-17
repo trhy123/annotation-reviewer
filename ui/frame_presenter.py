@@ -310,7 +310,9 @@ class Frame_PresenterMixin:
                                           for point, style in coordinate_markers]
             self.canvas.set_axis_origin_point(axis_origin_point)
             self.canvas.coordinate_markers = coordinate_markers
-            if self.camera_enabled_for_display() or preview is not None:
+            if not self.camera_enabled_for_display() and preview is None:
+                video_info['scale_calibration'] = self.current_display_scale_calibration()
+            else:
                 calibration = self.scale_calibration_for_display(self.current_display_scale_calibration(), frame_id,
                                                                  reviewed=preview is not None)
                 video_info['scale_calibration'] = calibration

@@ -642,7 +642,12 @@ class TimelineMixin:
         if tabs is None or self.command_mode_tabs.currentWidget() is not tabs:
             return ()
         frames = set()
-        for bar in self.scale_panel_evidence()[0]:
+        bars = self.scale_panel_evidence()[0]
+        if not bars and (self.scale_text_user_dirty or self.point_scale_edit.text()):
+            placement = self.numeric_scale_frame()
+            if placement:
+                frames.add(placement)
+        for bar in bars:
             observations = bar.get('raw_observations') or ()
             actual = {obs['frame'] for obs in observations if obs and obs.get('frame')}
             frames.update(actual)

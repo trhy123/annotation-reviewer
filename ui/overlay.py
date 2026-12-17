@@ -121,6 +121,7 @@ class OverlayMixin:
         epoch, pending_frame, return_state = self._reset_overlay_backend_state()
         if backend != "cpu":
             self.overlay_gl_disabled_for_session = False
+            self.canvas.gl_tracking_error = ''
             self.begin_loading("Checking OpenGL overlay...")
             try:
                 QApplication.processEvents()
@@ -631,7 +632,7 @@ class OverlayMixin:
             point = dict(source)
             name = str(point.get("name") or point.get("manual_track_name") or "").strip()
             point["manual_track_name"] = name
-            point["selected"] = self.manual_point_key(point) in self.selected_manual_keys
+            point["selected"] = not self.canvas.file_preview_active() and self.manual_point_key(point) in self.selected_manual_keys
             if name in colors:
                 point["color"] = tuple(colors[name])
             result.append(point)
@@ -807,6 +808,9 @@ class OverlayMixin:
             if trails is None:
                 from ui.preview_tables import trails as preview_trails
                 trails = preview_trails(self, lab, frame_id)
+        file_preview = self.canvas.file_preview_active()
+        if file_preview:
+            selected_uids = selected_track_ids = ()
         width, height = image_size or (
             max(1, int(self.session.width or 1)),
             max(1, int(self.session.height or 1)),
@@ -825,7 +829,7 @@ class OverlayMixin:
             selected_track_ids=(int(value) for value in (selected_track_ids or set())),
             dynamic_items=dynamic_items,
             manual_points=manual_points,
-            selected_manual_keys=() if preview else self.selected_manual_keys,
+            selected_manual_keys=() if preview or file_preview else self.selected_manual_keys,
             manual_id_colors=self.all_manual_id_colors(),
             trails=trails or (),
             trail_geometry=trail_geometry,
@@ -861,6 +865,7 @@ class OverlayMixin:
         )
         return (
             int(self.canvas.presentation_epoch),
+            self.canvas.file_preview_active(),
             int(self._annotation_revision),
             (self.tracking_controller.buffer.token, self.tracking_controller.buffer.version) if getattr(self, "tracking_controller", None) and self.tracking_controller.buffer else None,
             style.cache_key(),
@@ -941,6 +946,8 @@ class OverlayMixin:
             sorted(int(uid_hash(value)) for value in self.selected_uids)
         )
         selected_manual = tuple(self.selected_manual_keys)
+        if self.canvas.file_preview_active():
+            selected_tracks = selected_uids = selected_manual = ()
         manual_colors = self.all_manual_id_colors()
         match_colors_by_frame = {
             int(target_frame): self.packet_match_colors(
@@ -1164,7 +1171,7 @@ class OverlayMixin:
             finally:
                 self.overlay_gl_error_dialog_active = False
 
-        QTimer.singleShot(0, ask)
+        QTimer.singleShot(0, self, ask)
 
     def invalidate_manual_overlay_caches(
         self,

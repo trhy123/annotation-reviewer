@@ -32,6 +32,7 @@ class ScaleFitInputs:
     coverage: tuple | None = None
     axis_reference: Mapping | None = None
     stored_plane: Mapping | None = None
+    annotation_points: np.ndarray | None = None
 
 
 def _axis_tangent(matrix, point, direction):
@@ -120,6 +121,7 @@ def solve_scale_snapshot(inputs, rect):
         if not math.isfinite(value) or value <= 0.:
             return None, dict(status='Enter a positive scale in px/cm.')
         return dict(declared_uniform_scale(value), measurement_roi_px=corners,
+                    placement_frame=options.get('placement_frame', 1),
                     scale_editor=dict(mode='auto' if mode == 'auto' else 'uniform', area=options['area_policy'])), dict(status='accepted')
     if inputs.stored_plane is not None:
         from core.geometry_revision import saved_plane_with_domain
@@ -248,6 +250,7 @@ class ScaleFitOutcome:
     notice: str = ''
     error: Exception | None = None
     diagnostic_preview: dict | None = None
+    canvas_area: tuple | None = None
 
     @property
     def display_calibration(self):
@@ -316,7 +319,15 @@ def evaluate_scale_draft(inputs):
         # The explicit first-tick assumption completes the requested 2-D model.
         state = 'accepted'
     preview = diagnostic_plane(inputs, result) if cal is None else None
-    return ScaleFitOutcome(cal, result, state, rect, notice, diagnostic_preview=preview)
+    canvas = rect
+    if cal is not None and inputs.annotation_points is not None:
+        from core.scale_calibration import extend_measurement_domain
+        extended = extend_measurement_domain(cal, inputs.annotation_points)
+        if extended is not cal:
+            cal = extended
+            rect = (tuple(cal['field_domain_px']) if 'field_domain_px' in cal else
+                    (*cal['measurement_roi_px'][0], *cal['measurement_roi_px'][2]))
+    return ScaleFitOutcome(cal, result, state, rect, notice, diagnostic_preview=preview, canvas_area=canvas)
 
 
 def scale_fit_error(exc, rect=None, notice=''):

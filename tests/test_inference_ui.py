@@ -321,6 +321,7 @@ class InferenceUITests(unittest.TestCase):
 
     def test_status_has_two_unwrapped_lines_and_horizontal_scroll(self):
         self.main.panel.resize(600, 280)
+        self.addCleanup(self.main.panel.close)
         self.main.panel.show()
         self.ui.set_status("Done\n" + "very-long-output-path/" * 35)
         self.app.processEvents()

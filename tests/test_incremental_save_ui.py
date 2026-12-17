@@ -307,6 +307,50 @@ class SaveButtonsTests(unittest.TestCase):
                 failed.assert_not_called()
                 self.assertEqual(set(rendered), {video.resolve()})
 
+    def test_sparse_display_styles_reset_and_resave(self):
+        from core.display_settings import PROJECT_DISPLAY_STYLE_KEY as key
+        from test_settings_roundtrip import SettingsRoundtripTests
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'sparse.sqlite'
+            with ResultStore(path) as store:
+                store.save(rows())
+            with SettingsRoundtripTests.window(self, Path(folder)/'settings.ini') as w, \
+                 patch.object(w, 'configured_boutlist_path', return_value=None), \
+                 patch.object(w, 'prompt_update_boutlist_fields'), \
+                 patch.object(w, 'schedule_recovery_snapshot'), \
+                 patch('ui.operations.file.QMessageBox.information'), \
+                 patch('ui.operations.file.QMessageBox.critical') as failed:
+                def save():
+                    w.save_current_annotations()
+                    self.wait_for_save(w)
+                    failed.assert_not_called()
+                    self.assertFalse(w.session.dirty)
+                    return load_annotations(path)[1].get(key, {})
+                w.verify_before_save_check.setChecked(False)
+                w.box_thickness_spin.setValue(3)
+                w.save_display_settings(scope='Box')
+                w.metric_grid_opacity_spin.setValue(33)
+                w.load_annotation(path, auto_open_video=False)
+                self.assertFalse(w.session.dirty)
+                self.assertEqual(save(), {})
+                w.box_thickness_spin.setValue(5)
+                self.assertEqual(save()['global'], {'display/box_line': '5.000'})
+                w.load_annotation(path, auto_open_video=False)
+                self.assertEqual(w.metric_grid_opacity_spin.value(), 33)
+                self.assertEqual(w.box_thickness_spin.value(), 5)
+                self.assertFalse(w.session.dirty)
+                self.assertEqual(save()['global'], {'display/box_line': '5.000'})
+                w.metric_grid_opacity_spin.setValue(46)
+                w.settings_scope_combo.setCurrentText('Box')
+                w.reset_display_settings_btn.click()
+                self.assertEqual(w.box_thickness_spin.value(), 3)
+                self.assertTrue(w.session.dirty)
+                self.assertEqual(save()['global'], {'display/metric_grid_opacity_percent': 46, 'display/metric_grid_alpha': 117})
+                w.settings_scope_combo.setCurrentText('Metric grid')
+                w.reset_display_settings_btn.click()
+                self.assertFalse(w.session.dirty)
+                self.assertEqual(save(), {})
+
     def test_sqlite_display_styles_follow_the_saved_project(self):
         from PySide6.QtGui import QColor
         from core.display_settings import PROJECT_DISPLAY_STYLE_KEY
@@ -350,6 +394,7 @@ class SaveButtonsTests(unittest.TestCase):
                 window.overlay_gpu_geometry_check.setChecked(False)
                 window.overlay_packet_prefetch_frames_spin.setValue(7)
                 window.export_selection.update(range_text='1-2', frame_rect=(61, 49, 25, 42))
+                window.export_hud_positions = {'frame': [.25, .7]}
                 window.hud_checks['camera'].setChecked(False)
                 window.selected_track_ids = {1}
                 with patch('ui.data.display.QColorDialog.getColor', return_value=QColor(35, 83, 171)):
@@ -382,6 +427,7 @@ class SaveButtonsTests(unittest.TestCase):
                 window.playback_no_drop_check.click()
                 window.load_annotation(legacy, auto_open_video=False)
                 self.assertIsNone(window.export_selection['frame_rect'])
+                self.assertFalse(window.export_hud_positions)
                 self.assertEqual(window.before_persistent_trail_edit.text(), '')
                 self.assertEqual(window.box_thickness_spin.value(), 2.5)
                 self.assertEqual(window.metric_grid_opacity_spin.value(), 43)
@@ -407,6 +453,7 @@ class SaveButtonsTests(unittest.TestCase):
                 self.assertEqual(window.overlay_packet_prefetch_frames_spin.value(), 7)
                 self.assertEqual(window.export_selection['range_text'], '1-2')
                 self.assertEqual(window.export_selection['frame_rect'], (61, 49, 25, 42))
+                self.assertEqual(window.export_hud_positions, {'frame': [.25, .7]})
                 self.assertFalse(window.hud_checks['camera'].isChecked())
                 self.assertFalse(window.camera_motion_hud_check.isChecked())
                 self.assertEqual(window.id_color_overrides, {1: (35, 83, 171)})
@@ -937,8 +984,7 @@ class SaveButtonsTests(unittest.TestCase):
                          patch.object(window, 'schedule_recovery_snapshot'), \
                          patch('ui.operations.file.QFileDialog.getSaveFileName') as choose, \
                          patch('ui.operations.file.QMessageBox.information'), \
-                         patch('ui.operations.file.QMessageBox.critical') as failed, \
-                         patch('ui.time_review.track_warnings') as check_tracks:
+                         patch('ui.operations.file.QMessageBox.critical') as failed:
                         window.save_current_btn.click()
                         deadline = time.monotonic() + 10
                         while window.annotation_save_thread is not None and time.monotonic() < deadline:
@@ -948,7 +994,6 @@ class SaveButtonsTests(unittest.TestCase):
                         self.assertIsNone(window.annotation_save_thread)
                         choose.assert_not_called()
                         failed.assert_not_called()
-                        check_tracks.assert_not_called()
                         self.assertFalse(window.session.dirty)
                         self.assertEqual(load_annotations(result)[0].loc[lambda d: d._review_uid.eq(uid), 'x'].iloc[0], 75)
                         # Deleting every row must persist deletions rather than

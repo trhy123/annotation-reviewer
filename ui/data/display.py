@@ -32,7 +32,9 @@ from core.reviewer_core import safe_int
 from rendering.reviewer_render import set_gpu_layer_tensor_cache_limit
 from rendering.reviewer_render import set_trail_alpha_bucket_step
 from rendering.reviewer_render import track_color
-from rendering.hud_renderer import HUD_TYPES, HUD_DEFAULTS, parse_hud_position
+from rendering.hud_renderer import HUD_TYPES, HUD_DEFAULTS, HUD_TEMPLATES, parse_hud_position
+from ui.hud_types import HudTypesDialog, default_hud_definitions, load_definitions
+import json
 from rendering.track_text import TEXT_ANCHORS, TEXT_PLACEMENTS
 from core.session_recovery import DEFAULT_LAYER_CACHE_DIR
 from core.session_recovery import DEFAULT_RECOVERY_DIR
@@ -371,19 +373,28 @@ class DataDisplayMixin:
         hud.setVerticalSpacing(4)
         self.hud_checks, self.hud_controls = {}, {}
         self.hud_positions, self.hud_colors, self.hud_outline_colors = {}, {}, {}
-        for index, name in enumerate(HUD_TYPES):
+        self.hud_items_button = QPushButton(tr('HUD items'))
+        self.hud_items_button.clicked.connect(self.edit_hud_items)
+        hud.addWidget(self.hud_items_button, 0, 0, 1, 3)
+        reset = QPushButton(tr('Reset export positions'))
+        reset.clicked.connect(self.reset_hud_positions)
+        hud.addWidget(reset, 0, 3, 1, 5)
+        self.hud_rows = {}
+
+        def add_row(name):
+            defaults = HUD_DEFAULTS.get(name, dict(HUD_DEFAULTS['frame'], position='L, T, 1'))
             check = QCheckBox(name.title())
-            check.setChecked(HUD_DEFAULTS[name].get('enabled', True))
+            check.setChecked(defaults.get('enabled', True))
             check.toggled.connect(self.refresh_display)
-            set_help(check, help_message('display.hud.'+name)+'\n\n'+help_message('display.hud.position'))
+            set_help(check, (help_message('display.hud.'+name)+'\n\n' if name in HUD_TYPES else '')+help_message('display.hud.position'))
             self.hud_checks[name] = check
-            position = QLineEdit(HUD_DEFAULTS[name]['position'], comma_separated=True)
+            position = QLineEdit(defaults['position'], comma_separated=True)
             position.setMinimumWidth(60)
             position.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             self.hud_positions[name] = position.text()
             position.textChanged.connect(lambda _text, name=name: self.hud_position_changed(name))
             position.editingFinished.connect(lambda name=name: self.hud_position_changed(name, finish=True))
-            font_size = dspin(HUD_DEFAULTS[name]['font_size'], 1, 150)
+            font_size = dspin(defaults['font_size'], 1, 150)
             outline_width = dspin(2, 0, 20)
             for field in (font_size, outline_width):
                 field.setAutoMinimumWidth(False)
@@ -400,9 +411,23 @@ class DataDisplayMixin:
             self.hud_controls[name] = dict(position=position, font=font_size, outline=outline_width,
                                            color_btn=color_btn, outline_color_btn=outline_color_btn)
             self.hud_colors[name], self.hud_outline_colors[name] = QColor(255, 255, 255), QColor(0, 0, 0)
-            for column, widget in enumerate((check, position, color_btn, size_label, font_size,
-                                             outline_color_btn, outline_label, outline_width)):
+            row = self.hud_rows[name] = (check, position, color_btn, size_label, font_size,
+                                         outline_color_btn, outline_label, outline_width)
+            if hasattr(self, '_settings_dirty_timer'):
+                # Custom HUD rows can be created after the initial signal wiring.
+                check.toggled.connect(self.schedule_settings_dirty_state)
+                for field in (position, font_size, outline_width):
+                    field.textChanged.connect(self.schedule_settings_dirty_state)
+            index = hud.rowCount()
+            for column, widget in enumerate(row):
                 hud.addWidget(widget, index, column)
+            self.update_color_button(color_btn, self.hud_colors[name])
+            self.update_color_button(outline_color_btn, self.hud_outline_colors[name])
+
+        self._add_hud_row = add_row
+        for name in HUD_TYPES:
+            add_row(name)
+        self.set_hud_definitions(default_hud_definitions())
         hud.setColumnStretch(1, 1)
         hud.setColumnStretch(4, 1)
         hud.setColumnStretch(7, 1)
@@ -1773,6 +1798,7 @@ class DataDisplayMixin:
         return ""
 
     def _load_display_styles(self, value) -> None:
+        self.set_hud_definitions(load_definitions(value('display/hud_items', '')))
         self.color_controls.load(value)
         if hasattr(self, 'camera_motion_marker_check'):
             self.set_camera_marker_state(value('camera/show_anchor', 1))
@@ -1836,7 +1862,7 @@ class DataDisplayMixin:
         for widget, key, default in bool_items:
             self.set_widget_value_quietly(widget, self.setting_bool(key, default, read=value))
         for name, widget in self.hud_checks.items():
-            default = HUD_DEFAULTS[name].get('enabled', True)
+            default = HUD_DEFAULTS.get(name, {}).get('enabled', True)
             if name == 'camera':
                 default = self.setting_bool('camera/show_hud', default, read=value)
             self.set_widget_value_quietly(widget, self.setting_bool('display/hud_'+name, default, read=value))
@@ -1889,7 +1915,7 @@ class DataDisplayMixin:
             (self.after_end_width_spin, "display/trail_after_end_width", 2.0),
         ]
         for name, controls in self.hud_controls.items():
-            numeric_items += [(controls['font'], 'display/hud_'+name+'_font_size', HUD_DEFAULTS[name]['font_size']),
+            numeric_items += [(controls['font'], 'display/hud_'+name+'_font_size', HUD_DEFAULTS.get(name, HUD_DEFAULTS['frame'])['font_size']),
                               (controls['outline'], 'display/hud_'+name+'_outline_width', 2)]
         for widget, key, default in numeric_items:
             self.set_widget_value_quietly(widget, safe_float(value(key, str(default)), float(default)))
@@ -1928,12 +1954,12 @@ class DataDisplayMixin:
             y.setValue(dy)
 
         for name, controls in self.hud_controls.items():
-            position = str(value('display/hud_'+name+'_position', HUD_DEFAULTS[name]['position']))
+            position = str(value('display/hud_'+name+'_position', HUD_DEFAULTS.get(name, {}).get('position', 'L, T, 1')))
             try:
                 horizontal, vertical, priority = parse_hud_position(position)
                 position = f'{horizontal}, {vertical}, {priority}'
             except ValueError:
-                position = HUD_DEFAULTS[name]['position']
+                position = HUD_DEFAULTS.get(name, {}).get('position', 'L, T, 1')
             self.hud_positions[name] = position
             self.set_widget_value_quietly(controls['position'], position)
             self.hud_colors[name] = self.setting_color('display/hud_'+name+'_color', QColor(255, 255, 255), read=value)
@@ -2087,15 +2113,56 @@ class DataDisplayMixin:
         self.path_format_changed()
         self.sync_display_control_states()
 
-    def hud_settings(self) -> dict:
-        result = {name: dict(enabled=self.hud_checks[name].isChecked(), position=self.hud_positions[name],
-                           font_size=controls['font'].value(), outline_width=controls['outline'].value(),
-                           color=self.color_tuple(self.hud_colors[name]), outline_color=self.color_tuple(self.hud_outline_colors[name]))
-                for name, controls in self.hud_controls.items()}
+    def set_hud_definitions(self, definitions):
+        self.hud_definitions = definitions
+        by_key = {item['key']: item for item in definitions}
+        for key in set(self.hud_rows) - set(by_key) - set(HUD_TYPES):
+            for widget in self.hud_rows.pop(key):
+                self.hud_group.layout().removeWidget(widget)
+                widget.hide()
+                widget.deleteLater()
+            for mapping in (self.hud_colors, self.hud_outline_colors, self.hud_controls, self.hud_positions, self.hud_checks):
+                mapping.pop(key)
+        for key in by_key:
+            if key not in self.hud_rows:
+                self._add_hud_row(key)
+        for key, row in self.hud_rows.items():
+            item = by_key.get(key, {})
+            if item:
+                self.hud_checks[key].setText(tr(item['name']) if item['name'] == key.title() else item['name'])
+            for widget in row:
+                widget.setVisible(bool(item.get('enabled')))
+        if hasattr(self, 'camera_motion_hud_check'):
+            self.camera_motion_hud_check.setEnabled(bool(by_key.get('camera', {}).get('enabled')))
+
+    def edit_hud_items(self):
+        dialog = HudTypesDialog(self, self.hud_definitions)
+        if dialog.exec():
+            self.set_hud_definitions(dialog.definitions())
+            self.refresh_settings_dirty_state()
+            self.refresh_display()
+        dialog.deleteLater()
+
+    def reset_hud_positions(self):
+        self.export_hud_positions.clear()
+        self.remember_project_display_styles()
+        self.canvas.update()
+
+    def hud_settings(self, *, export=False) -> dict:
+        items = {row['key']: row for row in self.hud_definitions}
+        result = {}
+        for name, controls in self.hud_controls.items():
+            item = items.get(name, {})
+            text = item.get('text', '')
+            if text == HUD_TEMPLATES.get(name):
+                text = tr(text)
+            style = result[name] = dict(enabled=bool(item.get('enabled')) and self.hud_checks[name].isChecked(),
+                position=self.hud_positions[name], text=text, font_size=controls['font'].value(),
+                outline_width=controls['outline'].value(), color=self.color_tuple(self.hud_colors[name]),
+                outline_color=self.color_tuple(self.hud_outline_colors[name]))
+            if export and name in self.export_hud_positions:
+                style['export_position'] = self.export_hud_positions[name]
         result['counts']['classes'] = list(self.class_names)
-        for name,text in {'frame':'Frame {frame}/{total}', 'time':'Time {time}/{total}',
-                          'scale':'{cm:g} cm', 'camera':'Cam'}.items():
-            result[name]['text']=tr(text)
         return result
 
     def hud_position_changed(self, name, *, finish=False):
@@ -2238,6 +2305,7 @@ class DataDisplayMixin:
             "display/selection_arrow": int(self.selection_arrow_check.isChecked()),
             "display/selection_arrow_always": int(self.selection_arrow_always_check.isChecked()),
         }
+        values['display/hud_items'] = json.dumps(self.hud_definitions, ensure_ascii=False, separators=(',', ':'))
         values.update({'display/hud_'+name: int(check.isChecked()) for name, check in self.hud_checks.items()})
         for name, controls in self.hud_controls.items():
             values.update({
@@ -2339,14 +2407,30 @@ class DataDisplayMixin:
             'trail_ids': [self.before_persistent_trail_edit.text(), self.after_persistent_trail_edit.text()],
             'export': dict(range_text=selection.get('range_text', ''),
                            range_start_end=selection.get('range_start_end', 0),
-                           frame_rect=list(rect) if rect else None),
+                           frame_rect=list(rect) if rect else None,
+                           hud_positions=dict(self.export_hud_positions)),
             'id_colors': {str(key): list(rgb) for key, rgb in self.id_color_overrides.items()},
             'manual_id_colors': {key: list(rgb) for key, rgb in self.manual_id_color_overrides.items()},
         }
 
     def update_saved_display_style_settings(self, values) -> None:
+        for key in list(self._saved_display_values):
+            if key.startswith('display/hud_custom_') and key not in values:
+                del self._saved_display_values[key]
         self._saved_display_values.update(values)
         self._saved_display_values['camera/show_hud'] = values['display/hud_camera']
+
+    def sqlite_display_styles(self, styles):
+        """Omit settings inherited from the previous view until edited in this document."""
+        inherited = getattr(self.session, '_inherited_style_values', self._current_project_display_styles['global'])
+        values = {key: value for key, value in styles['global'].items() if inherited.get(key) != value}
+        if any(key.startswith('display/hud_custom_') for key in values):
+            values['display/hud_items'] = styles['global']['display/hud_items']
+        export = styles['export']
+        if not (values or any(styles['trail_ids']) or styles['id_colors'] or styles['manual_id_colors']
+                or any(export.values())):
+            return {}
+        return {**styles, 'global': values}
 
     def remember_project_display_styles(self) -> dict:
         styles = self.project_display_styles()
@@ -2400,6 +2484,12 @@ class DataDisplayMixin:
             self.sync_display_control_states()
             self._display_styles_session = self.session
             self._current_project_display_styles = self.project_display_styles()
+            if not keep_recovered_colors or not hasattr(self.session, '_inherited_style_values'):
+                explicit = set(values)
+                if 'display/metric_grid_alpha' in values:
+                    explicit.add('display/metric_grid_opacity_percent')
+                self.session._inherited_style_values = {
+                    k: v for k, v in self._current_project_display_styles['global'].items() if k not in explicit}
             if not keep_recovered_colors and self.session.annotation_path:
                 self.session.metadata[PROJECT_DISPLAY_STYLE_KEY] = self._current_project_display_styles
             self.update_saved_display_style_settings(self._current_project_display_styles['global'])
@@ -2423,7 +2513,10 @@ class DataDisplayMixin:
     def initialize_settings_save_state(self):
         self._display_styles_session = self.session
         self._current_project_display_styles = self.project_display_styles()
+        self.session._inherited_style_values = self._current_project_display_styles['global'].copy()
         self._saved_display_values = self.display_settings_values()
+        # Opening or saving SQLite changes the clean project state, never the user's INI defaults.
+        self._personal_style_defaults = self.display_style_settings_values()
         self._settings_dirty_timer = QTimer(self)
         self._settings_dirty_timer.setSingleShot(True)
         self._settings_dirty_timer.setInterval(0)
@@ -2467,9 +2560,16 @@ class DataDisplayMixin:
         previous_renderer = self.render_mode_combo.currentText()
         values = {key: value for key, value in self.display_settings_values().items()
                   if scope != 'All' and display_settings_group(key) != scope}
-        for key, value in self._saved_display_values.items():
-            if scope == 'All' or display_settings_group(key) == scope:
+        defaults = {k: v for k, v in self._saved_display_values.items() if not k.startswith('display/hud_custom_')}
+        defaults.update(self._personal_style_defaults)
+        defaults['camera/show_hud'] = defaults['display/hud_camera']
+        for key, value in defaults.items():
+            if settings_scope_contains(key, scope):
                 values[key] = value
+        # Pinned IDs belong to this video and are never INI defaults.
+        for mode in ('before', 'after'):
+            if scope not in ('All', 'Trail '+mode):
+                values['display/trail_'+mode+'_persistent_ids'] = getattr(self, mode+'_persistent_trail_edit').text()
         original = self.settings
         # Reuse the normal loader; the temporary overlay retains other groups' drafts.
         with tempfile.TemporaryDirectory(prefix='ar-settings-') as folder:
@@ -2485,10 +2585,6 @@ class DataDisplayMixin:
                 self.load_display_settings_from_ini()
                 if scope in ('All', 'View Geometry'):
                     self.set_camera_marker_state(restored.value('camera/show_anchor', 1))
-                    threshold = safe_int(restored.value('camera/threshold_px', 1), 1)
-                    if threshold != self.camera_motion_threshold():
-                        self.set_widget_value_quietly(self.camera_motion_threshold_spin, threshold)
-                        self.invalidate_camera_motion_interpolator()
                     self.update_camera_keyframe_marks()
                 if scope in ('All', 'Trajectory picking'):
                     for key, control in (('trail', self.pick_trail_check), ('progress', self.pick_progress_check),
@@ -2532,8 +2628,48 @@ class DataDisplayMixin:
             self.reload_preview_decoders()
         if scope in ('All','Others'):
             self.apply_ui_language()
+        self._accept_style_reset(scope)
         self.refresh_settings_dirty_state()
         self.refresh_display()
+
+    def _accept_style_reset(self, scope):
+        """Accept only the reset controls, keeping other unsaved edits visible."""
+        if scope in ('All', 'Box'):
+            self.id_color_overrides.clear()
+            self.manual_id_color_overrides.clear()
+            self.update_id_color_button()
+        if scope in ('All', 'HUD'):
+            self.export_hud_positions.clear()
+        current = self.project_display_styles()
+        saved = getattr(self.session, '_saved_project_state', None)
+        def reset_values(previous):
+            kept = {k: v for k, v in previous.items() if not settings_scope_contains(k, scope)}
+            kept.update({k: v for k, v in current['global'].items() if settings_scope_contains(k, scope)})
+            return kept
+
+        self.update_saved_display_style_settings(reset_values(self._saved_display_values))
+        if self._display_styles_session is not self.session:
+            return
+        self.session._inherited_style_values = reset_values(self.session._inherited_style_values)
+        if not saved or not (self.session.annotation_path or self.session.last_saved_path or not self.session.working_df.empty):
+            self._current_project_display_styles = current
+            return
+        baseline = saved[1].get(PROJECT_DISPLAY_STYLE_KEY, self._current_project_display_styles)
+        clean = {**baseline, 'global': reset_values(baseline.get('global', {}))}
+        if scope in ('All', 'Box'):
+            clean.update(id_colors={}, manual_id_colors={})
+        if scope in ('All', 'HUD'):
+            clean['export'] = dict(baseline.get('export', {}), hud_positions={})
+        clean['trail_ids'] = list(baseline.get('trail_ids', ['', '']))
+        for i, mode in enumerate(('before', 'after')):
+            if scope in ('All', 'Trail '+mode):
+                clean['trail_ids'][i] = current['trail_ids'][i]
+        if scope in ('All', 'View Geometry'):
+            saved[1]['camera_hud_scale'] = self.compact_camera_state()['hud_scale']
+        saved[1][PROJECT_DISPLAY_STYLE_KEY] = clean
+        self._current_project_display_styles = current
+        self.session.metadata[PROJECT_DISPLAY_STYLE_KEY] = current
+        self.update_window_title()
 
     def refresh_event_type_controls(self):
         current=self.info_event_type_combo.currentData()
@@ -2605,6 +2741,9 @@ class DataDisplayMixin:
         if scope in ('All', 'View Geometry'):
             self.settings.remove('camera/active_anchor')
         if scope in ('All', 'HUD'):
+            for key in self.settings.allKeys():
+                if key.startswith('display/hud_custom_') and key not in values:
+                    self.settings.remove(key)
             for key in ('hud_font_size', 'hud_outline_width', 'hud_color', 'hud_outline_color'):
                 self.settings.remove('display/'+key)
         if scope in ('All', 'Others'):
@@ -2639,7 +2778,16 @@ class DataDisplayMixin:
                     or (verification is not None and key.startswith('verify_types/'))
                     or (sync_fields is not None and key.startswith('boutlist_sync/'))):
                 del self._saved_display_values[key]
+        if scope in ('All', 'HUD'):
+            for key in list(self._saved_display_values):
+                if key.startswith('display/hud_custom_') and key not in values:
+                    del self._saved_display_values[key]
         self._saved_display_values.update(values)
+        if scope in ('All', 'HUD'):
+            for key in list(self._personal_style_defaults):
+                if key.startswith('display/hud_custom_') and key not in values:
+                    del self._personal_style_defaults[key]
+        self._personal_style_defaults.update({k: v for k, v in self.display_style_settings_values().items() if k in values})
         self.refresh_settings_dirty_state()
         self.statusBar().showMessage(tr('{v0} settings saved to {v1}', v0=(scope), v1=(settings_path_text(self.settings))), 5000)
 

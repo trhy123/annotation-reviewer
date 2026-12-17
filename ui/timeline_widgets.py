@@ -240,20 +240,26 @@ class SeekSlider(QSlider):
         scale = (right-left) / max(1, self.maximum()-self.minimum())
         lanes = {}
         for band in bands:
+            band.fragmented = False
             band.x1 = max(left, left+(band.first-self.minimum()-.5)*scale)
             band.x2 = min(right, left+(band.last-self.minimum()+.5)*scale)
             lanes.setdefault(band.y, []).append(band)
         for lane in lanes.values():
             lane.sort(key=lambda b: b.first)
-            for a, b in zip(lane, lane[1:]):
+            dense = 0
+            for i, (a, b) in enumerate(zip(lane, lane[1:])):
                 gap = b.x1-a.x2
                 if 0 < gap < 2 and b.first > a.last+1:
                     inset = (2-gap)/2
                     if min(a.x2-a.x1, b.x2-b.x1) >= inset+1:
                         a.x2 -= inset
                         b.x1 += inset
-                    elif a.color == b.color and a.label == b.label:
-                        a.fragmented = b.fragmented = True
+                    elif max(a.x2-a.x1, b.x2-b.x1) < 2 and a.color == b.color and a.label == b.label:
+                        dense += 1
+                        if dense >= 2:
+                            lane[i-1].fragmented = a.fragmented = b.fragmented = True
+                        continue
+                dense = 0
 
             # Label each nearby group of the same ID once, on its middle run.
             groups = []

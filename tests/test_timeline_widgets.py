@@ -187,6 +187,12 @@ class SeekSliderPickingTests(unittest.TestCase):
         self.marks(merge_id_segments=spans + [(90000, 91000, *spans[0][2:])])
         self.assertEqual(sum(bool(b.label) for b in self.slider.band_layout()), 2)
 
+    def test_isolated_short_segment_cannot_split_normal_band(self):
+        self.slider.setRange(1, 100000)
+        style = ((40, 210, 80), '271', (120, 100, 180))
+        self.marks(merge_id_segments=[(10, 20000, *style), (20003, 20004, *style), (20007, 50000, *style)])
+        self.assertFalse(any(b.fragmented for b in self.slider.band_layout()))
+
     def test_interleaved_id_labels_group_without_changing_any_range(self):
         self.slider.setRange(1, 10000)
         spans = [(i, i + 1, (40, 210, 80), str(271+i%2), (100, 110, 180)) for i in range(1000, 1220, 5)]

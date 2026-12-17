@@ -108,7 +108,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             registry.QueryValueEx.return_value=("GpuPreference=2;OtherFlag=enabled;",1)
             set_render_preference("auto")
             self.assertEqual(registry.SetValueEx.call_args.args[-1],"OtherFlag=enabled;")
-        with patch("media.gpu.sys.platform","linux"),patch.dict("os.environ",{},clear=True):
+        with patch("media.gpu.sys.platform","linux"),patch("os.environ", {}):
             from types import SimpleNamespace
             prepare_render_environment(SimpleNamespace(value=lambda *_args:"1"))
             import os
@@ -538,6 +538,37 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             self.assertFalse(any(s.contains(key) for key in keys))
             self.assertEqual(s.value('export/encoder'), 'libx264')
 
+    def test_hud_template_catalog_enabled_rows_and_settings_roundtrip(self):
+        from ui.hud_types import HudTypesDialog
+        from rendering.hud_renderer import hud_layout
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'settings.ini'
+            with self.window(path) as w:
+                dialog = HudTypesDialog(w, w.hud_definitions)
+                dialog.table.item(0, 0).setCheckState(Qt.Unchecked)
+                dialog.add_item()
+                i = dialog.table.rowCount()-1
+                dialog.table.item(i, 1).setText('Observation')
+                dialog.table.item(i, 2).setText('No. {frame}/{total} · {counts}')
+                definitions = dialog.definitions()
+                key = definitions[-1]['key']
+                dialog.table.item(i, 2).setText('{frame.__class__}')
+                with self.assertRaises(ValueError):
+                    dialog.definitions()
+                w.set_hud_definitions(definitions)
+                self.assertTrue(w.hud_checks['frame'].isHidden())
+                w.hud_controls[key]['font'].setValue(17.)
+                w.save_display_settings(scope='HUD')
+            with self.window(path) as w:
+                self.assertEqual(w.hud_checks[key].text(), 'Observation')
+                self.assertEqual(w.hud_controls[key]['font'].value(), 17.)
+                blocks = {b['name']: b for b in hud_layout(800, 600, 3, 7, {}, {'bee': 2}, settings=w.hud_settings())}
+                self.assertNotIn('frame', blocks)
+                self.assertIn('No. 3/7', blocks[key]['texts'][0][2])
+                self.assertIn('bee: 2', blocks[key]['texts'][0][2])
+                w.set_hud_definitions(definitions[:-1])
+                self.assertNotIn(key, w.hud_settings())
+
     def test_hud_scope_roundtrip_and_mapping_is_not_silently_reintroduced(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'settings.ini'
@@ -600,7 +631,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 w.tabs.widget(index).ensureWidgetVisible(w.hud_group)
                 self.app.processEvents()
                 layout = w.hud_group.layout()
-                for row in range(5):
+                for row in range(1, 7):
                     controls = [layout.itemAtPosition(row, column).widget() for column in range(8)]
                     for left, right in zip(controls, controls[1:]):
                         self.assertLess(left.geometry().right(), right.geometry().left())

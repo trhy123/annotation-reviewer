@@ -107,6 +107,78 @@ class ScaleContinuityTests(unittest.TestCase):
             w.handle_scale_double_click(125., 50.)
         self.assertEqual(w.scale_segment_length_edit.text(), '30')
 
+    def test_point_readings_set_tick_labels_and_survive_reopening(self):
+        from core.scale_calibration import normalize_line
+        w = self.start()
+        bar = w.scale_pending_bars[0]
+        bar.update(points=[[50., 50.], [200., 50.], [275., 50.]], lengths_cm=[])
+        with patch.object(w, 'require_video_index', return_value=True):
+            for text in ('50, 20, 5', '-2.5, 27.5, 42.5'):
+                w.handle_scale_double_click(200., 50.)
+                w.scale_segment_length_edit.setText(text)
+                w.commit_scale_segment_editor()
+                self.assertEqual(w.scale_length_map(bar), {0: 30., 1: 15.})
+                self.assertIsNone(w.scale_interval_guide(bar))
+                bar = w.scale_pending_bars[0] = normalize_line(bar)
+                w.refresh_scale_bar_overlay()
+                ticks = w.canvas.scale_bar_overlay[0]['ticks']
+                labels = [tick['label'] for tick in ticks if tick['label']]
+                for label in text.split(', '):
+                    self.assertEqual(labels.count(label), 1, labels)
+                w.handle_scale_double_click(200., 50.)
+                self.assertEqual(w.scale_segment_length_edit.text(), text)
+                w.close_scale_segment_editor()
+            w.scale_draft.request_now()
+            fixtures.wait_for_scale_result(w)
+            self.assertTrue(w.apply_scale_edit())
+            w.session.scale_calibration = w.compact_scale_calibration()
+            w.begin_scale_edit()
+            w.handle_scale_double_click(200., 50.)
+            self.assertEqual(w.scale_segment_length_edit.text(), text)
+
+    def test_reading_offset_only_survives_sqlite_save_and_reload(self):
+        from PySide6.QtCore import Qt
+        from test_incremental_save_ui import SaveButtonsTests
+
+        w = self.start()
+        bar = w.scale_pending_bars[0]
+        bar['points'] = [[200., 30.], [200., 180.], [200., 380.]]
+        w.write_scale_length_map(bar, {0: 15., 1: 20.})
+        w.scale_evidence_changed()
+        fixtures.wait_for_scale_result(w)
+        self.assertTrue(w.apply_scale_edit())
+        path = self.project_folder / 'readings.sqlite'
+        with ResultStore(path) as store:
+            store.save(rows(), metadata_values=dict(scale_calibration=w.compact_scale_calibration(),
+                                                     info_video=dict(size=[600, 440], total_frames=3)))
+        with patch.object(w, 'require_video_index', return_value=True), \
+             patch.object(w, 'configured_boutlist_path', return_value=None), \
+             patch.object(w, 'prompt_update_boutlist_fields'), \
+             patch('ui.operations.file.QMessageBox.information'), \
+             patch('ui.operations.file.QMessageBox.critical') as failed:
+            w.verify_before_save_check.setChecked(False)
+            w.load_annotation(path, auto_open_video=False)
+            w.begin_scale_edit()
+            w.handle_scale_double_click(200., 180.)
+            self.assertEqual(w.scale_segment_length_edit.text(), '0, 15, 35')
+            w.scale_segment_length_edit.setText('5, 20, 40')
+            w.scale_segment_length_edit.returnPressed.emit()
+            fixtures.wait_for_scale_result(w)
+            self.assertTrue(w.apply_scale_edit())
+            self.assertTrue(w.session.dirty)
+            w.compact_save_check.setCheckState(Qt.CheckState.Checked)
+            w.save_current_annotations()
+            SaveButtonsTests.wait_for_save(self, w)
+            failed.assert_not_called()
+            w.load_annotation(path, auto_open_video=False)
+            w.begin_scale_edit()
+            self.assertEqual(w.scale_length_map(w.scale_pending_bars[0]), {0: 15., 1: 20.})
+            ticks = w.canvas.scale_bar_overlay[0]['ticks']
+            self.assertEqual({round(t['point'][1]): t['label'] for t in ticks
+                              if round(t['point'][1]) in (30, 180, 380)}, {30: '5', 180: '20', 380: '40'})
+            w.handle_scale_double_click(200., 180.)
+            self.assertEqual(w.scale_segment_length_edit.text(), '5, 20, 40')
+
     def test_guide_menu_previews_a_bar_without_modifying_the_draft(self):
         from PySide6.QtWidgets import QMenu
         w = self.start()
@@ -247,6 +319,92 @@ class ScaleContinuityTests(unittest.TestCase):
         self.assertFalse(dialog.confirm_button.isEnabled())
         self.assertFalse(dialog.advanced.isEnabled())
         dialog.reject()
+
+    def enter_frame(self, w, number):
+        from PySide6.QtTest import QTest
+        from PySide6.QtCore import Qt
+        field = w.scale_source_edits[2]
+        self.assertTrue(field.isEnabled() and not field.isReadOnly())
+        field.setFocus()
+        field.selectAll()
+        QTest.keyClicks(field, str(number))
+        QTest.keyClick(field, Qt.Key_Return)
+        self.assertTrue(w.scale_edit_active)
+
+    def test_frame_enter_for_point_and_selected_bars_with_reference_only(self):
+        w = self.start()
+        w.add_scale_bar()
+        a, b = w.scale_pending_bars
+        a.pop('raw_observations')
+        w.scale_selected_lines = [0]
+        w.scale_selected_point = (0, 0)
+        w.scale_evidence_changed()
+        self.enter_frame(w, 4)
+        self.assertEqual(a['raw_observations'][0]['frame'], 4)
+        self.assertIsNone(a['raw_observations'][1])
+        w.scale_selected_lines = [0, 1]
+        w.refresh_scale_bar_overlay()
+        self.enter_frame(w, 8)
+        for bar in (a, b):
+            self.assertEqual(bar['placement_frame'], 8)
+            self.assertEqual({o['frame'] for o in bar['raw_observations']}, {8})
+        self.assertEqual(w.scale_placement_frames(), (8,))
+
+    def test_expanded_canvas_grows_with_registered_rows_but_manual_stays_fixed(self):
+        import pandas as pd
+        w = self.start()
+        w.session.working_df = pd.DataFrame(dict(frame=[1, 1], x=[-75., 120.], y=[60., 480.]))
+        w.scale_evidence_changed()
+        result = w.scale_draft.request_now()
+        self.assertEqual(result.area, (-75., 0., 600., 480.))
+        w.session.scale_calibration = result.calibration
+        w.session.working_df.loc[0, 'x'] = -89.
+        w._annotation_revision += 1
+        self.assertEqual(w.compact_scale_calibration()['measurement_roi_px'][0], [-89., 0.])
+        w.scale_draft_options.update(area_policy='manual', roi='0,0,600,440')
+        w.scale_evidence_changed()
+        self.assertEqual(w.scale_draft.request_now().area, (0., 0., 600., 440.))
+
+    def test_frame_enter_assigns_current_frame_to_unplaced_ratio(self):
+        w = self.window
+        w.session.width, w.session.height, w.session.total_frames = 600, 440, 10
+        w.session.scale_calibration = 25.
+        w.current_frame = 3
+        w.show_calibration_page(w.scale_tab_widget)
+        w.begin_scale_edit()
+        self.enter_frame(w, 3)
+        self.assertEqual(w.scale_draft.request_now().state, 'accepted')
+        self.assertTrue(w.apply_scale_edit())
+        self.assertEqual(w.compact_scale_calibration()['placement_frame'], 3)
+
+    def test_frame_enter_for_declared_ratio(self):
+        w = self.window
+        w.session.width, w.session.height, w.session.total_frames = 600, 440, 10
+        w.show_calibration_page(w.scale_tab_widget)
+        w.begin_scale_edit()
+        w.point_scale_edit.setText('25')
+        w.scale_text_edited('25')
+        self.enter_frame(w, 6)
+        self.assertEqual(w.scale_placement_frames(), (6,))
+        result = w.scale_draft.request_now()
+        self.assertEqual(result.calibration['placement_frame'], 6)
+        self.assertEqual(result.calibration['mean'], 25)
+        self.assertTrue(w.undo_scale_draft())
+        self.assertNotEqual(w.scale_source_edits[2].text(), '6')
+        self.enter_frame(w, 7)
+        self.assertEqual(w.scale_draft.request_now().state, 'accepted')
+        self.assertTrue(w.apply_scale_edit())
+        self.assertEqual(w.current_committed_scale_calibration()['placement_frame'], 7)
+        self.assertEqual(w.scale_placement_frames(), (7,))
+        from core.annotation_store import metadata
+        from core.scale_calibration import load_saved_calibration
+        path = self.project_folder / 'ratio.sqlite'
+        with ResultStore(path) as store:
+            store.save(rows(), metadata_values=dict(scale_calibration=w.compact_scale_calibration()))
+        cal = load_saved_calibration(metadata(path)['scale_calibration'])
+        self.assertEqual((cal['placement_frame'], cal['mean']), (7, 25.))
+        w.begin_scale_edit()
+        self.assertEqual(w.scale_source_edits[2].text(), '7')
 
     def test_frame_summary_and_bulk_reprojection_preserve_geometry(self):
         w = self.start()

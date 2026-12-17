@@ -410,6 +410,8 @@ With an annotation file alone, Export uses a black background and draws the sele
 
 Export follows the Overlay renderer in Display. The picture range crops the composed canvas, then the HUD is laid out inside the crop. With Fixed canvas, set rotation and rectification before selecting the range. W smaller than H produces portrait output with square pixels. YUV 4:2:0 pads an odd width or height by one pixel on the right or bottom.
 
+Open **File** to preview overlays in output pixels. Text, stroke widths and line patterns zoom with the picture. HUD items use the Picture range crop or the full picture if there is no crop. Finish selecting the crop, then drag a HUD item with the left mouse button to adjust its export position. Leaving File restores the review layout. Choose **Display → HUD → Reset export positions** to restore automatic placement by position and priority.
+
 Canceling export does not undo annotation edits, but intermediate output from a canceled export must not be treated as a successful file. The video encoder and Overlay rendering backend operate separately: using a hardware encoder does not imply that boxes and trajectories are rendered by the GPU.
 
 An export configured for NVENC tests hardware encoding before rendering. Windows tries D3D11 upload first. If NVENC cannot start, the export uses libx264 and the progress window shows the fallback.

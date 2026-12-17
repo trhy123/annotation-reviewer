@@ -187,7 +187,7 @@ class GridOutputTests(unittest.TestCase):
         fit = restricted_ruler_calibration(ruler, cross_direction_px=(1., 0.),
                                            cross_scale_px_per_cm=10., cross_scale_reference_px=(100., 10.),
                                            pixel_corners=roi)
-        fit = calibration_to_json_value(fit)
+        fit = dict(calibration_to_json_value(fit), scale_editor={'area': 'manual'})
         points = pd.DataFrame(dict(frame=[1, 1], x=[50., 280.], y=[40., 40.], track_id=[1, 2]))
         meta = dict(scale_calibration=fit, info_points=dict(axis_origin=dict(x=100., y=-80.)))
         _, before = registered_annotation_rows(points, meta)
