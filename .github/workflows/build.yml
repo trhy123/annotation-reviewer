@@ -42,6 +42,14 @@ on:
           - none
           - prerelease
           - release
+      release_repository:
+        description: Release destination (build = this repository, source = trhy123/annotation-reviewer)
+        required: true
+        default: build
+        type: choice
+        options:
+          - build
+          - source
       prerelease_tag:
         description: Optional release tag; blank uses build-<run number>
         required: false
@@ -425,11 +433,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_TARGET: ${{ inputs.release_repository }}
+          SOURCE_RELEASE_TOKEN: ${{ inputs.release_repository == 'source' && github.repository != 'trhy123/annotation-reviewer' && secrets.SOURCE_RELEASE_TOKEN || '' }}
           INPUT_TAG: ${{ env.AR_RELEASE_TAG }}
           INPUT_TITLE: ${{ inputs.prerelease_title }}
           PUBLISH_MODE: ${{ inputs.publish_mode }}
         run: |
           set -euo pipefail
+
+          if [[ "$RELEASE_TARGET" == source && "$GH_REPO" != trhy123/annotation-reviewer ]]; then
+            : "${SOURCE_RELEASE_TOKEN:?A mirror needs SOURCE_RELEASE_TOKEN to publish to the source repository}"
+            export GH_TOKEN="$SOURCE_RELEASE_TOKEN"
+            export GH_REPO=trhy123/annotation-reviewer
+            gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --silent
+          fi
 
           tag="${INPUT_TAG}"
           if [[ -z "${tag}" ]]; then

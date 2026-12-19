@@ -14,13 +14,21 @@ spec.loader.exec_module(assets)
 
 
 class ReleaseAssetsTests(unittest.TestCase):
-    def test_single_release_target_and_cuda_root(self):
+    def test_release_destination_and_cuda_root(self):
         import yaml
         workflow = (ROOT / '.github/workflows/build.yml').read_text(encoding='utf-8')
         self.assertNotIn('sync-public-release', workflow)
-        self.assertNotIn('SOURCE_RELEASE_TOKEN', workflow)
-        self.assertIn('GH_REPO: ${{ github.repository }}', workflow)
-        steps = yaml.safe_load(workflow)['jobs']['windows-amd64-cuda']['steps']
+        config = yaml.load(workflow, Loader=yaml.BaseLoader)
+        destination = config['on']['workflow_dispatch']['inputs']['release_repository']
+        self.assertEqual(destination['default'], 'build')
+        self.assertEqual(destination['options'], ['build', 'source'])
+        publish = next(step for step in config['jobs']['publish-release']['steps']
+                       if step.get('name') == 'Publish or update release')
+        self.assertEqual(publish['env']['GH_REPO'], '${{ github.repository }}')
+        self.assertIn("inputs.release_repository == 'source'", publish['env']['SOURCE_RELEASE_TOKEN'])
+        self.assertIn('${SOURCE_RELEASE_TOKEN:?', publish['run'])
+        self.assertIn('export GH_REPO=trhy123/annotation-reviewer', publish['run'])
+        steps = config['jobs']['windows-amd64-cuda']['steps']
         command = next(step['run'] for step in steps if '7z a ' in step.get('run', ''))
         self.assertIn('Push-Location -LiteralPath "release"', command)
         self.assertIn('"$name.7z" $name', command)
