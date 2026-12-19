@@ -42,14 +42,6 @@ on:
           - none
           - prerelease
           - release
-      release_repository:
-        description: Repository that receives the GitHub release
-        required: true
-        default: build
-        type: choice
-        options:
-          - build
-          - source
       prerelease_tag:
         description: Optional release tag; blank uses build-<run number>
         required: false
@@ -117,8 +109,9 @@ jobs:
       - name: Compress Windows CUDA suite with 7-Zip
         shell: pwsh
         run: |
-          $suite = "release/AnnotationReviewer-windows-amd64-cuda-$env:AR_RELEASE_TAG"
-          $archive = "release/AnnotationReviewer-windows-amd64-cuda-$env:AR_RELEASE_TAG.7z"
+          $name = "AnnotationReviewer-windows-amd64-cuda-$env:AR_RELEASE_TAG"
+          $suite = Join-Path "release" $name
+          $archive = "$suite.7z"
 
           if (-not (Test-Path -LiteralPath $suite -PathType Container)) {
             throw "Suite directory is missing: $suite"
@@ -127,18 +120,14 @@ jobs:
             Remove-Item -LiteralPath $archive -Force
           }
 
-          & 7z a `
-            -t7z `
-            -mx=3 `
-            -m0=LZMA2 `
-            -md=64m `
-            -ms=on `
-            -mmt=on `
-            $archive `
-            $suite
-
-          if ($LASTEXITCODE -ne 0) {
-            throw "7-Zip failed with exit code $LASTEXITCODE"
+          Push-Location -LiteralPath "release"
+          try {
+            & 7z a -t7z -mx=3 -m0=LZMA2 -md=64m -ms=on -mmt=on "$name.7z" $name
+            if ($LASTEXITCODE -ne 0) {
+              throw "7-Zip failed with exit code $LASTEXITCODE"
+            }
+          } finally {
+            Pop-Location
           }
 
           $size = (Get-Item -LiteralPath $archive).Length
@@ -334,7 +323,6 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       contents: write
-      actions: write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -435,26 +423,13 @@ jobs:
       - name: Publish or update release
         shell: bash
         env:
-          BUILD_REPO_TOKEN: ${{ github.token }}
-          SOURCE_RELEASE_TOKEN: ${{ secrets.SOURCE_RELEASE_TOKEN }}
-          INPUT_RELEASE_REPOSITORY: ${{ inputs.release_repository }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           INPUT_TAG: ${{ env.AR_RELEASE_TAG }}
           INPUT_TITLE: ${{ inputs.prerelease_title }}
           PUBLISH_MODE: ${{ inputs.publish_mode }}
         run: |
           set -euo pipefail
-
-          if [[ "${INPUT_RELEASE_REPOSITORY}" == "source" ]]; then
-            if [[ -z "${SOURCE_RELEASE_TOKEN}" ]]; then
-              echo "SOURCE_RELEASE_TOKEN is required when publishing to the source repository." >&2
-              exit 1
-            fi
-            export GH_TOKEN="${SOURCE_RELEASE_TOKEN}"
-            export GH_REPO="trhy123/annotation-reviewer"
-          else
-            export GH_TOKEN="${BUILD_REPO_TOKEN}"
-            export GH_REPO="${GITHUB_REPOSITORY}"
-          fi
 
           tag="${INPUT_TAG}"
           if [[ -z "${tag}" ]]; then
@@ -492,7 +467,7 @@ jobs:
           PYTHONPATH=packaging python3 - "$GH_REPO" "$tag" "$PUBLISH_MODE" "${assets[@]}" > "$notes_file" <<'PY'
           import os
           import sys
-          from sync_public_release import release_notes
+          from release_assets import release_notes
 
           repository, tag, mode, *paths = sys.argv[1:]
           print(release_notes(repository, tag, map(os.path.basename, paths), prerelease=mode == 'prerelease'))
@@ -557,27 +532,3 @@ jobs:
             echo "- Media runtime: \`${AR_MEDIA_RUNTIME_TAG:-latest-complete}\`"
             echo "- URL: $(gh release view "${tag}" --json url --jq '.url')"
           } >> "${GITHUB_STEP_SUMMARY}"
-
-      - name: Sync public trial channel from this build account
-        if: ${{ inputs.release_repository == 'source' || github.repository == 'trhy123/annotation-reviewer' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run sync-public-release.yml --repo "${GITHUB_REPOSITORY}" --ref "${GITHUB_REF_NAME}" -f "release_tag=${AR_RELEASE_TAG}"
-
-      - name: Delete workflow artifacts after publishing
-        if: ${{ success() }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          gh api --paginate \
-            "repos/${GH_REPO}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
-            --jq '.artifacts[].id' |
-          while read -r artifact_id; do
-            if [[ -n "${artifact_id}" ]]; then
-              gh api --method DELETE \
-                "repos/${GH_REPO}/actions/artifacts/${artifact_id}"
-            fi
-          done

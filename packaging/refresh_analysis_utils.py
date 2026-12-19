@@ -2,7 +2,7 @@
 from pathlib import Path
 import tomllib
 
-from sync_public_release import (BACKEND_CONFIG, PUBLIC_EXAMPLE_FILES, SHARED_MODULES,
+from release_assets import (BACKEND_CONFIG, PUBLIC_EXAMPLE_FILES, SHARED_MODULES,
                                  UTILS, standalone_utils)
 
 ROOT = Path(__file__).resolve().parents[1]

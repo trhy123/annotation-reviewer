@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from sync_public_release import build_analysis_assets, git
+from release_assets import build_analysis_assets, git
 
 
 def main():
