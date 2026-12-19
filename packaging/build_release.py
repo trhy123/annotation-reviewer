@@ -795,6 +795,9 @@ def main() -> int:
 
     shutil.copy2(ROOT / "README.md", suite / "README.md")
     shutil.copy2(ROOT / "README_zh.md", suite / "README_zh.md")
+    for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        shutil.copy2(ROOT / name, suite / name)
+    shutil.copytree(ROOT / "LICENSES", suite / "LICENSES", dirs_exist_ok=True)
 
     metadata = {
         **plan,

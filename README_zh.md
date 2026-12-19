@@ -192,7 +192,7 @@ release/         # 最终目录和压缩包
 
 ## 版本发布
 
-[下载程序](https://github.com/trhy123/annotation-reviewer-release/releases)
+[下载程序](https://github.com/trhy123/annotation-reviewer/releases)
 
 所有版本都具备相同的应用功能，只是 YOLO 检测器的硬件加速推理方式有区别：CUDA 版本支持在 NVIDIA GPU 和 CPU 上进行推理处理，而 CPU 版本则仅支持在 CPU 上进行处理。对于 macOS 系统，如果硬件支持 Metal 框架，原生版本还支持通过 GPU 进行加速处理。如不需要或无法使用 NVIDIA GPU 进行推理，下载 CPU 版本即可。
 
@@ -221,3 +221,9 @@ Actions 的 `Optional release tag; blank uses build-<run number>` 同时决定 R
 `settings.ini` 和语言 JSON 文件为 UTF-8 编码，有无 BOM 均可。
 
 Classes 表格可直接维护模型编号、类别和说明。Events／核验说明、下拉选项显示文字均在软件中编辑并保存到 `settings.ini`。
+
+## 许可
+
+本项目原创代码采用 [GNU AGPL 第 3 版](LICENSE)（仅此版本，AGPL-3.0-only）。
+原创说明文档采用 [CC BY 4.0](LICENSES/CC-BY-4.0.txt)。
+第三方组件和研究素材保留各自的授权条件，详见[第三方许可说明](THIRD_PARTY_NOTICES.md)。

@@ -1,3 +1,4 @@
+import os
 import tempfile
 from pathlib import Path
 import unittest
@@ -93,7 +94,7 @@ class AnnotationFileTests(unittest.TestCase):
         self.assertEqual(result['phase'], 'stimulus')
 
     def test_latest_boutlist_uses_trial_id_without_rewriting_it(self):
-        path = Path('E:/实验课题-王天一/胡蜂的诱捕行为/胡蜂蜜蜂实时距离/模型与检测程序/annotation_reviewer_gui/tethered_boutlist.csv')
+        path = Path(os.environ.get('INFERENCE_TEST_BOUTLIST', 'tethered_boutlist.csv'))
         if not path.is_file():
             self.skipTest('Local Experiment 5 boutlist is unavailable')
         before = path.stat().st_mtime_ns

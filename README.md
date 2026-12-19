@@ -192,7 +192,7 @@ release/         # Final application folders and archives
 
 ## Releases
 
-[Download Annotation Reviewer](https://github.com/trhy123/annotation-reviewer-release/releases)
+[Download Annotation Reviewer](https://github.com/trhy123/annotation-reviewer/releases)
 
 All packages provide the same application features; they differ in the hardware acceleration available for YOLO inference. CUDA packages support NVIDIA GPU and CPU inference, while CPU packages use the CPU. Native macOS builds also support GPU inference through Metal when the hardware supports it. Choose a CPU package if you do not need or cannot use NVIDIA GPU inference.
 
@@ -221,3 +221,10 @@ To add a language, copy `translations/zh_CN.json` to a locale filename such as `
 `settings.ini` and language JSON files support UTF-8 with or without a BOM.
 
 The Classes table lets you maintain model class numbers, names, and descriptions directly. Event and review descriptions and dropdown labels are editable project settings in `settings.ini`.
+
+## Licence
+
+Original project code is licensed under the [GNU AGPL version 3 only](LICENSE)
+(`AGPL-3.0-only`). Original written documentation is licensed under
+[CC BY 4.0](LICENSES/CC-BY-4.0.txt). Third-party components and research
+materials retain their own terms. See [third-party notices](THIRD_PARTY_NOTICES.md).

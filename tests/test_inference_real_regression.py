@@ -18,8 +18,8 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_VIDEO = Path("E:/实验课题-王天一/胡蜂的诱捕行为/Videos/Video S3. A hornet attracting guard bees to chase in its direction..mp4")
-DEFAULT_MODEL = Path("E:/实验课题-王天一/胡蜂的诱捕行为/胡蜂蜜蜂实时距离/模型与检测程序/models/yolo11l_20260615.pt")
+DEFAULT_VIDEO = ROOT / "tests" / ".real-regression" / "video.mp4"
+DEFAULT_MODEL = ROOT / "tests" / ".real-regression" / "model.pt"
 
 
 def digest(path):

@@ -18,7 +18,8 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 SOURCE_REPOSITORY = 'trhy123/annotation-reviewer'
 PUBLIC_REPOSITORY = 'trhy123/annotation-reviewer-release'
 DESCRIPTION_PREFIX = '动物行为标注审阅与编辑工具 Annotation Reviewer 在开放源代码之前的试用通道'
-PUBLIC_FILES = ('README.md', 'README_zh.md', 'release-manifest.json')
+LICENCE_FILES = ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'LICENSES/CC-BY-4.0.txt')
+PUBLIC_FILES = ('README.md', 'README_zh.md', 'release-manifest.json', *LICENCE_FILES)
 EXAMPLE_PROJECT = 'examples/analysis_example'
 PUBLIC_EXAMPLE_FILES = frozenset(f'{EXAMPLE_PROJECT}/{name}' for name in (
     '.gitignore',
@@ -199,9 +200,17 @@ def tracked_files(folder, ref, *paths):
             yield name, blob
 
 
+EXAMPLE_NOTICES = frozenset(f'{EXAMPLE_PROJECT}/{name}' for name in LICENCE_FILES)
+
+
+def example_files(files):
+    # Preserve the old asset list when verifying a tag from before licensing.
+    return PUBLIC_EXAMPLE_FILES | EXAMPLE_NOTICES.intersection(files)
+
+
 def public_path(name):
     # Accept previously published files here so write_documents can remove them.
-    return (name in PUBLIC_FILES or name in PUBLIC_EXAMPLE_FILES or name in LEGACY_EXAMPLE_FILES or
+    return (name in PUBLIC_FILES or name in EXAMPLE_NOTICES or name in PUBLIC_EXAMPLE_FILES or name in LEGACY_EXAMPLE_FILES or
             name in PUBLIC_BACKEND_FILES or name in ('ARCHITECTURE.md','translations/ui_text.csv','translations/zh_CN.json') or name.startswith('docs/') or
             (name.startswith('packaging/') and PurePosixPath(name).suffix.lower() in ('.ico', '.png')))
 
@@ -269,7 +278,7 @@ def analysis_backend_files(source, commit):
 
 def documents(source, commit, ref, tag, source_description):
     files = analysis_backend_files(source, commit)
-    for name, blob in tracked_files(source, commit, 'docs', 'README.md', 'README_zh.md', 'packaging', 'translations/zh_CN.json', 'examples/analysis_example'):
+    for name, blob in tracked_files(source, commit, 'docs', 'README.md', 'README_zh.md', *LICENCE_FILES, 'packaging', 'translations/zh_CN.json', 'examples/analysis_example'):
         if not public_path(name) or PurePosixPath(name).name.casefold() == 'architecture.md':
             continue
         if name.startswith('packaging/') and PurePosixPath(name).suffix.lower() not in ('.ico', '.png'):
@@ -338,7 +347,7 @@ def verify_analysis_example(files, *, wheel=None):
         root = Path(tmp)
         example = root / 'analysis_example'
         for name, content in files.items():
-            if name in PUBLIC_EXAMPLE_FILES:
+            if name in PUBLIC_EXAMPLE_FILES or name in EXAMPLE_NOTICES:
                 path = example / name.removeprefix(prefix)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(content)
@@ -370,7 +379,7 @@ def verify_analysis_assets(folder, files):
     """Only mirror the released example and backend generated from the selected source commit."""
     prefix = EXAMPLE_PROJECT + '/'
     example = {'analysis_example/' + path.removeprefix(prefix): files[path]
-               for path in PUBLIC_EXAMPLE_FILES}
+               for path in example_files(files)}
     with ZipFile(folder / EXAMPLE_ARCHIVE) as archive:
         if sorted(archive.namelist()) != sorted(example):
             raise ValueError('Example archive differs from the public file list.')
@@ -383,7 +392,11 @@ def verify_analysis_assets(folder, files):
     package = {path.removeprefix(prefix): files[path]
                for path in PUBLIC_BACKEND_FILES if path.startswith(prefix)}
     allowed = set(package) | {f'{dist}/{name}' for name in ('METADATA', 'WHEEL', 'RECORD', 'top_level.txt')}
+    if 'LICENSE' in files:
+        allowed.add(f'{dist}/licenses/LICENSE')
     with ZipFile(folder / wheel_name) as wheel:
+        if 'LICENSE' in files and wheel.read(f'{dist}/licenses/LICENSE') != files['LICENSE']:
+            raise ValueError('Backend wheel licence differs from the tagged source.')
         names = wheel.namelist()
         if len(names) != len(set(names)) or set(names) != allowed:
             raise ValueError('Backend wheel differs from the public file list.')
@@ -407,13 +420,15 @@ def build_analysis_assets(source, commit, output):
             path = backend / name.removeprefix(f'{BACKEND_PROJECT}/')
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(files[name])
+        if 'LICENSE' in files:
+            (backend / 'LICENSE').write_bytes(files['LICENSE'])
         timestamp = git(source, 'show', '-s', '--format=%ct', commit).stdout.decode().strip()
         subprocess.run([sys.executable, '-m', 'pip', 'wheel', '--disable-pip-version-check', '--no-deps',
                         str(backend), '--wheel-dir', tmp],
                        env=dict(os.environ, SOURCE_DATE_EPOCH=timestamp), check=True)
         wheel.write_bytes((Path(tmp) / wheel.name).read_bytes())
     with ZipFile(zip_path, 'w') as archive:
-        for name in sorted(PUBLIC_EXAMPLE_FILES):
+        for name in sorted(example_files(files)):
             entry = ZipInfo(name.removeprefix('examples/'))
             archive.writestr(entry, files[name], compress_type=ZIP_DEFLATED)
     verify_analysis_assets(output, files)
