@@ -1,4 +1,4 @@
-# Annotation Reviewer 0.78 | Licensing and third-party notices
+# Annotation Reviewer | Licensing and third-party notices
 
 ## Scope
 
@@ -17,8 +17,8 @@ licence, and indicate changes. These are separate grants for code and
 documentation. Neither grant changes the rights in external media, research
 data, model files, third-party components or marks.
 
-Source: https://github.com/trhy123/annotation-reviewer/tree/0.78
-Release: https://github.com/trhy123/annotation-reviewer/releases/tag/0.78
+Source: https://github.com/trhy123/annotation-reviewer
+Releases: https://github.com/trhy123/annotation-reviewer/releases
 Documentation licence: https://creativecommons.org/licenses/by/4.0/
 
 ## Desktop components

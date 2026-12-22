@@ -1,4 +1,4 @@
-"""0.79 Script, GUI bridge and standalone package regression tests."""
+"""Script, GUI bridge and standalone package regression tests."""
 from pathlib import Path
 import json
 import os
@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import pandas as pd
 import test_edit_interaction_followup as fixtures
+from app import __version__
 from core.annotation_store import ResultStore
 from core.reviewer_core import EditCommand
 from core.script_bundle import ScriptSnapshot, export_sqlite
@@ -363,6 +364,10 @@ class ScriptWindowTests(unittest.TestCase):
             self.wait(lambda: dialog.worker is None)
             path = Path(folder) / 'session_script'
             self.assertTrue((path / 'manifest.json').is_file(), dialog.status.text())
+            manifest = json.loads((path / 'manifest.json').read_text(encoding='utf8'))
+            self.assertEqual(manifest['application'], f'Annotation Reviewer {__version__}')
+            self.assertEqual((path / 'README.md').read_text(encoding='utf8').splitlines()[0],
+                             f'# Annotation Reviewer Script {__version__}')
             self.assertFalse(w.session.annotation_path.exists())
             pd.testing.assert_frame_equal(before, w.session.working_df)
             dialog.mode.setCurrentIndex(1)

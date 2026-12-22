@@ -1,5 +1,7 @@
 # Annotation Reviewer
 
+当前开发版本为 **0.80**。
+
 [English](README.md) | 中文
 
 ![Annotation Reviewer interface](packaging/AnnotationReviewerUI_view1.png)

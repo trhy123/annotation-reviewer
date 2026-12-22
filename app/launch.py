@@ -10,7 +10,7 @@ import tempfile
 import traceback
 from app.paths import application_data_root, macos_bundle
 from app.constants import APP_ICON_FILENAME, APP_USER_MODEL_ID
-from app import startup_guard
+from app import __version__, startup_guard
 
 PROJECT_DIR = application_data_root()
 
@@ -140,6 +140,7 @@ def _run_window(folder, previous_failure):
             os.environ.update(options)
     stage.write_text(startup_guard.QT_STAGE, encoding="utf-8")
     app = QApplication(sys.argv)
+    app.setApplicationVersion(__version__)
     stage.write_text("Checking settings", encoding="utf-8")
     install_language(app)
     if not ensure_startup_settings():

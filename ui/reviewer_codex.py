@@ -4,6 +4,7 @@ import tempfile
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
+from app import __version__
 from app.i18n import tr
 
 
@@ -96,7 +97,7 @@ class CodexServer(QObject):
         p.setProcessEnvironment(env)
         p.setStandardErrorFile(QProcess.nullDevice())
         p.started.connect(lambda: self._send('initialize', dict(clientInfo=dict(
-            name='annotation_reviewer', version='0.79'))) if self.process is p else None)
+            name='annotation_reviewer', version=__version__))) if self.process is p else None)
         p.readyReadStandardOutput.connect(lambda: self._read(p))
         p.errorOccurred.connect(lambda *_: self._fail(tr('Client failed') + ' · ' + p.errorString())
                                if self.process is p else None)

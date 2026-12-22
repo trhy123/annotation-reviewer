@@ -10,6 +10,7 @@ import tempfile
 import numpy as np
 import pandas as pd
 
+from app import __version__
 from core.annotation_store import ResultStore, load_annotations
 from core.boutlist_fields import annotation_metadata_with_points
 from core.camera_solution import editor_camera_frame_domain, freeze_camera_solution, normalize_camera_payload
@@ -168,7 +169,7 @@ class ScriptSnapshot:
                 ref = root / 'reference_results'
                 report = reproduce.run(root, ref, check)
                 hashes = {p.name: reproduce.digest(p) for p in sorted(ref.iterdir())}
-            _write(root / 'manifest.json', dict(application='Annotation Reviewer 0.79', backend=backend['sha256'],
+            _write(root / 'manifest.json', dict(application=f'Annotation Reviewer {__version__}', backend=backend['sha256'],
                    numpy=np.__version__, pandas=pd.__version__, inputs=inputs, reference=hashes))
             check()
             if destination.exists():
@@ -194,7 +195,7 @@ def export_sqlite(source, destination, **options):
                           saved_source=(Path(source), meta.get('save_revision', 0))).export(destination, **options)
 
 
-USAGE = """# Annotation Reviewer Script 0.79
+USAGE = f"""# Annotation Reviewer Script {__version__}
 
 Use Python 3.11+ in a fresh environment. Open a terminal in this folder.
 
