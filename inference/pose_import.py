@@ -1,10 +1,7 @@
 """Convert the project's frame0 exports or single-video SLP to a new Reviewer result."""
 import csv
 import json
-import os
 from pathlib import Path
-import subprocess
-import sys
 from itertools import groupby
 
 import cv2
@@ -55,24 +52,42 @@ def predictions(path):
 
 
 def labels(path):
-    cmd = [os.environ.get('AR_SLEAP_PYTHON') or sys.executable,'-u','-B',sleap_bridge.__file__,'slp',str(path)]
-    with subprocess.Popen(cmd,stdout=subprocess.PIPE,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)) as p:
-        try:
-            for line in p.stdout:
-                lf = json.loads(line)
-                if 'error' in lf:
-                    raise ValueError(lf['error'])
-                rows = []
-                for inst in lf['instances']:
-                    data = sleap_bridge.payload([inst])
-                    if len(data['xywh']):
-                        rows.append((data['xywh'][0],inst['score'],data['pose_json'][0],True,inst['track'],inst['origin']))
-                yield lf['frame'], rows
-            if p.wait():
-                raise ValueError('SLP import failed. Check SLEAP Python.')
-        finally:
-            if p.poll() is None:
-                p.terminate()
+    """Read single-video SLP tables directly. Never load embedded Python objects or source videos."""
+    import h5py
+    with h5py.File(path, 'r') as file:
+        meta = json.loads(file['metadata'].attrs['json'])
+        if len(file.get('videos_json', meta.get('videos', ()))) != 1:
+            raise ValueError('Select an SLP with exactly one source video.')
+        shift = .5 if float(file['metadata'].attrs.get('format_id', 1.0)) < 1.1 else 0.
+        tracks = [json.loads(t)[1] for t in file.get('tracks_json', ())]
+        nodes = [n['name'] for n in meta['nodes']]
+        skeletons = []
+        for skeleton in meta['skeletons']:
+            names = [nodes[n['id']] for n in skeleton['nodes']]
+            # Symmetry links have no edge insertion index.
+            edges = [[nodes[edge['source']], nodes[edge['target']]] for edge in skeleton['links']
+                     if 'edge_insert_idx' in edge]
+            skeletons.append((names, edges))
+        frames = file['frames'][:]
+        instances = file['instances'][:]
+        points = {key: file[key][:] for key in ('points', 'pred_points') if key in file}
+    for frame in frames[np.argsort(frames['frame_idx'])]:
+        rows = []
+        for inst in instances[frame['instance_id_start']:frame['instance_id_end']]:
+            predicted = bool(inst['instance_type'])
+            names, edges = skeletons[inst['skeleton']]
+            pts = points['pred_points' if predicted else 'points'][inst['point_id_start']:inst['point_id_end']]
+            coords = np.column_stack((pts['x'], pts['y'])).astype(float) - shift
+            if predicted:
+                coords = np.column_stack((coords, pts['score']))
+            track = tracks[inst['track']] if inst['track'] >= 0 else None
+            score = float(inst['score']) if predicted else 1.
+            origin = 'sleap' if predicted else 'manual'
+            data = sleap_bridge.payload([dict(points=coords, names=names, edges=edges,
+                                              score=score, origin=origin, track=track, visible=pts['visible'])])
+            if len(data['xywh']):
+                rows.append((data['xywh'][0], score, data['pose_json'][0], True, track, origin))
+        yield int(frame['frame_idx']) + 1, rows
 
 
 def import_project(source,video,output,arenas=False):

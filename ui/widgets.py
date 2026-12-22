@@ -353,6 +353,12 @@ class QComboBox(_QtQComboBox):
         self.currentTextChanged.connect(self._sync_content_tooltip)
         self._sync_content_tooltip(self.currentText())
 
+    def add_translated_item(self, text, data):
+        index = self.count()
+        self.addItem(display_text(text), data)
+        bind_text(self, ('choice', index), text, lambda combo, value: combo.setItemText(index, value),
+                  lambda combo: combo.itemText(index))
+
     def setCurrentText(self, text: str) -> None:  # noqa: N802
         super().setCurrentText(text)
         self._sync_content_tooltip(self.currentText())

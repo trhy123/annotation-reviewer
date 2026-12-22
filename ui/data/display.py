@@ -244,6 +244,11 @@ class DataDisplayMixin:
         box.addWidget(self.avoid_colors_edit, 10, 0, 1, 3)
         box.addWidget(self.pick_avoid_color_btn, 10, 3, 1, 1)
         outer.addWidget(box_group)
+        pose_group = QGroupBox(tr('Pose'))
+        self.pose_display_layout = QGridLayout(pose_group)
+        self.pose_display_layout.setContentsMargins(6, 5, 6, 5)
+        self.pose_display_layout.setSpacing(4)
+        outer.addWidget(pose_group)
 
         axis_group = QGroupBox(tr("Axis"))
         axis = QGridLayout(axis_group)

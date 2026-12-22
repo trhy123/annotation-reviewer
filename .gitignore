@@ -9,6 +9,10 @@ __pycache__/
 *.pth
 *.engine
 *.onnx
+*.ckpt
+*.arpose
+*.torchscript
+.worker-packages/
 runtime/
 cache/
 inference_results/

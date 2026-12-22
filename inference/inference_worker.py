@@ -50,6 +50,12 @@ def application_directory() -> Path:
 
 
 PROJECT_DIR = application_directory()
+# Optional export runtimes may be installed beside a source checkout, isolated from other Python applications.
+if not getattr(sys, 'frozen', False):
+    extras = PROJECT_DIR / '.worker-packages'
+    if extras.is_dir():
+        sys.path.append(str(extras))
+os.environ.setdefault('YOLO_AUTOINSTALL', 'false')
 SUITE_ROOT_DIR = PROJECT_DIR.parent if PROJECT_DIR.name in WORKER_NAMES else PROJECT_DIR
 GUI_ROOT_DIR = SUITE_ROOT_DIR
 SCRIPT_DIR = SUITE_ROOT_DIR.parent
@@ -215,14 +221,10 @@ def collect_provenance(model: Path | None) -> dict[str, Any]:
             versions[name] = None
     model_info: dict[str, Any] = {"path": str(model) if model else None}
     if model is not None:
-        # Stream once: even multi-GB weights never need to be held in memory.
-        digest = hashlib.sha256()
-        with model.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-        model_info.update(sha256=digest.hexdigest(), size_bytes=model.stat().st_size)
+        from inference.model_info import model_identity
+        model_info.update(model_identity(model))
     sources = {}
-    for name in ("inference/inference_worker.py", "inference/inference_engine.py", "inference/raw_inference_cache.py", "inference/inference_config.py", "presets_inference/postprocess_schema.json", "inference/model_info.py", "inference/postprocess_lab.py", "media/video_frame_reader.py"):
+    for name in ("inference/inference_worker.py", "inference/inference_engine.py", "inference/raw_inference_cache.py", "inference/inference_config.py", "presets_inference/postprocess_schema.json", "inference/model_info.py", "inference/model_adapters.py", "inference/sleap_bridge.py", "core/inference_roi.py", "core/pose.py", "inference/postprocess_lab.py", "media/video_frame_reader.py"):
         source = (SUITE_ROOT_DIR if name.startswith("presets_inference/") else PROJECT_DIR) / name
         if source.is_file():
             sources[name] = hashlib.sha256(source.read_bytes()).hexdigest()
@@ -253,7 +255,25 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     overrides = None
     if getattr(args, "postprocess_config", None):
         overrides = json.loads(Path(args.postprocess_config).read_text(encoding="utf-8-sig"))
+    from core.pose import validate_profiles
+    expected_model = (overrides or {}).pop('pose_model_id', None)
+    profiles = validate_profiles((overrides or {}).pop('pose_profiles', source_metadata.get('pose_profiles') or {}))
     roi = (overrides or {}).pop('inference_roi', source_metadata.get('inference_roi'))
+    if getattr(args, 'batch_roi', None):
+        import cv2
+        from media.analysis_clock import source_video_fingerprint
+        from core.inference_roi import fit_arenas
+        cap = cv2.VideoCapture(str(args.video))
+        try:
+            width, height = (int(cap.get(k)) for k in (cv2.CAP_PROP_FRAME_WIDTH, cv2.CAP_PROP_FRAME_HEIGHT))
+        finally:
+            cap.release()
+        fit = args.batch_roi == 'fit'
+        roi = dict(schema='annotation-reviewer.roi', version=1, enabled=fit,
+                   video=dict(name=Path(args.video).name, width=width, height=height,
+                              video_sample_sha256=source_video_fingerprint(args.video)),
+                   shapes=fit_arenas(args.video) if fit else [],
+                   apply=dict(input='original', filter='thorax', max_per_include=1 if fit else 0))
     effective_config = load_config(preset=getattr(args, "preset", None), overrides=overrides)
     settings_names = (
         "decode_backend", "ffmpeg_path", "ffprobe_path", "ffmpeg_hwaccel", "ffmpeg_video_codec",
@@ -298,6 +318,10 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     resource_warmup_frame = 0
     resource_warmup_at = time.perf_counter()
     resource_warmed = False
+    provenance = collect_provenance(None if replay else Path(args.model))
+    identity = provenance.get('model') or {}
+    if expected_model and expected_model != (identity.get('pose_model_id') or identity.get('sha256')):
+        raise ValueError('The model changed. Reopen keypoint definitions.')
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_" + uuid.uuid4().hex[:8]
@@ -309,7 +333,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     raw_cache = out_csv
     result_store = ResultStore(out_csv, exclusive=True)
     run_metadata = {
-        "inference_roi": roi,
+        "inference_roi": roi, "pose_profiles": profiles,
         "mode": mode, "state": "running", "video": str(Path(args.video).resolve()),
         "raw_cache": str(raw_cache), "postprocess_config": effective_config,
         "worker_settings": settings, "device": device, "half": half,
@@ -453,7 +477,6 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
         emit("batch_reduced", batch=size)
 
     try:
-        provenance = collect_provenance(None if replay else Path(args.model))
         run_metadata["provenance"] = provenance
         if replay:
             run_metadata["source_metadata"] = source_metadata
@@ -476,6 +499,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
                                        bee_class_id=source_metadata.get("bee_class_id"),
                                        hornet_class_id=source_metadata.get("hornet_class_id"))
         analyzer.inference_roi = roi
+        analyzer.pose_profiles = profiles
         processing_started_at = time.perf_counter()
         resource_warmup_at = processing_started_at
         all_data, _frame_details, video_info = analyzer.process_video(
@@ -559,8 +583,10 @@ def main() -> int:
     parser.add_argument("--probe-device", action="store_true", help="Report worker device availability as JSON and exit.")
     parser.add_argument("--roi-server", action="store_true", help="Keep one model loaded for Track ROI requests on stdin.")
     parser.add_argument("--import-pose", type=Path)
+    parser.add_argument("--pack-sleap", type=Path, metavar="OUTPUT")
     parser.add_argument("--pose-output", type=Path)
     parser.add_argument("--two-arenas", action="store_true")
+    parser.add_argument("--batch-roi", choices=("fit", "off"))
     parser.add_argument("--video", type=Path)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--model", type=Path, default=default_model_path())
@@ -600,6 +626,15 @@ def main() -> int:
     parser.add_argument("--emit-progress-rows", action="store_true")
     args = parser.parse_args()
 
+    if args.pack_sleap:
+        from inference.sleap_bridge import pack_model
+        try:
+            pack_model(args.model, args.pack_sleap)
+            emit("done", file=str(args.pack_sleap))
+            return 0
+        except Exception as exc:
+            emit("error", error=str(exc))
+            return 2
     if args.import_pose:
         from inference.pose_import import import_project
         try:
@@ -629,7 +664,8 @@ def main() -> int:
             from ultralytics import YOLO
             from tracking.yolo_roi import serve_roi
 
-            model = YOLO(str(args.model))
+            from inference.model_adapters import load_model
+            model = load_model(str(args.model), YOLO)
             from core.class_catalog import load_class_catalog
             names = json.loads(args.class_names) if args.class_names else load_class_catalog()[0]
             from inference.model_info import inference_class_names

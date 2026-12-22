@@ -183,12 +183,13 @@ class ReviewerAPI(QObject, WorkflowActions):
         return state
 
     def _project(self, section: str = ''):
-        """Read project metadata. Optional section: points, events, event_types, scale, scale_draft, camera, timeline, roi, pose_styles."""
+        """Read project metadata. Optional section: points, events, event_types, scale, scale_draft, camera, timeline, roi, pose_styles, pose_profiles."""
         self._check_ready()
         w = self.parent()
         sections = dict(points=w.compact_session_metadata, events=w.compact_session_events,
                         event_types=w.event_type_map,
                         pose_styles=lambda: w.pose_panel.styles,
+                        pose_profiles=w.pose_panel.profiles,
                         roi=lambda: w.region_panel.for_video(w.session.video_path),
                         scale=w.compact_scale_calibration, camera=w.compact_camera_state,
                         timeline=lambda: timeline_for_save(w))
@@ -574,10 +575,13 @@ class ReviewerAPI(QObject, WorkflowActions):
 
     def _edit(self, kind: str, revision: list, uid: str = None, frame: int = None,
               track_id: int = None, label: str = None, box: dict = None,
-              node: str = None, action: str = None, x: float = None, y: float = None):
-        """One row. add(frame,track_id,label,box), delete(uid), class(uid,label), set_id(uid,track_id), update_box(uid,box) or pose(uid,node,action). Pose actions place and move (translate instance) use x,y in decoded source pixels. Other actions are remove, occlude, restore, lock (toggle) and swap (head/abdomen)."""
+              node: str = None, action: str = None, x: float = None, y: float = None,
+              other_node: str = None):
+        """One row. add(frame,track_id,label,box), delete(uid), class(uid,label), set_id(uid,track_id), update_box(uid,box) or pose(uid,node,action). Pose actions place and move (translate instance) use x,y in decoded source pixels. Other actions are remove, occlude, restore, lock (toggle) and swap (requires other_node, a different named keypoint on this instance)."""
         w = self.parent()
         params = {}
+        if other_node is not None and kind != 'pose':
+            raise ValueError('Only a pose swap takes a second point.')
         if kind == 'add':
             if type(frame) is not int or not 1 <= frame <= w.session.max_frame:
                 raise ValueError('Invalid frame.')
@@ -594,8 +598,9 @@ class ReviewerAPI(QObject, WorkflowActions):
             from core.pose import edit_point
             if w.pose_panel.previewing() or w.playback_is_running():
                 raise ValueError('Pause playback and load the result before editing points.')
-            params.update(edit_point(row,node,action,x,y,w.session.width,w.session.height))
-            return self._apply_explicit(EditCommand('update_box',params,note='Pose · '+node))
+            params.update(edit_point(row, node, action, x, y, w.session.width, w.session.height, other_node))
+            note = f'Pose · {node} ↔ {other_node}' if action == 'swap' else 'Pose · '+node
+            return self._apply_explicit(EditCommand('update_box', params, note=note))
         if kind in {'add', 'set_id'}:
             if type(track_id) is not int or not 0 <= track_id <= 2147483647:
                 raise ValueError('Invalid track ID.')

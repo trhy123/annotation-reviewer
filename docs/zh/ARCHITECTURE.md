@@ -300,13 +300,14 @@ Raw 缓存是已完成上游筛选的观测，不是原始网络张量。Conf fl
 
 #### 姿态与共享 ROI
 
-关键点样式采用 settings.ini 中独立的 [pose_styles] 分组，按原始点名称保存，显示开关存入 [pose_display]。复用 MarkerStyleDialog、clean_marker_style 和 draw_coordinate_marker。类别和编号映射独立。
-
-- `core/pose.py` 以原始解码像素保存 `pose_json`。框和姿态以同一帧、同一原始候选序号配对。原始缓存复用 `raw_edit_attributes`，校对结果使用 `reviewed_detections` 扩展列。旧 Detection 文件无需补列。
-- `Inference → Pose` 复用 `control`、`canvas`、单实例 `update_box`、撤销和脚本回放。点位和框可分开移动。胸到头的方向由点位实时计算。只选择可信的模型及 SLEAP Python 环境。两阶段模型选择同一父目录下的 `centroid/best.ckpt` 或 `centered_instance/best.ckpt`，两个目录都须带训练配置。
-- 在打开视频后用导入姿态创建独立 SQLite。选择连续分块的首个 `000000.npz`、三点 `predictions.csv` 或单视频 SLP。导入前核对视频，只有上下各一只时才启用上下装置分配 ID。导入不运行推理。CSV 只能保留导出时留下的候选。
-- `Calibrate → ROI` 的 `inference_roi` 使用 `annotation-reviewer.roi` v1。先合并正向区域，再减去排除区。无正选时从整幅画面排除。拟合双圆适用于 9:16 上下双装置，使用 7 帧和中值背景，按圆边界半径的 90% 选取。自动 Tracking 只接受区域内的目标，手工操作、已有标注及相机锚点不受限。推理默认在缓存后、关联前过滤，输入遮罩改变时必须重新推理。批处理逐视频查找同名 `.roi.json` 和视频指纹历史。
-- `Postprocess settings` 中的圆形容器熊蜂预设使用上、下两个装置和 0.7 NMS。姿态重选需要前后候选一致。短缺口姿态插值默认关闭，开启后最多 3 帧且不超过 100 ms，保留来源和端点帧号。方向突变仅作标记。
+- `core/pose.py` 以原始解码像素保存 `pose_json`。同一帧中的框和姿态按候选序号配对。原始缓存复用 `raw_edit_attributes`，校对结果写入 `reviewed_detections` 扩展列。旧 Detection 文件无需补列。
+- `推理 → 模型 → 点位设置` 按模型内容指纹将含义和显示名保存到 `settings.ini` 的 `[pose_profiles]`，用于以后的新推理。`显示 → 姿态 → 点位设置` 只修改当前项目的 `pose_profiles` 元数据。原始点名和顺序保持不变。修改含义后可重放原始缓存，重新计算过滤和后处理。
+- `编辑 → 姿态` 复用公共选择、`control`、`canvas`、单实例 `update_box`、撤销和脚本回放。点位操作只作用于当前帧的一个实例。交换任意两点时保留骨架连接和点名。`[pose_styles]` 按点位含义存储样式，未指定时沿用模型名。`[pose_display]` 存储显示开关、箭头样式及按有序点名和含义区分的连线。允许分支和不连通的骨架。预览和导出共用 `rendering/pose_overlay.py`。导出启动时冻结显示设置，按源点坐标投影后再裁剪。样式编辑复用 `MarkerStyleDialog`。
+- `显示 → 姿态 → 连线设置` 中选两个点，添加骨架边或将左点到右点设为显示方向。默认取 `thorax` → `head`，没有对应点时可自选。`后处理设置` 中的熊蜂方向检查独立使用这两个含义，方向突变只做标记。圆形容器熊蜂预设使用上下两个装置及 0.7 NMS。姿态短缺口插值默认关闭，开启后默认最多 3 帧且不超过 100 ms。
+- 在 `文件 → 导入姿态` 选择分块的首个 `000000.npz`、三点 `predictions.csv` 或单视频 SLP，核对视频后创建独立 SQLite。导入不运行模型。只有上下各一只时才启用上下装置分配 ID。
+- `inference/model_adapters.py` 负责 Ultralytics Detection/Pose 权重及带元数据的 ONNX、TensorRT、TorchScript 导出，另支持指定 Torchvision Faster/Keypoint R-CNN 的 `.pth`。TensorRT 需要匹配的 GPU 和运行库。只打开可信模型。源码 Worker 的可选包目录为 `.worker-packages/`，媒体运行库目录独立。
+- `inference/sleap_bridge.py` 在当前 Worker 内执行 SLEAP-NN 单栈、双线性上采样、无 stem 的 U-Net 置信图模型。支持单实例、单独质心或质心与居中实例配对。两阶段模型使用同级目录 `centroid` 和 `centered_instance` 中同名的 `.ckpt`，各自附 `training_config.yaml`。可在模型详情打包为单个 `.arpose`，后续无需 YAML 和独立的 SLEAP 环境。
+- `标定 → ROI` 使用 `annotation-reviewer.roi` v1。正选取并集，再减去排除区。无正选时从整幅图像排除。吸附时用 Tab 切换候选与手绘轮廓，Enter 采用，Esc 取消，松开鼠标时按住 Alt 跳过吸附。双圆拟合使用 7 帧中值背景。自动追踪与推理共用 ROI，手动编辑、已有标注和相机锚点不受限。输入遮罩变化后需要重新推理。纯候选过滤可重放完整缓存。批处理可选择指纹历史、同名文件、清单、SQLite、当前模板、双圆拟合或关闭。
 
 ### 9.2 Match
 

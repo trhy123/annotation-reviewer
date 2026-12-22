@@ -1,6 +1,6 @@
 """Output-space grid, crop and HUD shared by export renderers."""
 import numpy as np
-from PySide6.QtCore import QLineF, QRectF
+from PySide6.QtCore import QLineF, QPointF, QRectF
 from PySide6.QtGui import QColor, QPainter, QPen
 
 from core.camera_geometry import transform_points_homography
@@ -66,6 +66,43 @@ def draw_export_axes(painter, rect, scene, transform, options):
                   outline=(0, 0, 0, alpha), outline_width=label_outline, weight=500)
 
 
+def pose_frames(df, ranges):
+    """Share the source row references across raster and retained exports."""
+    from core.reviewer_core import bool_keep_mask, safe_int
+    if 'pose_json' not in df:
+        return {}
+    keep = bool_keep_mask(df) & df['pose_json'].notna()
+    data = df.loc[keep, ['frame', 'pose_json'] + (['pose_review'] if 'pose_review' in df else [])]
+    rows = {}
+    for frame, value, *review in data.itertuples(name=None, index=False):
+        f = safe_int(frame, None)
+        if f is not None and any(start <= f <= end for start, end in ranges):
+            rows.setdefault(f, []).append((value, review[0] if review else None))
+    return rows
+
+
+def draw_export_poses(frame, rows, options, matrix):
+    from core.pose import decode
+    from rendering.pose_overlay import draw_pose
+
+    def project(x, y):
+        if matrix is None:
+            return QPointF(x, y)
+        xy = transform_points_homography([(x, y)], matrix)[0]
+        return QPointF(*xy) if np.isfinite(xy).all() else None
+
+    image = image_for_frame(frame)
+    painter = QPainter(image)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for value, flag in rows:
+            pose = decode(value)
+            if pose:
+                draw_pose(painter, pose, flag, project, options)
+    finally:
+        painter.end()
+
+
 def finish_export_frame(frame, frame_id, video_info, details, options, bounds, source_to_output):
     x, y, width, height = bounds
     local = options.get('local_view')
@@ -93,6 +130,8 @@ def finish_export_frame(frame, frame_id, video_info, details, options, bounds, s
                 draw_export_axes(painter, rect, axes, metric_export_transform(axes, details), options)
         finally:
             painter.end()
+    if options.get('pose') and details.get('pose_rows'):
+        draw_export_poses(frame, details['pose_rows'], options['pose'], None if fallback else source_to_output)
     if local is not None:
         frame = local.warp(frame)
     frame = np.ascontiguousarray(frame[y:y+height, x:x+width])

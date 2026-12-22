@@ -1,7 +1,7 @@
-
 """Paths for recognized marker symbols and text labels."""
 
 from functools import lru_cache
+import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainterPath, QPen, QPolygonF
@@ -51,3 +51,27 @@ def draw_coordinate_marker(painter, position, style):
         painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(Qt.BrushStyle.NoBrush if style['symbol'] in ('○', '□', '◇') else QColor(style['fill']))
     painter.drawPath(path)
+
+
+def draw_direction_marker(painter, start, end, style):
+    d = end-start
+    unit = d / max(1., math.hypot(d.x(), d.y()))
+    normal = QPointF(-unit.y(), unit.x())
+    size, outline = style['size'], style['outline']
+    painter.save()
+    strokes = [(style['border'], outline)] if outline else []
+    for color, extra in strokes + [(style['fill'], 0.)]:
+        painter.setPen(QPen(QColor(color), max(1., size/7.) + 2*extra))
+        painter.setBrush(QColor(color))
+        painter.drawLine(start, end)
+        painter.setPen(QPen(QColor(color), 2*extra) if extra else Qt.PenStyle.NoPen)
+        for shape, tip, sign in ((style['start'], start, -1), (style['end'], end, 1)):
+            radius = size * .36
+            if shape == 'arrow':
+                base = tip - unit * (sign*size)
+                painter.drawPolygon(QPolygonF([tip, base + normal * radius, base - normal * radius]))
+            elif shape == 'circle':
+                painter.drawEllipse(tip, radius, radius)
+            elif shape == 'square':
+                painter.drawRect(QRectF(tip.x()-radius, tip.y()-radius, 2*radius, 2*radius))
+    painter.restore()

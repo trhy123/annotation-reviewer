@@ -3,6 +3,7 @@ from __future__ import annotations
 from app.i18n import tr
 from ui.file_picker import get_open_file_name
 from ui.help_text import help_message, set_help
+from ui.pose_profiles import profiles_for
 
 import copy
 import json
@@ -220,6 +221,7 @@ class InferenceUIController(QObject):
     def schedule_model_info(self, *_):
         self.model_info = {}
         self.main.inference_training_btn.setEnabled(False)
+        self.main.inference_keypoints_btn.setEnabled(False)
         self.main.inference_model_info_label.setText(tr("Model family: — · Training imgsz: —"))
         self.model_info_timer.start()
         self.sync_nms_ui()
@@ -227,7 +229,17 @@ class InferenceUIController(QObject):
     def sync_nms_ui(self, *_):
         choice = self.main.inference_yolo_nms.currentData()
         inactive = choice == 'false' or (choice == 'auto' and self.model_info.get('end2end', False))
-        self.main.inference_yolo_iou.setEnabled(not inactive)
+        fixed = bool(self.model_info.get('stages') or self.model_info.get('input_size'))
+        native = bool(self.model_info.get('stages') or self.model_info.get('backend') == 'torchvision')
+        self.main.inference_yolo_iou.setEnabled(not (inactive or self.model_info.get('stages')))
+        self.main.inference_yolo_imgsz.setVisible(not fixed)
+        self.main.inference_fixed_size.setVisible(fixed)
+        if fixed:
+            dims = self.model_info.get('input_size')
+            self.main.inference_fixed_size.setText(' × '.join(map(str, dims)) if dims else tr('From model'))
+        for control in (self.main.inference_yolo_augment, self.main.inference_yolo_agnostic_nms,
+                        self.main.inference_yolo_nms):
+            control.setEnabled(not (native or fixed))
 
     def read_model_info(self):
         if self.model_info_process is not None:
@@ -279,13 +291,23 @@ class InferenceUIController(QObject):
                 if error or not payload:
                     model_label = tr("Model info unavailable")
                 else:
-                    model_label = tr("Model family: {v0} · Training imgsz: {v1}",
-                                     v0=payload.get('family', 'Unknown'), v1=payload.get('training_imgsz') or 'Unknown')
-                    if payload.get('task') == 'pose':
-                        model_label += tr(" · Task: Pose")
+                    family = payload.get('family', 'Unknown')
+                    if payload.get('stages'):
+                        model_label = tr("{model} · {count} stage(s) · scale {scale}", model=family,
+                                         count=len(payload['stages']), scale=payload.get('scale'))
+                    elif payload.get('input_size'):
+                        model_label = tr("{model} · Input {size}", model=family,
+                                         size=' × '.join(map(str, payload['input_size'])))
+                    elif payload.get('training_imgsz'):
+                        model_label = tr("{model} · Training imgsz {size}", model=family, size=payload['training_imgsz'])
+                    else:
+                        model_label = tr("{model}", model=family)
+                    if payload.get('task') == 'pose' and not payload.get('stages'):
+                        model_label += tr(" · Pose")
                 self.main.inference_model_info_label.setText(model_label)
                 set_help(self.main.inference_model_info_label, str(error or help_message('inference_controller.main_inference_model_info_label')))
                 self.main.inference_training_btn.setEnabled(bool(payload) and not error)
+                self.main.inference_keypoints_btn.setEnabled(bool(payload.get('pose_names') and payload.get('pose_model_id')))
                 self.sync_nms_ui()
             process.deleteLater()
         process.finished.connect(done)
@@ -441,12 +463,23 @@ class InferenceUIController(QObject):
             output.mkdir(parents=True, exist_ok=True)
             run_dir = create_run_directory(output, video)
             panel = getattr(self.main, 'region_panel', None)
-            if panel is not None:
-                roi = panel.for_video(video)
-                if roi is not None:
-                    config = dict(config, inference_roi=roi)
+            job = batch.jobs[batch.current_index] if batch is not None else {}
+            if 'roi' in job:
+                roi = job['roi']
+            else:
+                roi = panel.for_video(video) if panel is not None else None
+            if roi is not None:
+                config = dict(config, inference_roi=roi)
+            source = metadata if mode == 'replay' else self.model_info
+            profiles = profiles_for(self.main, source)
+            if profiles or source.get('pose_profiles'):
+                config = dict(config, pose_profiles=profiles)
+                if mode != 'replay':
+                    config['pose_model_id'] = source['pose_model_id']
             config_path = temporary_worker_file(json.dumps(config, ensure_ascii=False), '.json')
             args = ["--mode", mode, "--run-name", run_dir.name, "--preset", config["preset"], "--postprocess-config", str(config_path)]
+            if job.get('roi_mode') in ('off', 'fit'):
+                args += ['--batch-roi', job['roi_mode']]
             if mode == "replay":
                 args += ["--raw-cache", str(cache)]
                 if metadata.get("state") != "complete":
@@ -483,6 +516,9 @@ class InferenceUIController(QObject):
                 roi = panel.for_video(video)
                 if roi is not None:
                     config = dict(config, inference_roi=roi)
+            profiles = profiles_for(self.main, metadata)
+            if profiles or metadata.get('pose_profiles'):
+                config = dict(config, pose_profiles=profiles)
             config_path = temporary_worker_file(json.dumps(config, ensure_ascii=False), '.json')
             control = temporary_worker_file('run', '.ctl')
             program, prefix = self.main.inference_worker_command()
@@ -745,6 +781,8 @@ def install_batch_controls(dialog):
     dialog.layout().insertLayout(0, row)
     dialog.mode_combo.currentIndexChanged.connect(lambda: dialog.add_btn.setText(tr("Add caches" if dialog.mode_combo.currentData() == "replay" else "Add videos")))
     dialog.add_btn.setText(tr("Add caches" if dialog.mode_combo.currentData() == "replay" else "Add videos"))
+    from ui import batch_roi
+    batch_roi.install(dialog)
     protect_inputs(dialog)
     dialog.out_dir_edit.editingFinished.connect(lambda: (
         dialog.main.settings.setValue("inference/output_dir", dialog.out_dir_edit.text()),
@@ -765,6 +803,8 @@ def add_batch_caches(dialog, paths=None):
             dialog.jobs.append({"video": metadata["video_path"], "raw_cache": cache, "cache_input": True, "status": "pending",
                                 "frame": 0, "total": int(metadata["last_frame"]), "output": cache, "done": False,
                                 "cached_prefix": metadata.get("state") != "complete"})
+            from ui import batch_roi
+            batch_roi.resolve(dialog, dialog.jobs[-1])
             existing.add(cache)
         except Exception as exc:
             errors.append(f"{Path(path).name}: {exc}")

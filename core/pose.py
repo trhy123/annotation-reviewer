@@ -8,6 +8,12 @@ def names_for(model):
     names = getattr(net, 'kpt_names', None) or getattr(model, 'kpt_names', None)
     if isinstance(names, (list, tuple)):
         names = {0: names}
+    if not names:
+        shape = getattr(net, 'kpt_shape', None)
+        if not shape and isinstance(getattr(model, 'info', None), dict):
+            shape = model.info.get('kpt_shape')
+        if shape:
+            names = {k: range(int(shape[0])) for k in getattr(model, 'names', {0: ''})}
     return {str(k): list(map(str, v)) for k, v in (names or {}).items()}
 
 
@@ -51,8 +57,30 @@ def point(pose, key, threshold=0.):
     return node['x'], node['y']
 
 
-def front(pose, threshold=0.):
-    a, b = point(pose,'thorax',threshold), point(pose,'head',threshold)
+def validate_profiles(profiles):
+    """Ordered model names remain the permanent identifiers in both SQLite layers."""
+    if not isinstance(profiles, dict):
+        raise ValueError('Invalid pose mapping.')
+    for key, mapping in profiles.items():
+        names = json.loads(key)
+        if not (isinstance(names, list) and names and isinstance(mapping, dict)
+                and all(isinstance(mapping.get(k), list) and len(mapping[k]) == len(names)
+                        for k in ('roles', 'labels'))):
+            raise ValueError('Invalid pose mapping.')
+        for values in (names, mapping['roles'], mapping['labels']):
+            if any(not isinstance(v, str) or not v.strip() for v in values) or len(set(values)) != len(values):
+                raise ValueError('Each keypoint needs a unique role and a unique display name.')
+    return profiles
+
+
+def node_roles(pose, profiles=None):
+    names = pose.get('nodes', {})
+    mapping = profiles.get(encode(list(names))) if profiles else None
+    return dict(zip(mapping['roles'] if mapping else names, names))
+
+
+def front(pose, threshold=0., axis=('thorax', 'head')):
+    a, b = (point(pose, key, threshold) for key in axis)
     if a and b and math.dist(a,b) > 1e-6:
         return math.degrees(math.atan2(a[1]-b[1], b[0]-a[0])) % 360
     return None
@@ -71,11 +99,13 @@ def apply_pose(df, index, params):
         df.loc[index, 'pose_review'] = 'manual'
 
 
-def edit_point(row, key, action, x, y, width, height):
+def edit_point(row, key, action, x, y, width, height, other_node=None):
     pose = decode(row.get('pose_json'))
     nodes = pose.get('nodes',{})
     if key not in nodes:
         raise ValueError('Unknown keypoint.')
+    if other_node is not None and action != 'swap':
+        raise ValueError('A second point is only used for a swap.')
     if action in ('place','move'):
         if not all(type(v) in (int,float) and math.isfinite(v) for v in (x,y)) or not (0<=x<width and 0<=y<height):
             raise ValueError('Choose a point inside the source image.')
@@ -86,11 +116,18 @@ def edit_point(row, key, action, x, y, width, height):
     if action=='lock':
         p['locked'] = not p.get('locked',False)
     elif action=='swap':
-        if any(k not in nodes or nodes[k].get('locked') or nodes[k]['x'] is None for k in ('head','abdomen')):
-            raise ValueError('Both head and abdomen must exist and be unlocked.')
-        nodes['head'],nodes['abdomen'] = nodes['abdomen'],nodes['head']
-        for name in ('head','abdomen'):
-            nodes[name].update(origin='manual',score=None)
+        if other_node not in nodes or key == other_node:
+            raise ValueError('Choose two different points on the same instance.')
+        other = nodes[other_node]
+        if p.get('locked') or other.get('locked'):
+            raise ValueError('Unlock both points before swapping.')
+        if p['x'] is None and other['x'] is None:
+            raise ValueError('Both points are missing.')
+        for field in ('x', 'y', 'state'):
+            p[field], other[field] = other[field], p[field]
+        for item in (p, other):
+            item.update(origin='manual', score=None)
+            item.pop('logit', None)
     elif p.get('locked'):
         raise ValueError('Unlock the point first.')
     elif action=='move':
@@ -101,6 +138,7 @@ def edit_point(row, key, action, x, y, width, height):
         for item in nodes.values():
             if item['x'] is not None:
                 item.update(x=item['x']+dx,y=item['y']+dy,origin='manual',score=None)
+                item.pop('logit', None)
     else:
         if action=='place':
             p.update(x=x,y=y,state='visible')
@@ -113,4 +151,5 @@ def edit_point(row, key, action, x, y, width, height):
         else:
             raise ValueError('Invalid keypoint operation.')
         p.update(origin='manual',score=None)
+        p.pop('logit', None)
     return dict(box=box,pose_json=encode(pose))

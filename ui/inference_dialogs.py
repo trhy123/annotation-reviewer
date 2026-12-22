@@ -1,5 +1,5 @@
 from __future__ import annotations
-from app.i18n import tr
+from app.i18n import bind_item_text, tr
 from ui.file_picker import get_open_file_name
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import QItemSelectionModel
@@ -27,6 +27,7 @@ from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
+from ui import batch_roi
 from ui.inference_controller import MAIN_PARAMETERS
 from ui.inference_controller import add_batch_caches
 from ui.inference_controller import input_label
@@ -75,8 +76,8 @@ class BatchInferenceDialog(QDialog):
         self.summary_timer.timeout.connect(self.update_batch_summary)
         layout = QVBoxLayout(self)
         self.table = DropVideoTableWidget()
-        self.table.setColumnCount(5)
-        self.table.setHorizontalHeaderLabels(["Progress", "Frames", "Video", "Output", "Order"])
+        self.table.setColumnCount(6)
+        self.table.setHorizontalHeaderLabels(["Progress", "Frames", "Video", "Output", "Order", "ROI"])
         configure_table_headers(self.table)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
@@ -92,7 +93,8 @@ class BatchInferenceDialog(QDialog):
         self.table.setColumnWidth(2, 750)
         self.table.setColumnWidth(3, 750)
         self.table.setColumnWidth(4, 55)
-        self.table.horizontalHeader().moveSection(4, 0)
+        self.table.setColumnWidth(5, 147)
+        self.table.horizontalHeader().moveSection(5, 2)
         self.table.setHorizontalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
         self.table.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.table.setWordWrap(False)
@@ -167,6 +169,7 @@ class BatchInferenceDialog(QDialog):
         self.handle_auto_parallel_changed(self.auto_parallel_check.isChecked())
         self.refresh_table()
         install_batch_controls(self)
+        self.update_queue_controls()
         from ui.help_text import install_dialog_help
         install_dialog_help(self)
 
@@ -197,6 +200,7 @@ class BatchInferenceDialog(QDialog):
                     "output": "",
                     "done": False,
                 })
+                batch_roi.resolve(self, self.jobs[-1])
         self.refresh_table()
 
     def copy_selected_cells(self) -> None:
@@ -246,6 +250,8 @@ class BatchInferenceDialog(QDialog):
     def update_queue_controls(self):
         selected = self.selected_job_indices()
         targets = selected or [i for i, j in enumerate(self.jobs) if not j.get("removed")]
+        if hasattr(self, 'roi_apply'):
+            self.roi_apply.setEnabled(any(i not in self.active_processes.values() for i in selected))
         self.clear_btn.setEnabled(bool(selected))
         self.delay_btn.setEnabled(bool(selected))
         self.start_btn.setEnabled(any(self.jobs[i].get("status") not in {"running", "starting", "pausing", "stopping", "removing"} for i in targets))
@@ -335,12 +341,16 @@ class BatchInferenceDialog(QDialog):
         visible = [(i, j) for i, j in enumerate(self.jobs) if not j.get("removed")]
         self.table.setRowCount(len(visible))
         for row, (index, job) in enumerate(visible):
-            values = [self.job_progress_text(job), self.job_frames_text(job), str(job.get("video", "")), str(job.get("output", "")), self.order_text(index)]
+            values = [self.job_progress_text(job), self.job_frames_text(job), str(job.get("video", "")), str(job.get("output", "")), self.order_text(index), batch_roi.summary(job)]
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
-                item.setToolTip(tr(value))
+                item.setToolTip(tr(job.get('roi_error') or job.get('roi_path') or value) if column == 5 else tr(value))
+                if column == 5 and job.get('roi_error'):
+                    item.setForeground(QColor('#b34523'))
                 item.setData(TABLE_SOURCE_ROW_ROLE, index)
                 self.table.setItem(row, column, item)
+                if column == 5:
+                    bind_item_text(item, 'text', value)
             if index in selected:
                 self.table.selectionModel().select(self.table.model().index(row, 0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
         self.table.blockSignals(False)
@@ -363,6 +373,7 @@ class BatchInferenceDialog(QDialog):
             str(job.get("video", "")),
             str(job.get("output", "")),
             self.order_text(idx),
+            batch_roi.summary(job),
         ]
         for col, value in enumerate(values):
             item = self.table.item(visual_row, col)
@@ -471,6 +482,11 @@ class BatchInferenceDialog(QDialog):
                 job = self.jobs[index]
                 if not prepare_batch(self, [index]):
                     job["status"] = "error"
+                    continue
+                if job.get('roi_mode', 'auto') == 'auto':
+                    batch_roi.resolve(self, job)
+                if job.get('roi_error'):
+                    job.update(status='error', output=tr(job['roi_error']))
                     continue
                 job["status"] = "starting"
                 job["warmed"] = False
@@ -624,11 +640,21 @@ class InferenceSizeSpinBox(QSpinBox):
 
 
 class ModelTrainingInfoDialog(QDialog):
-    def __init__(self, info, parent=None):
+    def __init__(self, info, parent=None, path=None):
         super().__init__(parent)
-        self.setWindowTitle(tr("Model training information"))
-        self.resize(700, 560)
+        self.setWindowTitle(tr("Model details"))
+        self.resize(650, 470)
         layout = QVBoxLayout(self)
+        self.path = Path(path) if path else None
+        if info.get('stages'):
+            description = QLabel(tr('SLEAP runs inside the worker. Scale and cropping come from the model. '
+                                    'Select the .arpose file directly on future runs.'))
+            description.setWordWrap(True)
+            layout.addWidget(description)
+        if info.get('task') == 'pose':
+            description = QLabel(tr('Review points in Edit → Pose. Choose overlays in Display → Pose.'))
+            description.setWordWrap(True)
+            layout.addWidget(description)
         lines = [f"Model family: {info.get('family', 'Unknown')}",
                  f"Training imgsz: {info.get('training_imgsz', 'Unknown')}"]
         if info.get('saved_date'):
@@ -639,14 +665,88 @@ class ModelTrainingInfoDialog(QDialog):
             lines.append(f"Training log last epoch: {info['logged_epoch']}")
         if info.get('training_time'):
             lines.append("Recorded training time: " + info['training_time'])
-        lines.extend(["", "Training parameters (may include inactive/export defaults):", json.dumps(info.get('train_args', {}), indent=2, ensure_ascii=False, default=str)])
+        if not info.get('training_imgsz'):
+            lines.pop(1)
+        details = {k: v for k, v in info.items() if k in
+                   ('task', 'class_names', 'pose_names', 'stages', 'scale', 'crop_size', 'input_size', 'batch', 'train_args')}
+        lines.extend(['', json.dumps(details, indent=2, ensure_ascii=False, default=str)])
         text = QPlainTextEdit()
         text.setReadOnly(True)
         text.setPlainText("\n".join(lines))
         layout.addWidget(text)
-        close = QPushButton(tr("Close"))
-        close.clicked.connect(self.accept)
-        layout.addWidget(close)
+        if info.get('stages') and self.path and self.path.suffix.lower() == '.ckpt':
+            self.pack = QPushButton(tr('Save as a single .arpose file…'))
+            self.pack.clicked.connect(self.pack_sleap)
+            self.report = QLabel()
+            self.report.setWordWrap(True)
+            layout.addWidget(self.pack)
+            layout.addWidget(self.report)
+        self.close_btn = QPushButton(tr("Close"))
+        self.close_btn.clicked.connect(self.accept)
+        layout.addWidget(self.close_btn)
+
+    def pack_sleap(self):
+        from ui.reviewer_workflows import job_start, job_end
+        dst, _ = QFileDialog.getSaveFileName(self, tr('Save pose model'),
+            str(self.path.with_suffix('.arpose')), 'Reviewer (*.arpose)')
+        if not dst:
+            return
+        if Path(dst).exists():
+            self.report.setText(tr('Choose a new filename.'))
+            return
+        window = self.parent()
+        try:
+            program, args = window.inference_worker_command()
+        except ValueError as exc:
+            self.report.setText(str(exc))
+            return
+        proc = QProcess(window)
+        job = job_start(window, 'pack_sleap', proc.kill, dst)
+        self.pack.setEnabled(False)
+        self.report.setText(tr('Packing model…'))
+
+        def finish(code):
+            from shiboken6 import isValid
+            success = code == 0 and Path(dst).is_file()
+            status = 'completed' if success else 'cancelled' if job.get('status') == 'cancel_requested' else 'failed'
+            error = bytes(proc.readAllStandardOutput() or proc.readAllStandardError()).decode('utf8', 'replace')[-500:]
+            job_end(window, job, status, None if success else error)
+            if isValid(self):
+                self.pack.setEnabled(True)
+                self.report.setText(dst if success else error or proc.errorString())
+            proc.deleteLater()
+        proc.errorOccurred.connect(lambda error: finish(1) if error == QProcess.FailedToStart else None)
+        proc.finished.connect(finish)
+        proc.start(program, [*args, '--model', str(self.path), '--pack-sleap', dst])
+
+
+# Keep each switch next to its thresholds, in processing order within each type.
+_POSTPROCESS_ORDER = {
+    'General': (
+        'dual_confidence', 'MAIN_DET_CONF_THRESHOLD', 'LOW_DET_CONF_THRESHOLD', 'LOW_CONF_MAX_SECONDS',
+        'low_conf_hints', 'low_conf_geometry_fallback', 'retain_unconfirmed_observations',
+        'fixed_postprocess_nms', 'CUSTOM_NMS_IOU', 'duplicate_suppression', 'preserve_observed_boxes',
+        'conservative_assignment', 'MATCH_COST_GATE', 'STABLE_MATCH_DIST_FACTOR', 'STABLE_MATCH_IOU_MIN',
+        'ASSIGNMENT_AMBIGUITY_MARGIN', 'ADJACENT_RESIDUAL_FACTOR', 'overlap_id_reuse',
+        'clear_raw_aliases', 'guard_missing_owners', 'guard_raw_continuation', 'guard_gap_assignment',
+        'roi_similarity', 'general_relink', 'global_relink', 'MAX_LOST_SECONDS', 'RETRIEVAL_WINDOW_SECONDS',
+        'gap_recovery', 'position_hold', 'gap_interpolation', 'capped_interpolation', 'MAX_INTERP_SECONDS',
+        'post_ignore'),
+    'Detection': (
+        'species_rules', 'hornet_occlusion', 'separate_identity_memory', 'HORNET_IDENTITY_MEMORY_SECONDS',
+        'HORNET_POSITION_HOLD_SECONDS', 'drop_relink', 'MAX_DROP_INTERP_SECONDS', 'ghost_rollback',
+        'dormant_static_relink', 'DORMANT_STATIC_SECONDS', 'STATIC_RELINK_DIST_FACTOR',
+        'STATIC_MAX_DISPLACEMENT_FACTOR'),
+    'Pose': (
+        'pose_two_arenas', 'pose_reselect', 'pose_checks', 'POSE_MIN_SCORE', 'POSE_MIN_FRONT_PX',
+        'POSE_TURN_DEG', 'pose_interpolation', 'POSE_GAP_FRAMES', 'POSE_ENDPOINT_CONF', 'POSE_GAP_ANGLE',
+        'POSE_NEIGHBOR_ANGLE', 'POSE_GAP_MOVE', 'POSE_LENGTH_RATIO'),
+}
+
+
+class _ParameterItem(QTableWidgetItem):
+    def __lt__(self, other):
+        return self.sort_key < other.sort_key
 
 
 class InferenceSettingsDialog(QDialog):
@@ -740,7 +840,10 @@ class InferenceSettingsDialog(QDialog):
         schemes.addWidget(self.use_btn)
         layout.addLayout(schemes)
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["Parameter", tr("Type"), "Current", "Reference", "Showing"])
+        self.table.setHorizontalHeaderLabels([tr(key) for key in ("Parameter", "Type", "Current", "Reference", "Showing")])
+        self.table._review_sort_rows = self.sort_parameters
+        configure_table_headers(self.table)
+        self.table.horizontalHeader().setToolTip(tr("Double-click a column to sort. Double-click again to reverse."))
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -826,66 +929,93 @@ class InferenceSettingsDialog(QDialog):
         self.editors = {}
         self.reference_editors = {}
         self.table.setRowCount(0)
-        for group in ('modules', 'parameters'):
-            values = config[group]
-            if group == 'parameters':
-                keys = set(MAIN_PARAMETERS) | {
-                    'STABLE_MATCH_DIST_FACTOR', 'STABLE_MATCH_IOU_MIN', 'MATCH_COST_GATE',
-                    'ASSIGNMENT_AMBIGUITY_MARGIN', 'ADJACENT_RESIDUAL_FACTOR'}
-                values = {key: value for key, value in values.items() if key in keys or key.startswith('POSE_')}
-            for key, value in values.items():
-                row = self.table.rowCount()
-                self.table.insertRow(row)
-                label = QTableWidgetItem(tr(key.replace('_', ' ').title()))
-                label.setFlags(label.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                tip = preset_tip(config['preset'], key)
-                set_help(label, tip)
-                self.table.setItem(row, 0, label)
-                if isinstance(value, bool):
-                    editor = QCheckBox()
-                    editor.setChecked(value)
-                    signal = editor.toggled
-                elif isinstance(value, (int, float)):
-                    editor = CompactDoubleSpinBox()
-                    editor.setDecimals(0 if key.endswith(('_FRAMES', '_HITS', '_COUNT', '_BINS', '_SUPPORT')) else 4)
-                    editor.setRange(-1000000, 1000000)
-                    editor.setValue(value)
-                    signal = editor.valueChanged
-                else:
-                    editor = QLineEdit(json.dumps(value))
-                    signal = editor.editingFinished
-                set_help(editor, tip)
-                editor.setObjectName(group + '.' + key)
-                kind = ('Pose' if key.lower().startswith('pose_') else
-                        'Detection' if key in ('species_rules','hornet_occlusion','drop_relink',
-                        'ghost_rollback','dormant_static_relink') or key.startswith(('BEE_', 'HORNET_')) else 'General')
-                category = QTableWidgetItem(tr(kind))
-                category.setFlags(category.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                self.table.setItem(row, 1, category)
-                self.table.setCellWidget(row, 2, editor)
-                self.editors[(group, key)] = (editor, value, row)
-                signal.connect(self.persist_edits)
-                if isinstance(value, bool):
-                    reference = QCheckBox()
-                    reference.toggled.connect(lambda checked, g=group, k=key: self.edit_reference(g, k, checked))
-                else:
-                    reference = CompactDoubleSpinBox()
-                    reference.setDecimals(editor.decimals())
-                    reference.setRange(editor.minimum(), editor.maximum())
-                    reference.valueChanged.connect(lambda number, g=group, k=key: self.edit_reference(g, k, number))
-                set_help(reference, help_message('inference_dialogs.reference'))
-                if isinstance(value, bool):
-                    background = QWidget()
-                    background.setObjectName('referenceBackground')
-                    layout = QHBoxLayout(background)
-                    layout.setContentsMargins(0, 0, 0, 0)
-                    layout.addWidget(reference)
-                    self.table.setCellWidget(row, 3, background)
-                else:
-                    self.table.setCellWidget(row, 3, reference)
-                self.reference_editors[(group, key)] = reference
+        # Include new modules and pose fields even when a preset predates the grouping.
+        kinds = {key: kind for kind, keys in _POSTPROCESS_ORDER.items() for key in keys}
+        keys = list(dict.fromkeys([*kinds, *config['modules'], *MAIN_PARAMETERS,
+                                    *(k for k in config['parameters'] if k.startswith('POSE_'))]))
+        for key in keys:
+            group = 'modules' if key in config['modules'] else 'parameters'
+            if key not in config[group]:
+                continue
+            kind = kinds.get(key, 'Pose' if key.lower().startswith('pose_') else 'General')
+            value = config[group][key]
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            label = _ParameterItem(tr(key.replace('_', ' ').title()))
+            label.key = group, key
+            label.kind = kind
+            label.setFlags(label.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            tip = preset_tip(config['preset'], key)
+            self.table.setItem(row, 0, label)
+            if isinstance(value, bool):
+                editor = QCheckBox()
+                editor.setChecked(value)
+                signal = editor.toggled
+            elif isinstance(value, (int, float)):
+                editor = CompactDoubleSpinBox()
+                editor.setDecimals(0 if key.endswith(('_FRAMES', '_HITS', '_COUNT', '_BINS', '_SUPPORT')) else 4)
+                editor.setRange(-1000000, 1000000)
+                editor.setValue(value)
+                signal = editor.valueChanged
+            else:
+                editor = QLineEdit(json.dumps(value))
+                signal = editor.editingFinished
+            set_help(editor, tip)
+            editor.setObjectName(group + '.' + key)
+            category = QTableWidgetItem(tr(kind))
+            category.setFlags(category.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.table.setItem(row, 1, category)
+            self.table.setCellWidget(row, 2, editor)
+            self.editors[(group, key)] = (editor, value, row)
+            signal.connect(self.persist_edits)
+            if isinstance(value, bool):
+                reference = QCheckBox()
+                reference.toggled.connect(lambda checked, g=group, k=key: self.edit_reference(g, k, checked))
+            else:
+                reference = CompactDoubleSpinBox()
+                reference.setDecimals(editor.decimals())
+                reference.setRange(editor.minimum(), editor.maximum())
+                reference.valueChanged.connect(lambda number, g=group, k=key: self.edit_reference(g, k, number))
+            set_help(reference, help_message('inference_dialogs.reference'))
+            if isinstance(value, bool):
+                background = QWidget()
+                background.setObjectName('referenceBackground')
+                layout = QHBoxLayout(background)
+                layout.setContentsMargins(0, 0, 0, 0)
+                layout.addWidget(reference)
+                self.table.setCellWidget(row, 3, background)
+            else:
+                self.table.setCellWidget(row, 3, reference)
+            self.reference_editors[(group, key)] = reference
+            label.tip = tip
         protect_inputs(self.table, value_tips=True)
+        self.bind_rows()
         self.render_scheme()
+        schedule_configured_table_sort(self.table)
+
+    def bind_rows(self):
+        # Qt owns the items. Refresh the translation locations and editor row references after sorting.
+        for row in range(self.table.rowCount()):
+            label = self.table.item(row, 0)
+            editor, original, _ = self.editors[label.key]
+            self.editors[label.key] = (editor, original, row)
+            bind_item_text(label, 'text', tr(label.key[1].replace('_', ' ').title()))
+            bind_item_text(self.table.item(row, 1), 'text', tr(label.kind))
+            set_help(label, label.tip)
+
+    def sort_parameters(self, column, order):
+        for key, (editor, original, row) in self.editors.items():
+            label = self.table.item(row, 0)
+            if column in (2, 3):
+                value = editor if column == 2 else self.reference_editors[key]
+                label.sort_key = value.isChecked() if isinstance(original, bool) else value.value()
+            elif column == 4:
+                actual = self.table.item(row, 4).data(Qt.UserRole)
+                label.sort_key = (actual is None, actual or 0)
+            else:
+                label.sort_key = self.table.item(row, column).text().casefold()
+        self.table.sortItems(0, order)
+        self.bind_rows()
 
     def effective_config(self):
         from inference.inference_config import load_config
@@ -935,6 +1065,7 @@ class InferenceSettingsDialog(QDialog):
             actual = showing.get(group, {}).get(key)
             text = ('√' if actual else '') if isinstance(actual, bool) else (format(actual, '.15g') if isinstance(actual, (int, float)) else '—')
             item = QTableWidgetItem(text)
+            item.setData(Qt.UserRole, actual)
             item.setToolTip(tr(text or '--'))
             item.setFlags(Qt.ItemFlag.ItemIsEnabled)
             if actual is not None and current != actual:
@@ -950,9 +1081,9 @@ class InferenceSettingsDialog(QDialog):
         self.scheme_combo.blockSignals(True)
         self.scheme_combo.clear()
         for label, name, _path, _value in self.presets:
-            self.scheme_combo.addItem(tr(label), name)
+            self.scheme_combo.add_translated_item(tr(label), name)
         for index, _result in enumerate(self.lab.trials):
-            self.scheme_combo.addItem(f"Trial {index+1}", ('trial', index))
+            self.scheme_combo.add_translated_item(tr("Trial {v0}", v0=index+1), ('trial', index))
         selected = self.scheme_combo.findData(old)
         if selected < 0:
             selected = self.scheme_combo.findData(self.base_config['preset'])
@@ -1040,9 +1171,9 @@ class InferenceSettingsDialog(QDialog):
         self.loop_check.blockSignals(False)
         self.view_combo.blockSignals(True)
         self.view_combo.clear()
-        for label, value in [('Mixed', 'Mixed'), ('Changes','Changes'), *[(f'Trial {i+1}', f'T{i}') for i in range(len(self.lab.trials))],
+        for label, value in [('Mixed', 'Mixed'), ('Changes','Changes'), *[(tr('Trial {v0}', v0=i+1), f'T{i}') for i in range(len(self.lab.trials))],
                              ('Raw', 'Raw'), ('Off', 'Off')]:
-            self.view_combo.addItem(label, value)
+            self.view_combo.add_translated_item(tr(label), value)
         self.view_combo.setCurrentIndex(max(0, self.view_combo.findData(self.lab.view if self.lab.enabled else 'Off')))
         self.view_combo.blockSignals(False)
         if self.scheme_combo.count() != len(self.presets) + len(self.lab.trials):

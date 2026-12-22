@@ -55,6 +55,49 @@ class BatchQueueTests(unittest.TestCase):
             row = table_row_for_source_index(self.batch.table, index)
             self.batch.table.selectionModel().select(self.batch.table.model().index(row, 0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
 
+    def test_roi_manifest_uses_fingerprint_and_holds_only_unmatched_jobs(self):
+        import json
+        from media.analysis_clock import source_video_fingerprint
+        from core.inference_roi import load_roi
+        batch = self.batch
+        batch.jobs = batch.jobs[:2]
+        one, two = (Path(job['video']) for job in batch.jobs)
+        one.write_bytes(b'renamed')
+        two.write_bytes(b'different')
+        digest = source_video_fingerprint(one)
+        roi = dict(schema='annotation-reviewer.roi', version=1, enabled=True,
+                   video=dict(width=200, height=100, video_sample_sha256=digest),
+                   shapes=[dict(op='include', type='circle', center=[10, 11], radius=5)])
+        source = two.with_suffix('.roi.json')
+        source.write_text(json.dumps(roi))
+        with self.assertRaisesRegex(ValueError, 'fingerprint'):
+            load_roi(source, two, automatic=True)
+        path = self.root / 'videos.roi-batch.json'
+        record = dict(video=two.name, video_sample_sha256=digest, roi=source.name)
+        manifest = dict(schema='annotation-reviewer.roi-batch', version=1, jobs=[record])
+        path.write_text(json.dumps(manifest))
+        batch.refresh_table()
+        self.select(0, 1)
+        batch.roi_mode.setCurrentIndex(batch.roi_mode.findData('file'))
+        batch.roi_path.setText(str(path))
+        batch.roi_apply.click()
+        self.assertEqual(batch.jobs[0]['roi'], roi)
+        self.assertTrue(batch.jobs[1]['roi_error'])
+        self.assertIn('+1', batch.table.item(table_row_for_source_index(batch.table, 0), 5).text())
+        batch.start_batch()
+        self.assertEqual([i for i, _, _ in self.launched], [0])
+        self.assertEqual(batch.jobs[1]['status'], 'error')
+        self.select(0, 1)
+        batch.roi_mode.setCurrentIndex(batch.roi_mode.findData('off'))
+        batch.roi_apply.click()
+        self.assertEqual(batch.jobs[0]['roi_mode'], 'file')
+        self.assertFalse(batch.jobs[1]['roi_error'])
+        self.assertEqual(batch.jobs[1]['roi_mode'], 'off')
+        manifest['jobs'].append(record)
+        path.write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, 'exactly one'):
+            load_roi(path, one)
+
     def test_priority_delay_and_parallel_limit(self):
         self.assertFalse(self.batch.clear_btn.isEnabled())
         self.select(0, 1)

@@ -132,7 +132,7 @@ class OperationsFileMixin:
                 close_btn = QPushButton(tr("Close"))
                 close_btn.clicked.connect(close_callback)
                 layout.addWidget(close_btn, row, 3)
-            layout.addWidget(info.parentWidget(), row + 1, 1, 1, 2 if row == 0 else 3)
+            layout.addWidget(info.parentWidget(), row + 1, 1, 1, 2 if row in (0, 2) else 3)
             return edit, info
 
         self.file_video_edit, self.file_video_info_label = add_file_row(0, "Video:", self.open_video_dialog, self.close_current_video)
@@ -141,6 +141,7 @@ class OperationsFileMixin:
         self.time_review_btn.clicked.connect(lambda: show_time_review(self))
         layout.addWidget(self.time_review_btn, 1, 3)
         self.file_annotation_edit, self.file_annotation_info_label = add_file_row(2, "Annotation:", self.select_annotation_source, self.close_selected_annotation_source)
+        layout.addWidget(self.pose_panel.load, 3, 3)
         self.file_annotation_combo.currentIndexChanged.connect(lambda _index: self.update_file_panel())
         self.file_manual_edit, self.file_manual_info_label = add_file_row(4, "Manual:", self.open_trk_dialog, self.close_current_manual_track)
         self.file_demo_edit = QLineEdit()

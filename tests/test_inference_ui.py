@@ -34,6 +34,7 @@ class InferenceHarness(QWidget):
     """Use the real Detection panel/process methods without unrelated video backends."""
     display_file_path = MainWindow.display_file_path
     _build_inference_panel = MainWindow._build_inference_panel
+    open_inference_model_details = MainWindow.open_inference_model_details
     sync_inference_pipeline_controls = MainWindow.sync_inference_pipeline_controls
     inference_worker_command = MainWindow.inference_worker_command
     start_single_inference = MainWindow.start_single_inference

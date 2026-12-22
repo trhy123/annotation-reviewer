@@ -7,3 +7,7 @@ ultralytics>=8.3,<9
 scikit-image>=0.24,<1
 scipy>=1.14,<2
 lap>=0.5.12
+PyYAML>=6,<7
+h5py>=3.10,<4
+onnx>=1.17,<2
+onnxruntime>=1.20,<2

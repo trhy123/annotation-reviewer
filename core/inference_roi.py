@@ -1,9 +1,44 @@
 """Shared static source-pixel ROI for automatic tracking and inference."""
+import json
 import math
+from pathlib import Path
 
 import numpy as np
 
-from core.pose import decode, point
+from core.pose import decode, node_roles, point
+
+
+def load_roi(path, video, *, automatic=False):
+    """Resolve one video, never a same-name fallback for a fingerprinted manifest."""
+    from media.analysis_clock import source_video_fingerprint
+    path, video = Path(path), Path(video)
+    digest = source_video_fingerprint(video)
+    if path.suffix.lower() == '.sqlite':
+        from core.annotation_store import metadata
+        value = metadata(path).get('inference_roi')
+    else:
+        value = json.loads(path.read_text(encoding='utf-8-sig'))
+        if isinstance(value, dict) and value.get('schema') == 'annotation-reviewer.roi-batch':
+            if value.get('version') != 1 or not isinstance(value.get('jobs'), list):
+                raise ValueError('Invalid ROI manifest.')
+            matches = [job for job in value['jobs'] if isinstance(job, dict)
+                       and job.get('video_sample_sha256') == digest]
+            if len(matches) != 1:
+                raise ValueError('Expected exactly one ROI entry for this video fingerprint.')
+            value = matches[0]['roi']
+            if isinstance(value, str):
+                value = json.loads((path.parent / value).read_text(encoding='utf-8-sig'))
+            automatic = False  # The manifest already identifies this exact video.
+    if (not isinstance(value, dict) or value.get('schema') != 'annotation-reviewer.roi'
+            or value.get('version') != 1 or not isinstance(value.get('video'), dict)
+            or not isinstance(value.get('shapes'), list)
+            or any(not isinstance(s, dict) or s.get('op') not in ('include','exclude') for s in value['shapes'])):
+        raise ValueError('Invalid ROI file.')
+    expected = value['video'].get('video_sample_sha256')
+    if (automatic or expected is not None) and expected != digest:
+        raise ValueError('ROI video fingerprint mismatch.')
+    value['video']['video_sample_sha256'] = digest
+    return value
 
 
 def fit_arenas(path):
@@ -49,7 +84,8 @@ def fit_arenas(path):
 
 def input_mask(config):
     if config and config.get('enabled') and config.get('apply',{}).get('input')=='mask':
-        return config['shapes']
+        return [{k:v for k,v in shape.items() if k not in ('id', 'name', 'locked', 'enabled', 'origin')}
+                for shape in config['shapes'] if shape.get('enabled', True)]
     return None
 
 
@@ -82,7 +118,7 @@ def outline(s):
 
 
 class Region:
-    def __init__(self, config, width, height):
+    def __init__(self, config, width, height, profiles=None):
         import cv2
         if not isinstance(config,dict) or config.get('schema') != 'annotation-reviewer.roi' or config.get('version') != 1:
             raise ValueError('Unsupported ROI format.')
@@ -90,6 +126,7 @@ class Region:
         if (width,height) != (video['width'],video['height']):
             raise ValueError('ROI dimensions do not match this video.')
         self.width, self.height = int(width), int(height)
+        self.profiles = profiles
         self.labels = np.zeros((self.height,self.width),np.int32)
         opts = config.get('apply',{})
         if not isinstance(opts,dict) or opts.get('input','original') not in ('mask','original'):
@@ -133,7 +170,9 @@ class Region:
     def group(self, box, pose=None):
         x,y = box[:2]
         if self.anchor == 'thorax':
-            x,y = point(decode(pose),'thorax',.5) or (x,y)
+            observation = decode(pose)
+            thorax = node_roles(observation, self.profiles).get('thorax')
+            x,y = point(observation,thorax,.5) or (x,y)
         if not (0<=x<self.width and 0<=y<self.height):
             return 0
         return int(self.labels[min(self.height-1,int(y+.5)),min(self.width-1,int(x+.5))])

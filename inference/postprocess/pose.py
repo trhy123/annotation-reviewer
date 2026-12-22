@@ -2,7 +2,7 @@
 from collections import defaultdict
 import math
 
-from core.pose import decode, encode, front, point
+from core.pose import decode, encode, front, node_roles, point
 
 
 def delta(a,b):
@@ -23,22 +23,24 @@ def finalize_poses(engine, frames):
             if not row.get('detected') or not row.get('pose_json'):
                 continue
             pose = decode(row['pose_json'])
-            if not {'head','thorax','abdomen'} <= pose['nodes'].keys():
+            if not pose:
                 continue
-            center = point(pose,'thorax',threshold)
-            head = point(pose,'head',threshold)
+            if screened and any(point(pose,k,threshold) is None for k in pose['nodes']):
+                row['pose_review'] = 'missing_point'
+            roles = node_roles(pose, getattr(engine, 'pose_profiles', None))
+            if not {'head','thorax'} <= roles.keys():
+                continue
+            axis = (roles['thorax'], roles['head'])
+            center, head = (point(pose, k, threshold) for k in axis)
             length = math.dist(center,head) if center and head else 0.
-            theta = front(pose,threshold)
-            if screened:
-                if any(point(pose,k,threshold) is None for k in pose['nodes']):
-                    row['pose_review'] = 'missing_point'
-                elif length < cfg['POSE_MIN_FRONT_PX']:
-                    row['pose_review'] = 'short_axis'
+            theta = front(pose, threshold, axis)
+            if screened and length < cfg['POSE_MIN_FRONT_PX'] and row.get('pose_review') != 'missing_point':
+                row['pose_review'] = 'short_axis'
             arena = int((center[1] if center else row['y']) >= engine.pose_height/2)
             key = arena if flags['pose_two_arenas'] else row['track_id']
-            groups[row['class'],key][f].append((row,pose,center,length,theta))
+            groups[row['class'],key,axis][f].append((row,pose,center,length,theta))
 
-    for candidates in groups.values():
+    for (_, _, axis), candidates in groups.items():
         unique = {f:v[0] for f,v in candidates.items() if len(v)==1}
         for f, options in candidates.items():
             if len(options)==1:
@@ -124,9 +126,9 @@ def finalize_poses(engine, frames):
                     nodes = dict(partial['nodes'])
                     nodes.update({k:pts[k] for k in missing})
                     filled = dict(partial,nodes=nodes,anchors=[start,end])
-                    if math.dist(point(filled,'thorax'),point(filled,'head'))<cfg['POSE_MIN_FRONT_PX']:
+                    if math.dist(*(point(filled,k) for k in axis))<cfg['POSE_MIN_FRONT_PX']:
                         break
-                    if max(delta(front(filled),v[4]) for v in (a,b))>cfg['POSE_GAP_ANGLE']:
+                    if max(delta(front(filled, axis=axis),v[4]) for v in (a,b))>cfg['POSE_GAP_ANGLE']:
                         break
                     pose = encode(filled)
                     if region and not region.group((observed['x'],observed['y']),pose):

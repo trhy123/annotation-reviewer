@@ -1115,6 +1115,7 @@ class TrailsMixin:
             and self.gpu_canvas_warp_check.isChecked()
         )
         return {
+            "pose": self.pose_panel.export_options(),
             "metric_scale_bar": ((metric_grid or metric_axes or self.metric_overlay_scene(scale_for_export))
                                  if scale_for_export is not None else None),
             "show_ids": self.ids_check.isChecked(),

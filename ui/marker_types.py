@@ -29,10 +29,10 @@ class MarkerStyleDialog(QDialog):
                 for key, label in [('start', 'Start style:'), ('end', 'End style:')]:
                     box = self.fields[key] = QComboBox()
                     for value, title in [('none', 'None'), ('arrow', 'Arrow'), ('circle', 'Circle'), ('square', 'Square')]:
-                        box.addItem(tr(title), value)
+                        box.add_translated_item(tr(title), value)
                     box.setCurrentIndex(box.findData(self.style_values[key]))
                     form.addRow(tr(label), box)
-            self.add_text(form, 'size', 'Size:', minimum=1)
+            self.add_text(form, 'size', 'Arrow size:' if kind == 'direction' else 'Size:', minimum=1)
             self.add_text(form, 'outline', 'Outline:', minimum=0)
             self.add_color(form, 'fill', 'Fill color:')
             self.add_color(form, 'border', 'Outline color:')

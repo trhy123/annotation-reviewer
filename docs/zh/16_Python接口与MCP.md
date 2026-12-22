@@ -128,7 +128,9 @@ print(after["rows"][0]["x"])
 
 `project(section="roi")` 返回当前区域。用 `control` 找到并显示 `roi.geometry`，将完整 `annotation-reviewer.roi` v1 JSON 字符串写入该字段，点击 `roi.apply` 后再次读取。也可打开 `roi.draw` 并发送 `canvas` 手势。原生文件对话框保留人工选择。双圆拟合与导入进度可通过 `jobs` 核对。
 
-在 Inference → Pose 中选中关键点并点击“样式”。例如可将头、胸、腹分别设为圆、菱形和方形，颜色输入 #RRGGBB。可通过 project(section="pose_styles") 查看当前已加载的样式。使用 control 打开 pose.style_btn 后，发现 pose.style.fields 下的 symbol、fill、size、border 和 outline 控件。确认修改后，同名点跨模型共用样式。
+交换任意两点使用 `edit(kind="pose", uid=uid, node="left_tip", action="swap", other_node="right_tip", revision=revision)`。点名取自 `pose_json.nodes`，不要传译名。两个点必须属于同一实例、未锁定且至少一个有坐标。操作保留原始候选和骨架连接。
+
+在「编辑 → 姿态」中选中点并点击「样式」。通过 `project(section="pose_styles")` 查看已加载样式，通过 `project(section="pose_profiles")` 查看项目点位含义。复用 `controls` 与 `control` 操作 `pose.style_btn`、`pose.definitions`、`pose.links` 和 `pose.arrow_btn`。在 `pose.setup.table` 用 `cell_control` 编辑含义和显示名称。表格行列从 0 起，模型原名列只读。用 `pose.setup.save` 应用。启用 `roi.snap` 后，如有候选，使用 `roi.cycle`、`roi.use` 或 `roi.discard` 完成选择。
 
 ## 16.7 进程内调用
 

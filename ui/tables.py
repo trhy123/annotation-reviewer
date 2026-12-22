@@ -428,6 +428,10 @@ def apply_configured_table_sort(table: QTableWidget) -> None:
     try:
         if str(getattr(table, "_review_sort_mode", "rows")) == "columns":
             sort_table_columns(table, order)
+        elif callable(getattr(table, '_review_sort_rows', None)):
+            # The generic row rebuild would delete persistent cell editors.
+            table._review_sort_rows(int(section), order)
+            restore_configured_table_sort_indicator(table)
         else:
             sort_table_rows(table, int(section), order)
     finally:

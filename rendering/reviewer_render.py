@@ -3204,7 +3204,8 @@ def export_annotated_video(
         display_options['show_axes'] = False
     from PySide6.QtGui import QGuiApplication
     export_qt_app = QGuiApplication.instance() or QGuiApplication([])
-    from rendering.export_annotations import crop_bounds, deinterlace_source_picture, finish_export_frame
+    from rendering.export_annotations import crop_bounds, deinterlace_source_picture, finish_export_frame, pose_frames
+    pose_rows = pose_frames(df, selected_ranges) if final_options.get('pose') else {}
     from rendering.qt_export_renderer import OffscreenQtCompositor
     prepared_trail_options = None
     if not retained_gl_export:
@@ -3701,6 +3702,8 @@ def export_annotated_video(
             raise RuntimeError("ffmpeg stdin is not writable.")
         matrix = expanded_canvas.get('matrices', {}).get(int(fid)) if expanded_canvas else None
         detail = export_details(fid)
+        if fid in pose_rows:
+            detail['pose_rows'] = pose_rows[fid]
         if expanded_canvas and fid in expanded_canvas.get('source_fallback_frames', ()):
             detail = dict(detail, camera_motion=dict(detail.get('camera_motion') or {}, camera_status='source_fallback'))
         annotated_frame = finish_export_frame(annotated_frame, fid, hud_video_info, detail,

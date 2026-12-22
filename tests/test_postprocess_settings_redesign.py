@@ -29,6 +29,62 @@ class SettingsRedesignTests(unittest.TestCase):
         self.app.processEvents()
         self.temp.cleanup()
 
+    def test_sort_bilingual_draft_without_losing_reference_or_cell_widgets(self):
+        from app.i18n import install
+        from PySide6.QtCore import Qt
+        install(self.app, 'en')
+        self.addCleanup(install, self.app, 'en')
+        dialog = ui.InferenceSettingsDialog(self.controller)
+        self.addCleanup(dialog.reject)
+        dialog.show()
+        self.app.processEvents()
+        table = dialog.table
+        selectors = list(dialog.editors)
+        self.assertEqual(selectors[0], ('modules', 'dual_confidence'))
+        self.assertEqual(selectors[1], ('parameters', 'MAIN_DET_CONF_THRESHOLD'))
+        key = ('parameters', 'POSE_GAP_FRAMES')
+        dialog.editors[key][0].setValue(2)
+        dialog.reference_editors[key].setValue(4)
+        expected = dialog.effective_config()
+        before = [table.item(i, 0).text() for i in range(table.rowCount())]
+        header = table.horizontalHeader()
+        for column in (0, 1, 2, 3, 4, 0):
+            for reverse in (False, True):
+                header.sectionDoubleClicked.emit(column)
+                self.app.processEvents()
+                self.assertEqual(header.sortIndicatorSection(), column)
+                self.assertEqual(header.sortIndicatorOrder(), Qt.DescendingOrder if reverse else Qt.AscendingOrder)
+                values = []
+                for row in range(table.rowCount()):
+                    k = table.item(row, 0).key
+                    editor, original, current_row = dialog.editors[k]
+                    self.assertEqual(current_row, row)
+                    self.assertIs(table.cellWidget(row, 2), editor)
+                    ref = dialog.reference_editors[k]
+                    self.assertIn(table.cellWidget(row, 3), [ref, ref.parentWidget()])
+                    if column in (2, 3):
+                        field = editor if column == 2 else ref
+                        values.append(field.isChecked() if isinstance(original, bool) else field.value())
+                    else:
+                        values.append(table.item(row, column).text().casefold())
+                self.assertEqual(values, sorted(values, reverse=reverse))
+                self.assertEqual(dialog.effective_config(), expected)
+                self.assertEqual(dialog.scheme[key[0]][key[1]], 4)
+        install(self.app, 'zh_CN')
+        self.app.processEvents()
+        self.assertEqual(table.horizontalHeaderItem(0).text(), '参数')
+        row = dialog.editors[key][2]
+        self.assertEqual(table.item(row, 1).text(), '姿态')
+        self.assertNotIn(table.item(row, 0).text(), before)
+        header.sectionDoubleClicked.emit(1)
+        install(self.app, 'en')
+        self.app.processEvents()
+        self.assertEqual(table.horizontalHeaderItem(0).text(), 'Parameter')
+        for (_, name), (editor, _, row) in dialog.editors.items():
+            self.assertEqual(table.item(row, 0).text(), name.replace('_', ' ').title())
+        self.assertEqual(dialog.effective_config(), expected)
+        self.assertEqual(dialog.scheme[key[0]][key[1]], 4)
+
     def test_cross_discards_entire_draft_and_range(self):
         settings = self.main.settings
         before = {key: settings.value(key) for key in settings.allKeys()}

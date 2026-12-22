@@ -768,6 +768,14 @@ class TrackingCanvasInteraction(QObject):
         if getattr(self.window,'_active_document_load',None) is not None:
             return False
         kind = event.type()
+        if watched is self.window.canvas and kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+                                                       QEvent.Type.MouseButtonDblClick, QEvent.Type.MouseMove):
+            # Explicit canvas tools own their gestures, including Alt to bypass ROI snapping.
+            roi = getattr(watched, 'region_panel', None)
+            pose = getattr(watched, 'pose_panel', None)
+            if ((roi is not None and roi.draw.isChecked() and roi.active()) or
+                    (pose is not None and pose.edit.isChecked() and pose.isVisible())):
+                return False
         if (kind == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape
                 and isinstance(watched,QWidget) and watched.window() is self.window
                 and self.window.cancel_ids_selection()):

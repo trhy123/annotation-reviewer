@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtGui import QBrush, QColor, QPen, QPolygonF
-from PySide6.QtCore import QObject, QEvent, QPointF, QRectF, QSignalBlocker, Qt
+from PySide6.QtGui import QBrush, QColor, QPen
+from PySide6.QtCore import QObject, QEvent, QPointF, QSignalBlocker, Qt
 
 from PySide6.QtWidgets import (
     QAbstractItemView, QFormLayout, QHeaderView, QHBoxLayout, QSizePolicy,
@@ -19,6 +19,7 @@ from core.markers import (
     validate_marker_reference, with_origin,
 )
 from core.reviewer_core import EditCommand, display_track_id, safe_float, safe_int
+from rendering.marker_symbols import draw_direction_marker
 from ui.help_text import set_help
 from ui.marker_style_preview import MarkerStylePreviewDelegate, marker_label, show_marker_symbol
 from ui.tables import ToggleSelectionTable
@@ -528,27 +529,9 @@ class OperationsMarkersMixin:
                 else:
                     end = self._direction_drag
             start, end = QPointF(start), QPointF(end)
-            d = end-start
-            unit = d / max(1., math.hypot(d.x(), d.y()))
-            normal = QPointF(-unit.y(), unit.x())
             style = clean_marker_style('direction', row.get('style') or {})
-            size, outline = style['size'], style['outline']
+            draw_direction_marker(painter, start, end, style)
             painter.save()
-            strokes = [(style['border'], outline)] if outline else []
-            for color, extra in strokes + [(style['fill'], 0.)]:
-                painter.setPen(QPen(QColor(color), max(1., size/7.) + 2*extra))
-                painter.setBrush(QColor(color))
-                painter.drawLine(start, end)
-                painter.setPen(QPen(QColor(color), 2*extra) if extra else Qt.PenStyle.NoPen)
-                for shape, tip, sign in ((style['start'], start, -1), (style['end'], end, 1)):
-                    radius = size * .36
-                    if shape == 'arrow':
-                        base = tip - unit * (sign*size)
-                        painter.drawPolygon(QPolygonF([tip, base + normal * radius, base - normal * radius]))
-                    elif shape == 'circle':
-                        painter.drawEllipse(tip, radius, radius)
-                    elif shape == 'square':
-                        painter.drawRect(QRectF(tip.x()-radius, tip.y()-radius, 2*radius, 2*radius))
             painter.setPen(QColor(style['fill']))
             painter.drawText(end+QPointF(5., -6.), str(self.marker_name(row)))
             painter.restore()

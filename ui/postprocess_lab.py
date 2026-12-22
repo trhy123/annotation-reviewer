@@ -364,13 +364,15 @@ class PostprocessLabController(QObject):
             config = copy.deepcopy(self.source.readers[reprocess[2]].result['config']) if reprocess else self.preview_config()
             panel = getattr(self.main,'region_panel',None)
             roi = panel.for_video(self.main.session.video_path) if panel is not None else None
+            from ui.pose_profiles import profiles_for
+            profiles = profiles_for(self.main, self.metadata)
             cache = Path(self.inference.raw_cache)
             stamps = []
             for path in (cache, Path(str(cache) + '-wal'), Path(self.main.session.video_path)):
                 stat = path.stat() if path.exists() else None
                 stamps.append((stat.st_size, stat.st_mtime_ns) if stat else None)
             key = json.dumps([str(cache.resolve()), stamps, self.metadata.get('edit_revision',0), self.last,
-                str(self.main.session.video_path), config, roi, mode,
+                str(self.main.session.video_path), config, roi, profiles, mode,
                 1 if mode == 'full' else self.start, self.last if mode == 'full' else self.end,
                 str(output_root(value))], sort_keys=True)
             if self.active_id is not None and self.request_key == key:
@@ -408,7 +410,7 @@ class PostprocessLabController(QObject):
             self.loading_notice('Updating preview…')
             self.client.send(dict(op='run', request_id=self.active_id,
                 raw_cache=str(self.inference.raw_cache), config=config,
-                inference_roi=roi,
+                inference_roi=roi, pose_profiles=profiles,
                 start=1 if mode == 'full' else self.start, end=self.last if mode == 'full' else self.end,
                 mode=mode, output_root=str(output_root(value)), video=self.request_video))
         except (OSError, ValueError, sqlite3.Error) as exc:

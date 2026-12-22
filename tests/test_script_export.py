@@ -70,6 +70,22 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(report['metric_status_counts'], {'valid': 7, 'extrapolated': 1})
         self.assertEqual(report['valid'], 6)
 
+    def test_pose_role_mapping_stays_with_original_nodes(self):
+        from core.pose import decode, encode, make_pose
+        with patch.object(sys, 'path', [str(EXAMPLE), *sys.path]):
+            from demo_geometry import geometry_fixture
+            rows, meta, _ = geometry_fixture()
+        pose = make_pose([[20, 10], [20, 20], [20, 30]])
+        rows['pose_json'] = encode(pose)
+        meta['pose_profiles'] = {encode(list(pose['nodes'])): dict(
+            roles=['head', 'thorax', 'abdomen'], labels=['头', '胸', '腹'])}
+        with ResultStore(self.source) as store:
+            store.save(rows, metadata_values=meta)
+        export_sqlite(self.source, self.folder, reference=False)
+        data, saved = _metadata_sqlite(self.folder / 'inputs/reviewed.sqlite')
+        self.assertEqual(saved['pose_profiles'], meta['pose_profiles'])
+        self.assertEqual(decode(data['pose_json'].iloc[0]), pose)
+
     def test_camera_time_and_portability(self):
         with patch.object(sys, 'path', [str(EXAMPLE), *sys.path]):
             from demo_geometry import geometry_fixture

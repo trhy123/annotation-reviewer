@@ -129,9 +129,9 @@ class OperationsInferenceMixin:
         il.addWidget(self.inference_model_browse_btn, 0, 5)
         self.inference_model_info_label = QLabel(tr("Model family: — · Training imgsz: —"))
         set_help(self.inference_model_info_label, help_message('operations.inference.inference_model_info_label'))
-        self.inference_training_btn = QPushButton(tr("Training info"))
+        self.inference_training_btn = QPushButton(tr("Model details"))
         self.inference_training_btn.setEnabled(False)
-        il.addWidget(self.inference_model_info_label, 1, 0, 1, 3)
+        il.addWidget(self.inference_model_info_label, 1, 0, 1, 4)
         il.addWidget(self.inference_training_btn, 1, 4, 1, 2)
         self.inference_yolo_conf = CompactDoubleSpinBox()
         self.inference_yolo_conf.setRange(0, 1)
@@ -172,8 +172,14 @@ class OperationsInferenceMixin:
         set_help(self.inference_yolo_agnostic_nms, help_message('operations.inference.inference_yolo_agnostic_nms'))
         il.addWidget(input_label(tr("Image size:"), self.inference_yolo_imgsz), 2, 0, alignment=Qt.AlignRight)
         il.addWidget(self.inference_yolo_imgsz, 2, 1)
+        self.inference_fixed_size = QLabel()
+        il.addWidget(self.inference_fixed_size, 2, 1)
         il.addWidget(input_label(tr("Max det:"), self.inference_yolo_max_det), 2, 2, alignment=Qt.AlignRight)
         il.addWidget(self.inference_yolo_max_det, 2, 3)
+        self.inference_keypoints_btn = QPushButton(tr('Keypoint setup…'))
+        self.inference_keypoints_btn.setEnabled(False)
+        self.inference_keypoints_btn.clicked.connect(lambda: self.pose_panel.open_definitions(model=True))
+        il.addWidget(self.inference_keypoints_btn, 2, 4, 1, 2)
         il.addWidget(input_label(tr("Conf floor:"), self.inference_yolo_conf), 3, 0, alignment=Qt.AlignRight)
         il.addWidget(self.inference_yolo_conf, 3, 1)
         il.addWidget(input_label(tr("Conf main:"), self.inference_main_conf), 3, 2, alignment=Qt.AlignRight)
@@ -228,7 +234,7 @@ class OperationsInferenceMixin:
         dl.addWidget(controller.load_btn, 5, 6)
         dl.addWidget(self.inference_status_label, 6, 0, 1, 7)
         configure_status_area(self, dl)
-        self.inference_training_btn.clicked.connect(lambda: ModelTrainingInfoDialog(controller.model_info, self).exec())
+        self.inference_training_btn.clicked.connect(self.open_inference_model_details)
         self.inference_model_edit.textChanged.connect(controller.schedule_model_info)
         self.inference_yolo_nms.currentIndexChanged.connect(controller.sync_nms_ui)
         controller.bind_settings()
@@ -263,6 +269,15 @@ class OperationsInferenceMixin:
         else:
             set_help(self.inference_predict_workers_spin, help_message('operations.inference.inference_predict_workers_spin_4'))
 
+    def open_inference_model_details(self):
+        info = self.inference_ui.model_info
+        if not info:
+            return
+        path = resolve_config_path(self.inference_model_edit.text(), DEFAULT_MODEL_PATH)
+        dialog = self.inference_details = ModelTrainingInfoDialog(info, self, path)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.open()
+
     def choose_inference_model_file(self) -> None:
         current = resolve_config_path(self.inference_model_edit.text().strip() or self.settings.value("inference/model_path", DEFAULT_MODEL_CONFIG), DEFAULT_MODEL_PATH)
         start_dir = str(current if current.is_file() else current.parent if current.parent.exists() else resolve_config_path(self.settings.value("paths/last_model_dir", "models"), DEFAULT_MODEL_PATH.parent))
@@ -270,7 +285,7 @@ class OperationsInferenceMixin:
             self,
             tr("Choose inference model"),
             start_dir,
-            "Model files (*.ckpt *.pt *.pth *.onnx *.engine);;All files (*.*)",
+            "Model files (*.pt *.arpose *.ckpt *.pth *.onnx *.torchscript *.engine);;SLEAP (*.arpose *.ckpt);;Torchvision (*.pth);;Ultralytics (*.pt *.onnx *.torchscript *.engine);;All files (*.*)",
         )
         if path:
             self.inference_model_edit.setText(self.display_file_path(path))
@@ -405,8 +420,6 @@ class OperationsInferenceMixin:
         self.apply_gpu_runtime_settings()
         process_env = QProcessEnvironment.systemEnvironment()
         process_env.insert("ANNOTATION_REVIEWER_ALLOW_TF32", "1" if getattr(self, "gpu_tf32_check", None) is not None and self.gpu_tf32_check.isChecked() else "0")
-        if getattr(self, 'pose_panel', None) and self.pose_panel.python.text().strip():
-            process_env.insert('AR_SLEAP_PYTHON', self.pose_panel.python.text().strip())
         proc.setProcessEnvironment(process_env)
         args = [
             *worker_prefix_args,

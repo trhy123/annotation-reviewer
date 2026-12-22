@@ -33,6 +33,7 @@ import cv2
 import numpy as np
 import pandas as pd
 from ultralytics import YOLO
+from inference.model_adapters import load_model as load_inference_model
 import random
 try:
     import torch
@@ -222,6 +223,12 @@ class _BoxesProxy:
         self.cls = _ArrayProxy(payload.get("cls", np.zeros((0,), dtype=np.float32)))
         self.conf = _ArrayProxy(payload.get("conf", np.zeros((0,), dtype=np.float32)))
 
+    @property
+    def xyxy(self):
+        boxes = self.xywh.numpy()
+        center, half = boxes[:, :2], boxes[:, 2:] / 2
+        return _ArrayProxy(np.column_stack((center - half, center + half)))
+
     def __len__(self):
         return int(len(self.conf._array))
 
@@ -263,7 +270,7 @@ def _result_to_payload(result):
 
 def _predict_process_worker_main(worker_idx, model_path, predict_kwargs, work_queue, result_queue):
     try:
-        model = YOLO(model_path)
+        model = load_inference_model(model_path, YOLO)
         batch_limit = None
         def resized(size):
             nonlocal batch_limit
@@ -436,13 +443,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         self.model_path = model_path
         if load_model:
             print(f"Loading model from {model_path}...")
-            if str(model_path).lower().endswith('.ckpt'):
-                from inference.sleap_bridge import SleapModel
-                self.model = SleapModel(model_path)
-            else:
-                self.model = YOLO(model_path)
-                if self.model.task not in ('pose','detect'):
-                    raise ValueError('Select a detection or pose model.')
+            self.model = load_inference_model(model_path, YOLO)
         if class_names is None:
             from core.class_catalog import load_class_catalog
             class_names = load_class_catalog()[0]
@@ -451,6 +452,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         self.model_task = getattr(self.model, 'task', None)
         from core.pose import names_for
         self.pose_names = names_for(self.model) if self.model_task == 'pose' else {}
+        self.pose_profiles = None
         self.inference_roi = None
         self.region = None
         self.class_names = {int(key):str(value) for key,value in (class_names.items() if isinstance(class_names,dict) else enumerate(class_names))}
@@ -519,8 +521,6 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         try:
             self.reset_video_state()
             self.track_colors.clear()
-            if getattr(self.model, 'paths', None):
-                self.model.close()
             self.model = None
             cv2.destroyAllWindows()
         except Exception:
@@ -602,9 +602,11 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         except Exception:
             pass
         from inference.model_info import prediction_options
-        if getattr(self.model, 'paths', None):
+        if getattr(self.model, 'max_batch', None):
             yolo_pipeline, yolo_predict_workers, yolo_nms = 'predict', 1, None
-            yolo_batch_size = min(yolo_batch_size, 4)
+            yolo_batch_size = min(yolo_batch_size, self.model.max_batch)
+            yolo_augment = yolo_agnostic_nms = False
+            half = bool(getattr(self.model, 'info', {}).get('args', {}).get('half', False))
         upstream_options = prediction_options(self.model, yolo_nms, yolo_augment, yolo_agnostic_nms) if replay_cache is None and replay_source is None else {}
         video_name = os.path.splitext(os.path.basename(video_path))[0]
         if scale_value is None:
@@ -634,6 +636,8 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                 recorded = replay_reader.metadata
                 self.model_task = recorded.get('model_task')
                 self.pose_names = recorded.get('pose_names', {})
+                if self.pose_profiles is None:
+                    self.pose_profiles = recorded.get('pose_profiles')
                 if self.inference_roi is None:
                     self.inference_roi = recorded.get('inference_roi')
                 from core.inference_roi import input_mask
@@ -664,11 +668,24 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         from core.inference_roi import Region
         self.pose_height = height
         settings = self.inference_roi or {}
-        self.region = Region(settings, width, height) if settings.get('enabled') else None
+        try:
+            digest = settings.get('video', {}).get('video_sample_sha256')
+            if digest:
+                from media.analysis_clock import source_video_fingerprint
+                if source_video_fingerprint(video_path) != digest:
+                    raise ValueError('ROI video fingerprint mismatch.')
+            self.region = Region(settings, width, height, self.pose_profiles) if settings.get('enabled') else None
+        except BaseException:
+            cap.release()
+            if replay_reader is not None:
+                replay_reader.close()
+            raise
         if self.region and yolo_pipeline == 'track_batch':
             yolo_pipeline = 'predict'
         if raw_cache_writer is not None:
             stat = os.stat(video_path)
+            from inference.model_info import input_geometry
+            geometry = input_geometry(self.model, height, width, yolo_imgsz)
             raw_cache_writer.update_metadata({
                 "video_path": os.path.abspath(video_path), "video_name": video_name,
                 "video_fingerprint": {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns},
@@ -676,13 +693,14 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                 "width": width, "height": height, "total_frames": total_frames,
                 "scale": float(scale), "has_scale": bool(has_scale),
                 "bee_class_id": int(self.bee_class_id), "hornet_class_id": int(self.hornet_class_id),
-                "pose_names": self.pose_names, "inference_roi": self.inference_roi,
+                "inference_roi": self.inference_roi,
                 "model_task": self.model_task, "class_names": self.class_names,
+                "pose_names": self.pose_names, "pose_profiles": self.pose_profiles, "model_backend": type(self.model).__name__,
                 "tracker": TRACKER_TYPE, "upstream_conf": float(yolo_conf),
-                "upstream_iou": float(yolo_iou), "upstream_imgsz": int(yolo_imgsz),
+                "upstream_iou": float(yolo_iou), **geometry,
                 "upstream_max_det": int(yolo_max_det), "pipeline": str(yolo_pipeline),
                 "upstream_augment": bool(yolo_augment), "upstream_nms": yolo_nms,
-                "upstream_agnostic_nms": bool(yolo_agnostic_nms), "upstream_rect": True,
+                "upstream_agnostic_nms": bool(yolo_agnostic_nms),
                 "upstream_prediction_options": dict(upstream_options),
                 "device": str(device), "half": bool(half),
                 "batch_size": int(yolo_batch_size), "predict_workers": int(yolo_predict_workers),
@@ -1012,7 +1030,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                         local_model = self.model if int(worker_idx) == 0 else None
                         try:
                             if local_model is None:
-                                local_model = YOLO(self.model_path)
+                                local_model = load_inference_model(self.model_path, YOLO)
                             while True:
                                 if should_stop_processing():
                                     break

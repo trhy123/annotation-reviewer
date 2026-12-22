@@ -316,6 +316,7 @@ WINDOW_HELP = {
     'inference_pause_btn': 'Pause or resume the external inference worker at its next safe boundary.',
     'inference_stop_btn': 'Request inference cancellation. Partial caches retain only complete committed frames.',
     'inference_training_btn': 'Inspect model architecture, class names and available training metadata.',
+    'inference_keypoints_btn': 'Define keypoint roles and display names for new runs with this model.',
     'inference_yolo_conf': 'Low model confidence threshold for retained observations. Lower values can help recovery but increase noise and cache size.',
     'inference_main_conf': 'Main confidence threshold used by postprocessing; low-confidence observations remain candidates only where recovery rules permit.',
     'inference_yolo_iou': 'IoU threshold for model non-maximum suppression when NMS is available and enabled.',

@@ -67,6 +67,7 @@ class PoseWorkflowTests(unittest.TestCase):
         control('pose.style_btn')
         control('pose.style.fields.fill','text','#000000')
         w.pose_panel.style_dialog.reject()
+        control('pose.scores','reveal')
         control('pose.scores','check',True)
         w.settings.sync()
         path = Path(w.settings.fileName())
@@ -81,6 +82,274 @@ class PoseWorkflowTests(unittest.TestCase):
             self.assertTrue(panel.scores.isChecked())
             self.assertEqual(other.settings.value('classes/0'),original)
             self.assertFalse(other.settings.contains('pose_styles/extra/key/symbol'))
+
+    def test_point_roles_named_display_arrow_settings_and_reopen(self):
+        from PySide6.QtWidgets import QDialogButtonBox
+        import test_settings_roundtrip
+        w, api = self.w, self.w.reviewer_api
+        nodes = make_pose([[60,20,1], [50,20,1], [35,20,1]])
+        w.session.base_df = w.session.base_df.assign(pose_json=encode(nodes), detected=1, confidence=90.)
+        w.session.rebuild()
+        w.show()
+        panel = w.pose_panel
+
+        def control(name, verb='click', value=None):
+            api.call('control', name='pose.'+name, verb=verb, value=value, allow_actions=True,
+                     revision=api.revision())
+            self.app.processEvents()
+
+        control('definitions', 'reveal')
+        control('definitions')
+        def cell(r, c, value):
+            control('setup.table', 'cell_control', [r, c, 'text', value])
+        cell(0, 1, 'head')
+        cell(1, 1, 'head')
+        control('setup.save')
+        self.assertTrue(panel.names_dialog.error.text())
+        self.assertIsNone(w.session.metadata.get('pose_profiles'))
+        cell(1, 1, 'thorax')
+        cell(2, 1, 'abdomen')
+        cell(0, 2, 'Head label')
+        control('setup.save')
+        profiles = api.call('project', section='pose_profiles')['pose_profiles']
+        self.assertEqual(panel.labels(nodes), {'0':'Head label', '1':'thorax', '2':'abdomen'})
+        self.assertEqual(panel.links_for(nodes), ([['0','1'],['1','2']], ['1','0']))
+        control('node', 'reveal')
+        self.assertEqual(panel.node.currentText(), 'Head label')
+        self.assertEqual(panel.node.currentData(), '0')
+        self.assertEqual(panel.point_roles['0'], 'head')
+        control('style_btn')
+        control('style.fields.fill', 'text', '#71ab12')
+        panel.style_dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+        self.assertEqual(panel.styles['head']['fill'], '#71ab12')
+        self.assertEqual(decode(w.session.frame_rows(5).iloc[0]['pose_json']), nodes)
+        before = api.revision()
+        control('arrow_btn', 'reveal')
+        control('arrow_btn')
+        control('arrow_style.fields.start', 'index', 2)
+        control('arrow_style.fields.size', 'text', '17')
+        control('arrow_style.fields.fill', 'text', '#ee1144')
+        panel.arrow_dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+        control('arrow', 'check', False)
+        self.assertEqual(api.revision(), before)
+        self.assertEqual(panel.arrow_style['start'], 'circle')
+        self.assertEqual(panel.arrow_style['size'], 17.)
+        self.assertEqual(panel.arrow_style['fill'], '#ee1144')
+        path = Path(w.settings.fileName())
+        w.settings.sync()
+        with test_settings_roundtrip.SettingsRoundtripTests.window(self, path) as other:
+            self.assertFalse(other.pose_panel.arrow.isChecked())
+            self.assertEqual(other.pose_panel.arrow_style, panel.arrow_style)
+        with tempfile.TemporaryDirectory() as folder:
+            result = Path(folder)/'profile.sqlite'
+            snap, _ = w.session.prepare_save(result)
+            snap.save_edited_as(result)
+            loaded = V5AnnotationSession()
+            loaded.load_annotation(result)
+            self.assertEqual(loaded.metadata['pose_profiles'], profiles)
+            self.assertEqual(decode(loaded.frame_rows(5).iloc[0]['pose_json']), nodes)
+        roi = dict(schema='annotation-reviewer.roi', version=1, video=dict(width=200,height=100),
+                   shapes=[dict(type='circle',op='include',center=[50,20],radius=3)],
+                   apply=dict(filter='thorax'))
+        self.assertFalse(Region(roi,200,100).group((0,0),encode(nodes)))
+        self.assertTrue(Region(roi,200,100,profiles).group((0,0),encode(nodes)))
+        engine = BeeBehaviorAnalyzer('',{},load_model=False,postprocess_config=load_config('Circular bumblebee'))
+        engine.pose_height, engine.pose_profiles = 100, profiles
+        row = dict(detected=1, pose_json=encode(nodes), track_id=1, y=20, **{'class':'animal'})
+        finalize_poses(engine, {1:dict(data=[row])})
+        self.assertEqual(row['pose_review'], 'short_axis')
+
+    def test_export_uses_display_pose_roles_style_camera_crop_and_retained_rows(self):
+        from rendering.export_annotations import pose_frames, finish_export_frame
+        w, panel = self.w, self.w.pose_panel
+        nodes = make_pose([[65,20,1], [30,20,1], [10,20,1]])
+        data = w.session.working_df
+        data['pose_json'] = encode(nodes)
+        data['analysis_keep'] = (data.track_id == 1).astype(int)
+        w.session.metadata['pose_profiles'] = {encode(list(nodes['nodes'])):
+            dict(roles=['head','thorax','abdomen'],labels=['H','T','A'])}
+        panel.edges.setChecked(False)
+        panel.points.setChecked(False)
+        panel.arrow.setChecked(True)
+        rows = pose_frames(data, [(5,5)])
+        self.assertEqual(list(rows), [5])
+        self.assertEqual(len(rows[5]), 1)
+        opts = w.export_display_options()['pose']
+        panel.arrow.setChecked(False)
+        self.assertIsNone(panel.export_options())
+        self.assertTrue(opts['arrow'])
+        matrix = np.array([[1.,0.,40.],[0.,1.,10.],[0.,0.,1.]])
+        def render(flag):
+            details = {'pose_rows': [(rows[5][0][0], flag)]}
+            return finish_export_frame(np.zeros((100,200,3),np.uint8),5,{},details,
+                                       dict(pose=opts,show_hud=False),(10,5,130,60),matrix)
+        output = render(None)
+        self.assertTrue(output[25,75].any())
+        self.assertFalse(output[20,35].any())
+        self.assertFalse(render('short_axis').any())
+        panel.points.setChecked(True)
+        panel.ensure_styles(['head'])
+        panel.styles['head']['fill'] = '#cc2211'
+        opts = panel.export_options()
+        np.testing.assert_array_equal(render(None)[25,95], [17,34,204])
+        self.assertEqual(pose_frames(data.drop(columns='pose_json'), [(1,10)]), {})
+
+    def test_close_point_names_keep_the_arrowhead_visible(self):
+        from rendering.export_annotations import draw_export_poses
+        from rendering.hud_renderer import draw_text
+        panel = self.w.pose_panel
+        panel.names.setChecked(True)
+        panel.arrow.setChecked(True)
+        nodes = make_pose([[158.3,43.6],[139.1,51.3],[58.5,156.]],
+                          ['head','thorax','abdomen'])
+        options = panel.display_options({})
+        frame = np.zeros((200, 230, 3), np.uint8)
+        with patch('rendering.pose_overlay.draw_text', wraps=draw_text) as text:
+            draw_export_poses(frame, [(encode(nodes),None)], options, None)
+        self.assertEqual(text.call_count, 3)
+        # The thorax label would cover the head only 21 px away at the usual right-hand offset.
+        self.assertLess(text.call_args_list[1].args[1], 139)
+        yellow = frame[39:44,162:168]
+        self.assertTrue(((yellow[:,:,2] > 160) & (yellow[:,:,1] > 130) & (yellow[:,:,0] < 130)).any())
+
+    def test_model_defaults_and_named_links_cannot_cross_numeric_skeletons(self):
+        from ui.pose_profiles import profiles_for
+        w, panel = self.w, self.w.pose_panel
+        w.show()
+        names = ['0', '1', '2']
+        key = encode(names)
+        pose = make_pose([[1, 2], [3, 4], [5, 6]], names)
+        models = [dict(pose_names={'0': names}, pose_model_id=v*64) for v in ('a','b')]
+        w.inference_ui.model_info = models[0]
+        panel.open_definitions(model=True)
+        dialog = panel.names_dialog
+        for (_, role, _), value in zip(dialog.groups[key], ['head', 'thorax', 'abdomen']):
+            role.setText(value)
+        w.inference_ui.model_info = models[1]
+        dialog.apply()
+        self.assertTrue(dialog.error.text())
+        self.assertEqual(profiles_for(w, models[1]), {})
+        dialog.reject()
+        w.inference_ui.model_info = models[0]
+        panel.open_definitions(model=True)
+        dialog = panel.names_dialog
+        for (_, role, _), value in zip(dialog.groups[key], ['head', 'thorax', 'abdomen']):
+            role.setText(value)
+        dialog.apply()
+        saved = profiles_for(w, models[0])
+        self.assertEqual(profiles_for(w, models[1]), {})
+        self.assertIsNone(w.session.metadata.get('pose_profiles'))
+        w.session.metadata['pose_profiles'] = saved
+        self.assertEqual(panel.links_for(pose)[1], ['1','0'])
+        panel.save_links(pose, [['1','0']], ['2','0'])
+        saved[key]['labels'][0] = 'Head label'
+        self.assertEqual(panel.links_for(pose)[1], ['2','0'])
+        w.session.metadata['pose_profiles'] = {}
+        self.assertEqual(panel.links_for(pose), ([], []))
+
+    def test_branching_skeleton_swap_preview_lock_undo_and_display_only_links(self):
+        import test_settings_roundtrip
+        w, api = self.w, self.w.reviewer_api
+        names = ['center', 'antenna/L', 'antenna/R', 'leg1', 'leg2', 'leg3']
+        links = [['center', name] for name in names[1:]]
+        values = [[50,40,1.], [30,10,.93], [70,10,.91], [20,40,1.], [40,60,1.], [80,60,1.]]
+        original = make_pose(values, names, edges=links)
+        original['nodes']['antenna/L']['state'] = 'occluded'
+        original['nodes']['leg3']['locked'] = True
+        w.session.base_df = w.session.base_df.assign(pose_json=encode(original))
+        w.session.rebuild()
+        w.show()
+        panel = w.pose_panel
+
+        def control(name, verb='click', value=None):
+            api.call('control', name='pose.'+name, verb=verb, value=value, allow_actions=True,
+                     revision=api.revision())
+            self.app.processEvents()
+
+        def read():
+            return decode(w.session.frame_rows(5).iloc[0]['pose_json'])
+
+        control('node', 'reveal')
+        control('node', 'index', 1)
+        control('swap')
+        self.assertFalse(panel.swap_dialog.swap.isEnabled())
+        control('pair.second', 'index', 5)
+        self.assertFalse(panel.swap_dialog.swap.isEnabled())
+        control('pair.second', 'index', 2)
+        self.assertEqual(panel.highlight[1:], ('antenna/L', 'antenna/R'))
+        self.assertEqual(read(), original)
+        control('pair.cancel')
+        self.assertIsNone(panel.highlight)
+        self.assertEqual(read(), original)
+        control('swap')
+        control('pair.second', 'index', 2)
+        with patch.object(w, 'require_video_index', return_value=True), \
+             patch.object(w, 'prepare_for_annotation_edit', return_value=True), \
+             patch.object(w, 'sync_video_to_frame'):
+            control('pair.swap')
+            edited = read()
+            self.assertEqual(edited['edges'], links)
+            self.assertEqual(list(edited['nodes']), names)
+            self.assertEqual(point(edited, names[1]), (70, 10), w.statusBar().currentMessage())
+            self.assertEqual(edited['nodes'][names[2]]['state'], 'occluded')
+            self.assertIsNone(edited['nodes'][names[1]]['score'])
+            for name in [names[0], *names[3:]]:
+                self.assertEqual(edited['nodes'][name], original['nodes'][name])
+            api.call('undo', allow_actions=True, revision=api.revision())
+            self.assertEqual(read(), original)
+            api.call('redo', allow_actions=True, revision=api.revision())
+            self.assertEqual(read(), edited)
+            for other in (None, names[1], 'absent', 'leg3'):
+                with self.assertRaises(ValueError):
+                    api.call('edit', kind='pose', uid=str(panel.current()['_review_uid']), node=names[1],
+                             action='swap', other_node=other, allow_actions=True, revision=api.revision())
+        self.assertEqual(panel.links_for(edited), (links, []))
+        revision = api.revision()
+        control('links', 'reveal')
+        control('links')
+        control('links.first', 'index', 3)
+        control('links.second', 'index', 4)
+        control('links.add')
+        self.assertFalse(panel.links_dialog.add.isEnabled())
+        control('links.set_arrow')
+        control('links.save')
+        self.assertEqual(api.revision(), revision)
+        self.assertEqual(read(), edited)
+        custom = (links+[['leg1','leg2']], ['leg1','leg2'])
+        self.assertEqual(panel.links_for(edited), custom)
+        with test_settings_roundtrip.SettingsRoundtripTests.window(self, Path(w.settings.fileName())) as new:
+            self.assertEqual(new.pose_panel.links_for(edited), custom)
+            self.assertEqual(new.pose_panel.links_for(decode(pose()))[1], ['thorax','head'])
+
+    def test_pose_uses_shared_id_but_edits_only_the_current_instance(self):
+        w = self.w
+        s = w.session
+        s.base_df = s.base_df.assign(pose_json=pose())
+        s.rebuild()
+        w.show()
+        api = w.reviewer_api
+
+        def control(name, verb, value=None):
+            api.call('control', name=name, verb=verb, value=value, allow_actions=True, revision=api.revision())
+            self.app.processEvents()
+
+        control('pose.instance', 'reveal')
+        w.range_edit.setText('2-8')
+        with patch.object(w, 'sync_video_to_frame', side_effect=lambda *a,**k: w.pose_panel.refresh()), \
+                patch.object(w, 'prepare_for_annotation_edit', return_value=True), \
+                patch.object(w, 'require_video_index', return_value=True):
+            control('pose.instance', 'index', 1)
+            self.assertEqual(w.active_track_id, 2)
+            self.assertEqual(w.selected_track_ids, {2})
+            self.assertEqual(w.range_edit.text(), '2-8')
+            control('pose.occlude', 'click')
+            changed = [(r.frame, r.track_id) for r in s.working_df.itertuples()
+                       if decode(r.pose_json)['nodes']['head']['state'] == 'occluded']
+            self.assertEqual(changed, [(5, 2)])
+            w.id_edit.setText('1')
+            w.jump_select_id()
+            self.assertEqual(int(w.pose_panel.current()['track_id']), 1)
+            self.assertEqual(w.range_edit.text(), '2-8')
 
     def test_roi_configuration_and_deferred_fit_obey_project_revision(self):
         w = self.w
@@ -119,6 +388,144 @@ class PoseWorkflowTests(unittest.TestCase):
             self.assertEqual(api.revision(),revision)
             self.assertEqual(len(w.region_panel.config['shapes']),1)
 
+    def test_shape_properties_lock_copy_and_language_via_shared_controls(self):
+        from app.i18n import install
+        from PySide6.QtWidgets import QScrollArea
+        w = self.w
+        install(self.app, 'en')
+        self.addCleanup(install, self.app, 'en')
+        w.session.set_video_info('', fps=30, total_frames=100, width=200, height=100)
+        w.show()
+        self.app.processEvents()
+        api = w.reviewer_api
+
+        def operate(name, verb='click', value=None):
+            api.call('control', name=name, verb=verb, value=value, revision=api.revision(), allow_actions=True)
+            self.app.processEvents()
+
+        operate('roi.geometry', 'reveal')
+        panel = w.region_panel
+        self.assertFalse(isinstance(panel, QScrollArea))
+        config = dict(schema='annotation-reviewer.roi', version=1, enabled=True, video=dict(width=200, height=100),
+                      shapes=[dict(type='circle', op='include', center=[40, 50], radius=32.12)])
+        operate('roi.geometry', 'text', json.dumps(config))
+        operate('roi.apply')
+        self.assertIn('32.12', panel.geometry.placeholderText())
+        self.assertFalse(panel.geometry.text())
+        operate('roi.apply')
+        operate('roi.shape.name', 'text', 'upper')
+        operate('roi.shape.fields.radius0', 'value', 29.5)
+        operate('roi.shape.opacity', 'value', 35)
+        operate('roi.shape.locked', 'check', True)
+        operate('roi.shape.save')
+        edited = api.call('project', section='roi')['roi']['shapes'][0]
+        self.assertEqual(edited['radius'], 29.5)
+        self.assertEqual(edited['name'], 'upper')
+        self.assertTrue(edited['locked'])
+        self.assertFalse(panel.remove.isEnabled())
+        self.assertFalse(panel.clear.isEnabled())
+        self.assertEqual(panel.opacity, 35)
+        operate('roi.copy_shape')
+        self.assertEqual(len(panel.config['shapes']), 2)
+        operate('roi.apply')
+        operate('roi.shape.exclude', 'check', True)
+        operate('roi.shape.save')
+        self.assertEqual(panel.config['shapes'][1]['op'], 'exclude')
+        self.assertFalse(panel.allows(40,50))
+        install(self.app, 'zh_CN')
+        self.app.processEvents()
+        self.assertIn('圆形', panel.shapes.currentText())
+        self.assertEqual(panel.maximum.prefix().strip(), '最多')
+        operate('roi.remove')
+        self.assertTrue(panel.allows(40,50))
+        self.assertEqual(len(panel.config['shapes']), 1)
+        operate('roi.apply')
+        operate('roi.shape.locked', 'check', False)
+        operate('roi.shape.save')
+        self.assertTrue(panel.remove.isEnabled())
+        operate('roi.clear')
+        self.assertFalse(panel.config['enabled'])
+        self.assertFalse(panel.config['shapes'])
+
+    def test_guided_roi_preview_cycle_cancel_apply_and_alt_bypass(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        w = self.w
+        panel, api = w.region_panel, w.reviewer_api
+        frame = np.zeros((100, 200, 3), np.uint8)
+        cv2.circle(frame, (100,50), 30, (240,240,240), -1)
+        w.show()
+        self.app.processEvents()
+        def control(name,verb='click',value=None):
+            api.call('control',name='roi.'+name,verb=verb,value=value,allow_actions=True,revision=api.revision())
+            self.app.processEvents()
+        def draw(modifiers=()):
+            w.frame_cache[5] = frame
+            w.canvas.overlay_frame_id = 5
+            api.call('canvas',frame=5,points=[[101,51],[129,51]],modifiers=list(modifiers),
+                     allow_actions=True,revision=api.revision())
+            self.app.processEvents()
+        control('snap','reveal')
+        control('snap','check',True)
+        control('kind','index',panel.kind.findData('circle'))
+        control('draw')
+        initial = api.revision()
+        draw()
+        self.assertTrue(panel.drafts)
+        self.assertEqual(initial,api.revision())
+        self.assertIsNone(panel.config)
+        QTest.keyClick(w.canvas, Qt.Key_Tab)
+        self.assertEqual(panel.draft_index, 1)
+        control('discard')
+        self.assertFalse(panel.drafts)
+        self.assertIsNone(panel.config)
+        draw()
+        self.assertIn('roi.use', api.call('controls', visible_only=True))
+        control('use')
+        self.assertAlmostEqual(panel.config['shapes'][0]['radius'],30,delta=1.)
+        self.assertFalse(panel.drafts)
+        with patch.object(w.tracking_controller, 'alt_point') as correction:
+            draw(['alt'])
+            correction.assert_not_called()
+            control('draw')
+            draw(['alt'])
+            correction.assert_called_once()
+        self.assertEqual(len(panel.config['shapes']),2)
+        self.assertAlmostEqual(panel.config['shapes'][1]['radius'],28,delta=.5)
+        self.assertFalse(panel.drafts)
+
+    def test_fitted_roi_shapes_keep_kind_and_exclusion(self):
+        from core.inference_roi import outline
+        from core.roi_snap import snap_candidates
+        for kind in ('circle', 'ring', 'rectangle', 'rotated_rectangle', 'ellipse', 'polygon', 'freehand'):
+            with self.subTest(kind=kind):
+                frame = np.zeros((180, 220, 3), np.uint8)
+                shape = dict(type=kind, op='exclude')
+                if kind in ('polygon', 'freehand'):
+                    shape['points'] = [[20,20],[70,100],[100,20]]
+                    guide = dict(shape, points=(np.array(shape['points']) + [2, 1]).tolist())
+                else:
+                    shape.update(center=[110,90])
+                    if kind in ('circle', 'ring'):
+                        shape.update(radius=54)
+                        if kind == 'ring':
+                            shape['inner_radius'] = 27.
+                    elif kind == 'ellipse':
+                        shape.update(radii=[50.,34.], angle=18)
+                    else:
+                        shape.update(size=[80.,70.], angle=0 if kind=='rectangle' else 27)
+                    guide = dict(shape, center=[113,88])
+                self.assertEqual(snap_candidates(frame, guide), [])
+                cv2.fillPoly(frame, [np.rint(outline(shape)).astype(np.int32)], (210,)*3)
+                if kind == 'ring':
+                    cv2.circle(frame, (110,90), 27, (0,)*3, -1)
+                fit = snap_candidates(frame, guide)[0]
+                self.assertEqual((fit['type'], fit['op']), (kind, 'exclude'))
+                if 'center' in shape:
+                    np.testing.assert_allclose(fit['center'],shape['center'],atol=1)
+                else:
+                    self.assertNotEqual(fit['points'],guide['points'])
+
     def test_draw_filter_edit_outside_save_reopen(self):
         w = self.w
         api = w.reviewer_api
@@ -149,8 +556,14 @@ class PoseWorkflowTests(unittest.TestCase):
         self.assertFalse(w.tracking_controller.inside_region(dict(x=50,y=20)))
         self.assertEqual(len(s.working_df),20)
         self.assertEqual(head(),(75,20))
-        control('command_mode_tabs','index',3)
-        control('inference_tabs','index',2)
+        control('pose.edit','reveal')
+        self.assertIs(w.command_mode_tabs.currentWidget(), w.edit_tab_widget)
+        self.assertIs(w.edit_tabs.currentWidget(), w.pose_panel)
+        self.assertTrue(w.id_edit.isVisible())
+        self.assertTrue(w.range_edit.isVisible())
+        self.assertTrue(w.x_edit.isVisible())
+        self.assertEqual(w.edit_tabs.indexOf(w.pose_panel), 1)
+        self.assertEqual(w.pose_panel.layout().rowCount(), 3)
         self.assertIn('pose.edit',api.call('controls',visible_only=True))
         with patch.object(w,'require_video_index',return_value=True), patch.object(w,'prepare_for_annotation_edit',return_value=True), patch.object(w,'sync_video_to_frame'):
             args = dict(kind='pose',uid=str(s.frame_rows(5).iloc[0]['_review_uid']),
@@ -168,7 +581,7 @@ class PoseWorkflowTests(unittest.TestCase):
             do('undo')
             control('pose.edit','check',True)
             draw([75,20],[87,29])
-            self.assertAlmostEqual(head()[0],87,delta=.6,msg=str((s.commands,w.pose_panel.status.text(),w.statusBar().currentMessage())))
+            self.assertAlmostEqual(head()[0],87,delta=.6,msg=str((s.commands,w.pose_panel.node.toolTip(),w.statusBar().currentMessage())))
             control('pose.lock')
             control('pose.remove')
             self.assertIsNotNone(head())

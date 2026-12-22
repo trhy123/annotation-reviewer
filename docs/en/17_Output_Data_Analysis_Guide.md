@@ -440,7 +440,7 @@ Choose workers from measured peak memory and available cores. The example uses s
 | `quality_control.csv`, `movement_bouts.csv`, `zone_occupancy.csv` | Quality and movement reports for 2-D or pixel inputs. Zone durations require configured zones and available time. |
 | `statistics/` | Track summaries, equal-weight sample means and descriptive metrics by dimension and unit. Check `__n_tracks`, `count`, `samples_total` and `samples_missing`. Blank numeric cells indicate missing values. |
 
-Read source pixels, state, origin and score per point in `pose_json.nodes`. Missing coordinates and unavailable scores are null. For a thorax-to-head heading use atan2(thorax y − head y, head x − thorax x) and exclude missing or foreshortened axes. Report sensitivity to excluding points with origin `interpolated` in freezing analyses. Keep `inference_roi` with the sampling criteria and distinguish derived SLP boxes from predicted detection boxes.
+Read source pixels, state, origin and score per point in `pose_json.nodes`. Look up the ordered node keys in `pose_profiles` to recover their `roles`. Default to the original keys. Labels and arrows are display preferences. Torchvision `logit` values are uncalibrated. Missing coordinates and unavailable scores are null. For a thorax-to-head heading use atan2(thorax y − head y, head x − thorax x) and exclude missing or foreshortened axes. Report sensitivity to excluding points with origin `interpolated` in freezing analyses. Keep `inference_roi` with the sampling criteria and distinguish derived SLP boxes from predicted detection boxes.
 
 Colors, symbols and outlines live in the local settings.ini. Solid white rings mark manual points and dashed rings mark interpolated ones. Read origin for analysis.
 

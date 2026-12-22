@@ -1,31 +1,49 @@
 """Pose overlay and single-instance edits through the normal Reviewer command path."""
+import json
 from pathlib import Path
-from PySide6.QtCore import QEvent, Qt, QPointF, QProcess, QProcessEnvironment
+from PySide6.QtCore import QEvent, Qt, QPointF, QProcess
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QFileDialog, QGridLayout, QScrollArea, QWidget
+from PySide6.QtWidgets import QFileDialog, QGridLayout, QHBoxLayout, QSizePolicy, QWidget
 from app.i18n import tr
 from core.pose import decode, point
-from ui.widgets import QCheckBox, QComboBox, QLabel, QLineEdit, CompactTextButton
+from ui.pose_profiles import PointNamesDialog, profiles_for
+from core.reviewer_core import safe_int
+from ui.widgets import QCheckBox, QComboBox, QLabel, QDialog, QLineEdit, CompactTextButton
 from ui.region_panel import pixel
-from ui.pose_styles import point_style, write_style
+from ui.pose_styles import direction_style, point_style, write_style
+from ui.pose_links import PoseLinksDialog, SwapPointsDialog
+from rendering import pose_overlay
 from rendering.marker_symbols import draw_coordinate_marker
 
 
-class PosePanel(QScrollArea):
+class PosePanel(QWidget):
     def __init__(self, window):
         super().__init__()
         self.w = window
         self.drag = None
         self.styles = {}
-        self.setWidgetResizable(True)
-        panel = QWidget()
-        self.setWidget(panel)
-        layout = QGridLayout(panel)
-        layout.setContentsMargins(4,4,4,4)
+        self.point_roles = {}
+        self.highlight = None
+        self.layouts = {key: links for key in window.settings.allKeys()
+                        if key.startswith('pose_display/links/') and
+                        (links := pose_overlay.read_links(key, window.settings.value(key)))}
+        layout = QGridLayout(self)
+        layout.setContentsMargins(4, 3, 4, 3)
         layout.setSpacing(3)
+        layout.setAlignment(Qt.AlignTop)
         self.points = QCheckBox(tr('Keypoints'))
         self.edges = QCheckBox(tr('Skeleton'))
-        self.arrow = QCheckBox(tr('Thorax to head'))
+        self.arrow = QCheckBox(tr('Direction'))
+        self.arrow_style = direction_style(window.settings)
+        self.arrow_btn = CompactTextButton(tr('Arrow style…'))
+        self.arrow_btn.clicked.connect(self.edit_arrow)
+        window.pose_display_layout.addWidget(self.arrow_btn, 2, 2)
+        self.definitions = CompactTextButton(tr('Keypoint setup…'))
+        self.definitions.clicked.connect(self.open_definitions)
+        window.pose_display_layout.addWidget(self.definitions, 2, 0)
+        self.links = CompactTextButton(tr('Connections…'))
+        self.links.clicked.connect(self.open_links)
+        window.pose_display_layout.addWidget(self.links, 2, 1)
         self.names = QCheckBox(tr('Point names'))
         self.scores = QCheckBox(tr('Point scores'))
         for i, name in enumerate(('points','edges','arrow','names','scores')):
@@ -33,62 +51,116 @@ class PosePanel(QScrollArea):
             key = 'pose_display/'+name
             check.setChecked(window.settings.value(key,i<3,type=bool))
             check.toggled.connect(lambda checked,k=key: self.set_display(k,checked))
-            layout.addWidget(check,0,i)
+            window.pose_display_layout.addWidget(check, i // 3, i % 3)
         self.instance = QComboBox()
         self.node = QComboBox()
+        self.node.setProperty('translateChoices', False)
         self.edit = QCheckBox(tr('Edit points'))
         self.move = QCheckBox(tr('Move instance'))
-        self.swap = CompactTextButton(tr('Swap head / abdomen'))
+        self.move.toggled.connect(lambda checked: self.edit.setChecked(True) if checked else None)
+        self.edit.toggled.connect(lambda checked: self.move.setChecked(False) if not checked else None)
+        self.edit.setToolTip(tr('Pause playback. Drag a point, or select its name and click to place it.'))
+        self.move.setToolTip(tr('Move the box and all its points together. Locked points prevent the move.'))
+        self.swap = CompactTextButton(tr('Swap points…'))
+        self.swap.setToolTip(tr('Swap two points on this instance. Skeleton links stay fixed.'))
         self.remove = CompactTextButton(tr('Missing'))
         self.occlude = CompactTextButton(tr('Occluded'))
         self.lock = CompactTextButton(tr('Lock / unlock'))
         self.restore = CompactTextButton(tr('Visible'))
-        self.status = QLabel()
-        self.status.setWordWrap(True)
-        layout.addWidget(self.instance,1,0,1,2)
-        layout.addWidget(self.node,1,2)
-        layout.addWidget(self.edit,1,3)
-        layout.addWidget(self.move,1,4)
-        for i,button in enumerate((self.swap,self.remove,self.occlude,self.lock,self.restore)):
-            layout.addWidget(button,2,i)
+        for combo in (self.instance, self.node):
+            combo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            combo.setMinimumContentsLength(6)
+        self.instance.setToolTip(tr('Choose one instance on the current frame. Pose edits affect this frame only.'))
+        self.node.setToolTip(tr('Select the keypoint to edit or style.'))
+        self.instance.setPlaceholderText(tr('Instance'))
+        self.node.setPlaceholderText(tr('Keypoint'))
+        selection = QHBoxLayout()
+        selection.addWidget(self.instance, 3)
+        selection.addWidget(self.node, 2)
+        selection.addWidget(self.edit)
+        selection.addWidget(self.move)
+        layout.addLayout(selection, 0, 0, 1, 5)
+        for i, button in enumerate((self.swap, self.remove, self.occlude, self.restore, self.lock)):
+            layout.addWidget(button, 1, i)
             button.clicked.connect(lambda checked=False,b=button:self.change(b))
-        layout.addWidget(self.status,3,0,1,5)
-        self.python = QLineEdit()
-        self.python.setReadOnly(True)
-        self.python.setPlaceholderText(tr('Use AR_SLEAP_PYTHON or current environment'))
-        self.python.setText(str(window.settings.value('inference/sleap_python','')))
-        self.browse = CompactTextButton(tr('SLEAP Python'))
-        self.browse.clicked.connect(self.select_python)
-        layout.addWidget(self.browse,4,0)
-        layout.addWidget(self.python,4,1,1,4)
-        self.arenas = QCheckBox(tr('Upper / lower IDs'))
         self.load = CompactTextButton(tr('Import poses'))
-        self.load.clicked.connect(self.import_poses)
-        self.report = QLabel()
-        self.report.setWordWrap(True)
-        layout.addWidget(self.load,5,0)
-        layout.addWidget(self.arenas,5,1)
-        layout.addWidget(self.report,5,2,1,3)
+        self.load.clicked.connect(self.open_import)
         self.issue = QComboBox()
         for key,label in [('','All pose flags'),('missing_point','Missing point'),('short_axis','Short axis'),
                           ('turn','Abrupt turn'),('multiple','Multiple candidates'),('reselected','Reselected'),
                           ('interpolated','Interpolated')]:
-            self.issue.addItem(tr(label),key)
+            self.issue.add_translated_item(tr(label),key)
         self.previous = CompactTextButton(tr('Previous flag'))
         self.next = CompactTextButton(tr('Next flag'))
         self.previous.clicked.connect(lambda:self.jump(False))
         self.next.clicked.connect(lambda:self.jump(True))
-        layout.addWidget(self.issue,6,0,1,2)
-        layout.addWidget(self.previous,6,2)
-        layout.addWidget(self.next,6,3)
+        layout.addWidget(self.issue,2,0,1,2)
+        layout.addWidget(self.previous,2,2)
+        layout.addWidget(self.next,2,3)
         self.style_btn = CompactTextButton(tr('Style'))
         self.style_btn.setEnabled(False)
         self.style_btn.clicked.connect(self.edit_style)
-        layout.addWidget(self.style_btn,6,4)
-        layout.setRowStretch(7,1)
-        self.instance.currentIndexChanged.connect(self.sync_nodes)
+        layout.addWidget(self.style_btn,2,4)
+        self.setToolTip(tr('Pause to drag points. Display controls are in Display → Pose.'))
+        self.instance.currentIndexChanged.connect(self.select_instance)
         self.node.currentIndexChanged.connect(self.describe)
         window.canvas.installEventFilter(self)
+
+    def profiles(self):
+        metadata = self.w.session.metadata
+        if self.previewing() and getattr(self.w.inference_ui.lab, 'metadata', None):
+            metadata = self.w.inference_ui.lab.metadata
+        return profiles_for(self.w, metadata)
+
+    def labels(self, pose, field='labels'):
+        return pose_overlay.labels(pose, self.profiles(), field)
+
+    def open_definitions(self, checked=False, *, model=False):
+        if model:
+            names = self.w.inference_ui.model_info.get('pose_names', {})
+        else:
+            names = {}
+            for row in self.display_rows():
+                pose = decode(row.get('pose_json'))
+                if pose:
+                    names[tuple(pose['nodes'])] = list(pose['nodes'])
+            if not names:
+                metadata = self.w.session.metadata
+                names = (metadata.get('raw_metadata') or metadata).get('pose_names') or {}
+        if not names:
+            self.w.statusBar().showMessage(tr('Open a pose result or use File → Import poses.'), 5000)
+            return
+        self.names_dialog = PointNamesDialog(self, names, model=model)
+        self.names_dialog.open()
+
+    def default_links(self, pose):
+        return pose_overlay.default_links(pose, self.profiles())
+
+    def links_for(self, pose):
+        profiles = self.profiles()
+        return self.layouts.get(pose_overlay.layout_key(pose, profiles)) or pose_overlay.default_links(pose, profiles)
+
+    def save_links(self, pose, edges, arrow):
+        key = pose_overlay.layout_key(pose, self.profiles())
+        if (edges, arrow) == self.default_links(pose):
+            self.w.settings.remove(key)
+            self.layouts.pop(key, None)
+        else:
+            self.w.settings.setValue(key, json.dumps(dict(edges=edges, arrow=arrow), ensure_ascii=False))
+            self.layouts[key] = (edges, arrow)
+        self.w.settings.sync()
+        self.w.canvas.update()
+
+    def open_links(self):
+        rows = list(self.display_rows())
+        rows.sort(key=lambda row: row.get('_review_uid') != self.w.active_uid)
+        for row in rows:
+            pose = decode(row.get('pose_json'))
+            if len(pose.get('nodes', {})) >= 2:
+                self.links_dialog = PoseLinksDialog(self, pose)
+                self.links_dialog.open()
+                return
+        self.w.statusBar().showMessage(tr('Choose a frame with at least two named points.'), 5000)
 
     def set_display(self, key, checked):
         self.w.settings.setValue(key,checked)
@@ -111,9 +183,22 @@ class PosePanel(QScrollArea):
             painter.end()
         self.style_btn.setIcon(QIcon(icon))
 
+    def edit_arrow(self):
+        from ui.marker_types import MarkerStyleDialog
+        dialog = self.arrow_dialog = MarkerStyleDialog('direction', self.arrow_style, self.w)
+        dialog.setWindowTitle(tr('Arrow style'))
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+
+        def save():
+            self.arrow_style = direction_style(self.w.settings, dialog.style_values)
+            self.w.settings.sync()
+            self.w.canvas.update()
+        dialog.accepted.connect(save)
+        dialog.open()
+
     def edit_style(self):
         from ui.marker_types import MarkerStyleDialog
-        name = self.node.currentText()
+        name = self.point_roles.get(self.node.currentData())
         if not name:
             return
         dialog = self.style_dialog = MarkerStyleDialog('coordinate',self.styles[name],self)
@@ -122,7 +207,7 @@ class PosePanel(QScrollArea):
         def save():
             self.styles[name] = write_style(self.w.settings,name,dialog.style_values)
             self.w.settings.sync()
-            self.show_style(self.node.currentText())
+            self.show_style(self.point_roles.get(self.node.currentData()))
             self.w.canvas.update()
         dialog.accepted.connect(save)
         dialog.open()
@@ -139,25 +224,69 @@ class PosePanel(QScrollArea):
             if not candidates.empty:
                 self.w.seek_frame(int(candidates.min() if forward else candidates.max()),preserve_playback=False)
                 return
-        self.status.setText(tr('No further pose flags.'))
+        self.w.statusBar().showMessage(tr('No further pose flags.'), 5000)
 
     def previewing(self):
         lab = getattr(getattr(self.w, 'inference_ui', None), 'lab', None)
         return ((lab and lab.active()) or getattr(self.w,'_raw_preview_cache',None)
                 or getattr(self.w,'temporary_inference_rows_by_frame', None))
 
+    def open_import(self):
+        if not hasattr(self, 'import_dialog'):
+            dialog = self.import_dialog = QDialog(self.w)
+            dialog.setWindowTitle(tr('Import poses'))
+            grid = QGridLayout(dialog)
+            prompt = QLabel(tr('Import results for the open video into a new SQLite file.'))
+            prompt.setWordWrap(True)
+            grid.addWidget(prompt, 0, 0, 1, 2)
+            self.source = QLineEdit()
+            self.output = QLineEdit()
+            self.source.setPlaceholderText(tr('Select 000000.npz, predictions.csv or SLP'))
+            self.output.setPlaceholderText(tr('Create a new result'))
+            self.pick_source = CompactTextButton(tr('Select'))
+            self.pick_output = CompactTextButton(tr('Save as'))
+            self.pick_source.clicked.connect(self.choose_source)
+            self.pick_output.clicked.connect(self.choose_output)
+            grid.addWidget(self.source, 1, 0)
+            grid.addWidget(self.pick_source, 1, 1)
+            grid.addWidget(self.output, 2, 0)
+            grid.addWidget(self.pick_output, 2, 1)
+            self.arenas = QCheckBox(tr('Upper / lower IDs'))
+            self.arenas.setToolTip(tr('For two separate arenas, assign IDs by image half.'))
+            self.convert = CompactTextButton(tr('Import'))
+            self.convert.clicked.connect(self.import_poses)
+            self.report = QLabel()
+            self.report.setWordWrap(True)
+            self.report.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            grid.addWidget(self.arenas, 3, 0)
+            grid.addWidget(self.convert, 3, 1)
+            grid.addWidget(self.report, 4, 0, 1, 2)
+            dialog.resize(480, dialog.sizeHint().height())
+        if self.convert.isEnabled():
+            self.report.setText('')
+        self.import_dialog.open()
+
+    def choose_source(self):
+        source, _ = QFileDialog.getOpenFileName(self.import_dialog, tr('Import poses'), self.source.text(),
+                                                'Pose (*.npz *.csv *.slp)')
+        if source:
+            self.source.setText(source)
+            self.output.setText(str(Path(source).with_suffix('.sqlite')))
+
+    def choose_output(self):
+        output, _ = QFileDialog.getSaveFileName(self.import_dialog, tr('Create a new result'),
+                                                self.output.text(), 'SQLite (*.sqlite)')
+        if output:
+            self.output.setText(output)
+
     def import_poses(self):
         video = self.w.session.video_path
         if not video or not Path(video).is_file():
             self.report.setText(tr('Open a video first.'))
             return
-        source,_ = QFileDialog.getOpenFileName(self,tr('Select 000000.npz, predictions.csv or SLP'),'',
-                                               'Pose (*.npz *.csv *.slp)')
-        if not source:
-            return
-        output,_ = QFileDialog.getSaveFileName(self,tr('Create a new result'),str(Path(source).with_suffix('.sqlite')),
-                                               'SQLite (*.sqlite)')
-        if not output:
+        source, output = self.source.text().strip(), self.output.text().strip()
+        if not Path(source).is_file():
+            self.report.setText(tr('Select 000000.npz, predictions.csv or SLP'))
             return
         if Path(output).exists():
             self.report.setText(tr('Choose a new filename.'))
@@ -167,12 +296,8 @@ class PosePanel(QScrollArea):
         except ValueError as exc:
             self.report.setText(str(exc))
             return
-        env = QProcessEnvironment.systemEnvironment()
-        if self.python.text():
-            env.insert('AR_SLEAP_PYTHON',self.python.text())
         proc = QProcess(self)
-        proc.setProcessEnvironment(env)
-        self.load.setEnabled(False)
+        self.convert.setEnabled(False)
         self.report.setText(tr('Importing poses…'))
         from ui.reviewer_workflows import job_start, job_end
         job = job_start(self.w,'pose_import',proc.kill,output)
@@ -185,19 +310,12 @@ class PosePanel(QScrollArea):
                 status = 'cancelled' if job.get('status')=='cancel_requested' else 'failed'
                 job_end(self.w,job,status)
                 self.report.setText(message.decode('utf8','replace')[-500:] or proc.errorString())
-            self.load.setEnabled(True)
+            self.convert.setEnabled(True)
             proc.deleteLater()
         proc.errorOccurred.connect(lambda error: finish(1) if error==QProcess.FailedToStart else None)
         proc.finished.connect(finish)
         proc.start(program,[*args,'--video',str(video),'--import-pose',source,'--pose-output',output]
                    + (['--two-arenas'] if self.arenas.isChecked() else []))
-
-    def select_python(self):
-        path,_ = QFileDialog.getOpenFileName(self,tr('Select trusted SLEAP Python'),self.python.text(),
-                                            'Python (python.exe python3 python)')
-        if path:
-            self.python.setText(path)
-            self.w.settings.setValue('inference/sleap_python',path)
 
     def showEvent(self,event):
         super().showEvent(event)
@@ -222,58 +340,89 @@ class PosePanel(QScrollArea):
         old = self.instance.currentData()
         self.instance.blockSignals(True)
         self.instance.clear()
+        active = self.w.active_track_id
+        selected = self.w.active_uid
+        match = -1
         if 'pose_json' in self.w.session.working_df:
             for row in self.w.session.frame_rows(self.w.current_frame).to_dict('records'):
                 if decode(row.get('pose_json')):
-                    self.instance.addItem(f"{row['class']}  #{row['track_id']}", str(row['_review_uid']))
-        self.instance.setCurrentIndex(max(0,self.instance.findData(old)))
+                    uid = str(row['_review_uid'])
+                    if uid == selected or (match < 0 and active is not None and safe_int(row['track_id'], None) == active):
+                        match = self.instance.count()
+                    self.instance.addItem(f"{row['class']}  #{row['track_id']}", uid)
+        if match < 0 and active is None:
+            match = max(0, self.instance.findData(old))
+        self.instance.setCurrentIndex(match)
         self.instance.blockSignals(False)
+        self.sync_nodes()
+
+    def select_instance(self, *_):
+        uid = self.instance.currentData()
+        if uid and uid != self.w.active_uid and not self.previewing():
+            self.w.select_uid(uid)
         self.sync_nodes()
 
     def sync_nodes(self,*_):
         row = self.current()
-        old = self.node.currentText()
+        old = self.node.currentData()
         self.node.clear()
+        self.point_roles = {}
         if row is not None:
-            nodes = decode(row['pose_json'])['nodes']
-            self.ensure_styles(nodes)
-            self.node.addItems(list(nodes))
-            self.node.setCurrentIndex(max(0,self.node.findText(old)))
+            pose = decode(row['pose_json'])
+            self.point_roles = self.labels(pose, 'roles')
+            self.ensure_styles(self.point_roles.values())
+            for key, label in self.labels(pose).items():
+                self.node.addItem(label, key)
+            self.node.setCurrentIndex(max(0, self.node.findData(old)))
         self.describe()
 
     def describe(self,*_):
         row = self.current()
-        node = self.node.currentText()
-        self.show_style(node)
-        text = tr('Open a pose result. Select a point or drag it on the paused image.')
+        node = self.node.currentData()
+        self.show_style(self.point_roles.get(node))
+        text = tr('Open a pose result or use File → Import poses.')
+        data = {}
+        self.swap.setEnabled(bool(row is not None and len(decode(row['pose_json'])['nodes']) >= 2))
+        for button in (self.remove, self.occlude, self.restore, self.lock):
+            button.setEnabled(bool(node))
         if row is not None and node:
             data = decode(row['pose_json'])['nodes'][node]
-            text = f"{node}   {data['origin']} · {data['state']}    {data['x']}, {data['y']}"
+            xy = '' if data['x'] is None else f"   {data['x']:.1f}, {data['y']:.1f}"
+            text = tr('{point} · {origin} · {state}{xy}', point=node, origin=tr(data['origin']),
+                      state=tr(data['state']), xy=xy)
+            if data.get('score') is not None:
+                text += f" · {data['score']:.3f}"
             flag = row.get('pose_review')
             if isinstance(flag,str) and flag:
                 text += ' · '+flag
             if data.get('locked'):
                 text += '   '+tr('Locked')
-        self.status.setText(text)
+        self.node.setToolTip(text)
+        self.lock.setText(tr('Unlock') if data.get('locked') else tr('Lock'))
 
     def change(self, action, target=None):
         row = self.current()
-        key = self.node.currentText()
+        key = self.node.currentData()
         if self.previewing():
-            self.status.setText(tr('Load the result before editing points.'))
+            self.w.statusBar().showMessage(tr('Load the result before editing points.'), 5000)
             return
         if row is None or not key or self.w.playback_is_running():
             return
-        actions = {self.edit:'place',self.move:'move',self.lock:'lock',self.swap:'swap',
+        if action is self.swap:
+            self.swap_dialog = SwapPointsDialog(self, row)
+            self.swap_dialog.open()
+            return
+        actions = {self.edit:'place',self.move:'move',self.lock:'lock',
                    self.remove:'remove',self.occlude:'occlude',self.restore:'restore'}
-        args = dict(uid=str(row['_review_uid']),node=key,action=actions[action])
-        if target is not None:
-            args.update(x=target[0],y=target[1])
-        api = self.w.reviewer_api
+        coords = dict(x=target[0], y=target[1]) if target is not None else {}
+        self.submit(str(row['_review_uid']), key, actions[action], self.w.reviewer_api.revision(), **coords)
+
+    def submit(self, uid, node, action, revision, **args):
         try:
-            api.call('edit',kind='pose',revision=api.revision(),allow_actions=True,**args)
+            self.w.reviewer_api.call('edit', kind='pose', revision=revision, allow_actions=True,
+                                     uid=uid, node=node, action=action, **args)
         except (ValueError,RuntimeError) as exc:
-            self.status.setText(tr(str(exc)))
+            self.w.statusBar().showMessage(tr(str(exc)), 5000)
             return
         self.refresh()
         self.w.canvas.update()
@@ -302,60 +451,58 @@ class PosePanel(QScrollArea):
                         hits.append(((pixel(obj,*pt)-event.position()).manhattanLength(), str(row['_review_uid']), name))
             if hits and min(hits)[0]<16:
                 _,uid,name = min(hits)
-                self.instance.setCurrentIndex(self.instance.findData(uid))
-                self.node.setCurrentText(name)
-            self.drag = (self.w.session,self.w.current_frame,self.instance.currentData(),self.node.currentText())
+                if uid == self.instance.currentData():
+                    self.select_instance()
+                else:
+                    self.instance.setCurrentIndex(self.instance.findData(uid))
+                self.node.setCurrentIndex(self.node.findData(name))
+            self.drag = (self.w.session,self.w.current_frame,self.instance.currentData(),self.node.currentData())
         else:
-            if self.drag == (self.w.session,self.w.current_frame,self.instance.currentData(),self.node.currentText()):
+            if self.drag == (self.w.session,self.w.current_frame,self.instance.currentData(),self.node.currentData()):
                 self.change(self.move if self.move.isChecked() else self.edit, target)
             self.drag = None
         return True
 
-    def paint(self,painter):
+    def display_rows(self):
         w = self.w
         if self.previewing():
-            rows = w.inference_preview_rows(w.current_frame)
-        elif 'pose_json' in w.session.working_df:
-            rows = w.session.frame_rows(w.current_frame,drawable_only=True).to_dict('records')
-        else:
-            return
-        for row in rows:
+            return w.inference_preview_rows(w.current_frame)
+        if 'pose_json' in w.session.working_df:
+            return w.session.frame_rows(w.current_frame,drawable_only=True).to_dict('records')
+        return ()
+
+    def display_options(self, profiles):
+        checks = {k: getattr(self, k).isChecked() for k in ('points', 'edges', 'names', 'scores', 'arrow')}
+        return dict(checks, layouts=self.layouts, profiles=profiles, styles=self.styles, arrow_style=self.arrow_style)
+
+    def export_options(self):
+        from urllib.parse import unquote
+        if 'pose_json' not in self.w.session.working_df or not any(
+                c.isChecked() for c in (self.points, self.edges, self.names, self.scores, self.arrow)):
+            return None
+        # Freeze independent values. The export process never reads GUI settings or preview state.
+        from copy import deepcopy
+        self.ensure_styles({unquote(k.split('/')[1]) for k in self.w.settings.allKeys()
+                            if k.startswith('pose_styles/') and k.count('/') == 2})
+        return deepcopy(self.display_options(profiles_for(self.w, self.w.session.metadata)))
+
+    def paint(self,painter):
+        w = self.w
+        options = None
+        for row in self.display_rows():
             pose = decode(row.get('pose_json'))
             if not pose:
                 continue
-            points = {k:pixel(w.canvas,*xy) for k in pose['nodes'] if (xy:=point(pose,k))}
-            if self.edges.isChecked():
-                painter.setPen(QPen(QColor('#ecf1f8'),2))
-                for a,b in pose['edges']:
-                    if a in points and b in points:
-                        painter.drawLine(points[a],points[b])
-            if self.arrow.isChecked() and {'head','thorax'} <= points.keys() and str(row.get('pose_review'))!='short_axis':
-                start,tip = points['thorax'],points['head']
-                v = tip-start
-                length = (v.x()**2+v.y()**2)**.5
-                if length>1:
-                    unit = v/length
-                    normal = QPointF(-unit.y(),unit.x())
-                    end = tip+unit*10
-                    painter.setPen(QPen(QColor('#ffdc45'),2))
-                    painter.drawLine(start,end)
-                    for sign in (-1,1):
-                        painter.drawLine(end,end-unit*7+normal*(sign*4))
-            self.ensure_styles(pose['nodes'])
-            for name,pos in points.items():
-                data = pose['nodes'][name]
-                style = self.styles[name]
-                if self.points.isChecked():
-                    draw_coordinate_marker(painter,pos,style)
-                    if data['origin'] in ('manual','interpolated'):
-                        line = Qt.SolidLine if data['origin']=='manual' else Qt.DashLine
-                        painter.setPen(QPen(Qt.white,1,line))
+            if options is None:
+                options = self.display_options(self.profiles())
+            self.ensure_styles(pose_overlay.labels(pose, options['profiles'], 'roles').values())
+            pose_overlay.draw_pose(painter, pose, row.get('pose_review'), lambda x,y: pixel(w.canvas,x,y), options)
+            if self.highlight and str(row.get('_review_uid')) == self.highlight[0]:
+                for tag, name, color in zip('AB', self.highlight[1:], ('#ffce3c', '#3ddcff')):
+                    node = pose['nodes'].get(name)
+                    if node and node['x'] is not None:
+                        pos = pixel(w.canvas, node['x'], node['y'])
                         painter.setBrush(Qt.NoBrush)
-                        radius = (style['size']+style['outline'])/2+2
-                        painter.drawEllipse(pos,radius,radius)
-                label = name if self.names.isChecked() else ''
-                if self.scores.isChecked() and data['score'] is not None:
-                    label += f" {data['score']:.2f}"
-                if label:
-                    painter.setPen(QColor(style['fill']))
-                    painter.drawText(pos+QPointF(style['size']/2+3,-5),label)
+                        painter.setPen(QPen(QColor(color), 2))
+                        painter.drawEllipse(pos, 11, 11)
+                        painter.drawText(pos + QPointF(-5, -15), tag)

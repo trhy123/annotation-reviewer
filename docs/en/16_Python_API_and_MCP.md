@@ -128,7 +128,9 @@ Read `pose_json` and `_review_uid` from `annotations`. Use the latest revision f
 
 Use `project(section="roi")` for the current region. Reveal `roi.geometry` via `control`, supply a complete `annotation-reviewer.roi` v1 JSON string, click `roi.apply` and read it back. Alternatively use `roi.draw` with `canvas` gestures. File dialogs require local selection. Check `jobs` for arena fitting and import status.
 
-Select a point in Inference → Pose and click Style. Use project(section="pose_styles") to inspect loaded styles. Open pose.style_btn via control and discover symbol, fill, size, border and outline under pose.style.fields. Confirm to reuse the style for the same node name across models.
+For a swap use `edit(kind="pose", uid=uid, node="left_tip", action="swap", other_node="right_tip", revision=revision)`. Supply original keys from `pose_json.nodes`. Both points must be unlocked on one instance and at least one must have coordinates. Raw candidates and skeleton links stay intact.
+
+Choose a point in Edit → Pose and click Style. Inspect `project(section="pose_styles")` and `project(section="pose_profiles")`. Discover `pose.style_btn`, `pose.definitions`, `pose.links` and `pose.arrow_btn` via `controls`. Use `control` with `cell_control` on `pose.setup.table` to edit roles and display names. Rows and columns start at zero. The model key is read-only. Apply via `pose.setup.save`. After drawing with `roi.snap`, use `roi.cycle`, `roi.use` or `roi.discard` when candidates appear.
 
 ## 16.7 In-process calls
 

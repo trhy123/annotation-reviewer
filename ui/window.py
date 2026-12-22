@@ -817,7 +817,7 @@ class MainWindow(
         self.region_panel = RegionPanel(self)
         self.pose_panel = PosePanel(self)
         self.calibrate_tab_widget.addTab(self.region_panel, tr("ROI"))
-        self.inference_tabs.addTab(self.pose_panel, tr("Pose"))
+        self.edit_tabs.insertTab(1, self.pose_panel, tr("Pose"))
         self.canvas.region_panel = self.region_panel
         self.canvas.pose_panel = self.pose_panel
         self.calibrate_tab_widget.setCornerWidget(self.scale_review_header, Qt.Corner.TopRightCorner)
