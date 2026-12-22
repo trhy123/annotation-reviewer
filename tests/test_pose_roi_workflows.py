@@ -26,6 +26,62 @@ class PoseWorkflowTests(unittest.TestCase):
     setUpClass = fixtures.ReviewerTests.__dict__['setUpClass']
     setUp = fixtures.ReviewerTests.setUp
 
+    def test_named_styles_survive_reopen_and_do_not_edit_class_or_coordinates(self):
+        import test_settings_roundtrip
+        from PySide6.QtWidgets import QDialogButtonBox
+        from PySide6.QtGui import QImage,QPainter
+        from ui.region_panel import pixel
+        w = self.w
+        s = w.session
+        s.base_df = s.base_df.assign(pose_json=pose())
+        s.rebuild()
+        w.show()
+        self.app.processEvents()
+        api = w.reviewer_api
+        def control(name,verb='click',value=None):
+            api.call('control',name=name,verb=verb,value=value,allow_actions=True,revision=api.revision())
+            self.app.processEvents()
+        control('pose.style_btn','reveal')
+        original = w.settings.value('classes/0')
+        before = s.working_df.copy()
+        control('pose.style_btn')
+        changes = dict(symbol='■',fill='#de13cc',size='14',outline='2',border='#112233')
+        for key,value in changes.items():
+            control('pose.style.fields.'+key,'text',value)
+        buttons = w.pose_panel.style_dialog.findChild(QDialogButtonBox)
+        buttons.button(QDialogButtonBox.Ok).click()
+        self.app.processEvents()
+        current = api.call('project',section='pose_styles')['pose_styles']
+        self.assertEqual(current['head'],dict(changes,size=14.,outline=2.))
+        self.assertNotEqual(current['thorax']['fill'],changes['fill'])
+        self.assertTrue(before.equals(s.working_df))
+        image = QImage(w.canvas.size(),QImage.Format_RGB32)
+        image.fill(0)
+        painter = QPainter(image)
+        try:
+            w.pose_panel.paint(painter)
+        finally:
+            painter.end()
+        pos = pixel(w.canvas,75,20).toPoint()
+        self.assertEqual(image.pixelColor(pos).name(),changes['fill'])
+        control('pose.style_btn')
+        control('pose.style.fields.fill','text','#000000')
+        w.pose_panel.style_dialog.reject()
+        control('pose.scores','check',True)
+        w.settings.sync()
+        path = Path(w.settings.fileName())
+        text = path.read_text(encoding='utf-8-sig')
+        self.assertLess(text.index('[classes]'),text.index('[pose_styles]'))
+        self.assertLess(text.index('[pose_styles]'),text.index('[id_groups]'))
+        with test_settings_roundtrip.SettingsRoundtripTests.window(self,path) as other:
+            panel = other.pose_panel
+            panel.ensure_styles(['abdomen','head','thorax','extra/key'])
+            self.assertEqual(panel.styles['head'],current['head'])
+            self.assertEqual(panel.styles['thorax'],current['thorax'])
+            self.assertTrue(panel.scores.isChecked())
+            self.assertEqual(other.settings.value('classes/0'),original)
+            self.assertFalse(other.settings.contains('pose_styles/extra/key/symbol'))
+
     def test_roi_configuration_and_deferred_fit_obey_project_revision(self):
         w = self.w
         api = w.reviewer_api

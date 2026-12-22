@@ -183,11 +183,12 @@ class ReviewerAPI(QObject, WorkflowActions):
         return state
 
     def _project(self, section: str = ''):
-        """Read project metadata. Optional section: points, events, event_types, scale, scale_draft, camera, timeline, roi."""
+        """Read project metadata. Optional section: points, events, event_types, scale, scale_draft, camera, timeline, roi, pose_styles."""
         self._check_ready()
         w = self.parent()
         sections = dict(points=w.compact_session_metadata, events=w.compact_session_events,
                         event_types=w.event_type_map,
+                        pose_styles=lambda: w.pose_panel.styles,
                         roi=lambda: w.region_panel.for_video(w.session.video_path),
                         scale=w.compact_scale_calibration, camera=w.compact_camera_state,
                         timeline=lambda: timeline_for_save(w))

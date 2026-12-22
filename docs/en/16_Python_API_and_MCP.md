@@ -128,6 +128,8 @@ Read `pose_json` and `_review_uid` from `annotations`. Use the latest revision f
 
 Use `project(section="roi")` for the current region. Reveal `roi.geometry` via `control`, supply a complete `annotation-reviewer.roi` v1 JSON string, click `roi.apply` and read it back. Alternatively use `roi.draw` with `canvas` gestures. File dialogs require local selection. Check `jobs` for arena fitting and import status.
 
+Select a point in Inference → Pose and click Style. Use project(section="pose_styles") to inspect loaded styles. Open pose.style_btn via control and discover symbol, fill, size, border and outline under pose.style.fields. Confirm to reuse the style for the same node name across models.
+
 ## 16.7 In-process calls
 
 Given an existing main window, read working state on the GUI thread.

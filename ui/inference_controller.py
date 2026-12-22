@@ -270,6 +270,9 @@ class InferenceUIController(QObject):
                     pass
             if selected_path() == path:
                 self.model_info = payload
+                if payload.get('pose_names') and getattr(self.main,'pose_panel',None):
+                    for names in payload['pose_names'].values():
+                        self.main.pose_panel.ensure_styles(names)
                 error = failure or payload.get('error')
                 if not payload and not error:
                     error = bytes(process.readAllStandardError()).decode('utf-8', errors='replace').strip() or help_message('model.no_metadata')

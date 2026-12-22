@@ -442,6 +442,8 @@ Choose workers from measured peak memory and available cores. The example uses s
 
 Read source pixels, state, origin and score per point in `pose_json.nodes`. Missing coordinates and unavailable scores are null. For a thorax-to-head heading use atan2(thorax y − head y, head x − thorax x) and exclude missing or foreshortened axes. Report sensitivity to excluding points with origin `interpolated` in freezing analyses. Keep `inference_roi` with the sampling criteria and distinguish derived SLP boxes from predicted detection boxes.
 
+Colors, symbols and outlines live in the local settings.ini. Solid white rings mark manual points and dashed rings mark interpolated ones. Read origin for analysis.
+
 ## 17.6 Validate and document the method
 
 1. **Check trajectories by hand.** Verify formulas and boundary cases with straight motion, stationary positions, a return trip, missing frames, and a boundary crossing. After filling one internal missing frame in `demo_gap`, the observed duration is 0.7 s, the path length is 28 px, and mean speed is 40 px/s. An isolated position at the end helps locate the target and contributes no duration without an adjacent valid interval.

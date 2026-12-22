@@ -80,6 +80,7 @@ def discover(window):
     for prefix, obj in (('tracking', window.tracking_controller.panel),
                         ('roi', getattr(window, 'region_panel', None)),
                         ('pose', getattr(window, 'pose_panel', None)),
+                        ('pose.style', getattr(getattr(window,'pose_panel',None),'style_dialog',None)),
                         ('trajectory', window.trajectory_panel),
                         ('filter.rows', window.filter_rows_editor), ('filter.ids', window.filter_ids_editor),
                         ('script', window.script_dialog),

@@ -81,4 +81,8 @@ def read_model_metadata(path):
     if path.suffix.lower() != '.pt':
         raise ValueError('Training metadata is available for trusted Ultralytics .pt checkpoints only.')
     model = YOLO(str(path))
-    return {**checkpoint_metadata(model.ckpt or {}, model.model), 'task': getattr(model, 'task', None)}
+    result = {**checkpoint_metadata(model.ckpt or {}, model.model), 'task': getattr(model, 'task', None)}
+    if result['task']=='pose':
+        from core.pose import names_for
+        result['pose_names'] = names_for(model)
+    return result

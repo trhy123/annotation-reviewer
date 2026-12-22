@@ -1,12 +1,14 @@
 """Pose overlay and single-instance edits through the normal Reviewer command path."""
 from pathlib import Path
 from PySide6.QtCore import QEvent, Qt, QPointF, QProcess, QProcessEnvironment
-from PySide6.QtGui import QColor, QPen
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QFileDialog, QGridLayout, QScrollArea, QWidget
 from app.i18n import tr
 from core.pose import decode, point
 from ui.widgets import QCheckBox, QComboBox, QLabel, QLineEdit, CompactTextButton
 from ui.region_panel import pixel
+from ui.pose_styles import point_style, write_style
+from rendering.marker_symbols import draw_coordinate_marker
 
 
 class PosePanel(QScrollArea):
@@ -14,6 +16,7 @@ class PosePanel(QScrollArea):
         super().__init__()
         self.w = window
         self.drag = None
+        self.styles = {}
         self.setWidgetResizable(True)
         panel = QWidget()
         self.setWidget(panel)
@@ -25,9 +28,11 @@ class PosePanel(QScrollArea):
         self.arrow = QCheckBox(tr('Thorax to head'))
         self.names = QCheckBox(tr('Point names'))
         self.scores = QCheckBox(tr('Point scores'))
-        for i, check in enumerate((self.points,self.edges,self.arrow,self.names,self.scores)):
-            check.setChecked(i<3)
-            check.toggled.connect(lambda: window.canvas.update())
+        for i, name in enumerate(('points','edges','arrow','names','scores')):
+            check = getattr(self,name)
+            key = 'pose_display/'+name
+            check.setChecked(window.settings.value(key,i<3,type=bool))
+            check.toggled.connect(lambda checked,k=key: self.set_display(k,checked))
             layout.addWidget(check,0,i)
         self.instance = QComboBox()
         self.node = QComboBox()
@@ -76,10 +81,51 @@ class PosePanel(QScrollArea):
         layout.addWidget(self.issue,6,0,1,2)
         layout.addWidget(self.previous,6,2)
         layout.addWidget(self.next,6,3)
+        self.style_btn = CompactTextButton(tr('Style'))
+        self.style_btn.setEnabled(False)
+        self.style_btn.clicked.connect(self.edit_style)
+        layout.addWidget(self.style_btn,6,4)
         layout.setRowStretch(7,1)
         self.instance.currentIndexChanged.connect(self.sync_nodes)
         self.node.currentIndexChanged.connect(self.describe)
         window.canvas.installEventFilter(self)
+
+    def set_display(self, key, checked):
+        self.w.settings.setValue(key,checked)
+        self.w.canvas.update()
+
+    def ensure_styles(self, names):
+        for name in names:
+            if name not in self.styles:
+                self.styles[name] = point_style(self.w.settings,name)
+
+    def show_style(self, name):
+        self.style_btn.setEnabled(bool(name))
+        icon = QPixmap(18,18)
+        icon.fill(Qt.transparent)
+        if name:
+            self.ensure_styles([name])
+            painter = QPainter(icon)
+            painter.setRenderHint(QPainter.Antialiasing)
+            draw_coordinate_marker(painter,QPointF(9,9),dict(self.styles[name],size=13))
+            painter.end()
+        self.style_btn.setIcon(QIcon(icon))
+
+    def edit_style(self):
+        from ui.marker_types import MarkerStyleDialog
+        name = self.node.currentText()
+        if not name:
+            return
+        dialog = self.style_dialog = MarkerStyleDialog('coordinate',self.styles[name],self)
+        dialog.setWindowTitle(tr('Style')+' · '+name)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        def save():
+            self.styles[name] = write_style(self.w.settings,name,dialog.style_values)
+            self.w.settings.sync()
+            self.show_style(self.node.currentText())
+            self.w.canvas.update()
+        dialog.accepted.connect(save)
+        dialog.open()
 
     def jump(self, forward):
         rows = self.w.session.working_df
@@ -189,13 +235,16 @@ class PosePanel(QScrollArea):
         old = self.node.currentText()
         self.node.clear()
         if row is not None:
-            self.node.addItems(list(decode(row['pose_json'])['nodes']))
+            nodes = decode(row['pose_json'])['nodes']
+            self.ensure_styles(nodes)
+            self.node.addItems(list(nodes))
             self.node.setCurrentIndex(max(0,self.node.findText(old)))
         self.describe()
 
     def describe(self,*_):
         row = self.current()
         node = self.node.currentText()
+        self.show_style(node)
         text = tr('Open a pose result. Select a point or drag it on the paused image.')
         if row is not None and node:
             data = decode(row['pose_json'])['nodes'][node]
@@ -292,19 +341,21 @@ class PosePanel(QScrollArea):
                     painter.drawLine(start,end)
                     for sign in (-1,1):
                         painter.drawLine(end,end-unit*7+normal*(sign*4))
-            for i,(name,pos) in enumerate(points.items()):
+            self.ensure_styles(pose['nodes'])
+            for name,pos in points.items():
                 data = pose['nodes'][name]
-                color = QColor.fromHsv((i*109)%360,200,255)
-                painter.setPen(QPen(color,2))
+                style = self.styles[name]
                 if self.points.isChecked():
-                    painter.setBrush(Qt.NoBrush if data['origin']=='interpolated' else color)
-                    if data['origin']=='manual':
-                        from PySide6.QtCore import QRectF
-                        painter.drawRect(QRectF(pos.x()-3,pos.y()-3,6,6))
-                    else:
-                        painter.drawEllipse(pos,3,3)
+                    draw_coordinate_marker(painter,pos,style)
+                    if data['origin'] in ('manual','interpolated'):
+                        line = Qt.SolidLine if data['origin']=='manual' else Qt.DashLine
+                        painter.setPen(QPen(Qt.white,1,line))
+                        painter.setBrush(Qt.NoBrush)
+                        radius = (style['size']+style['outline'])/2+2
+                        painter.drawEllipse(pos,radius,radius)
                 label = name if self.names.isChecked() else ''
                 if self.scores.isChecked() and data['score'] is not None:
                     label += f" {data['score']:.2f}"
                 if label:
-                    painter.drawText(pos+QPointF(5,-5),label)
+                    painter.setPen(QColor(style['fill']))
+                    painter.drawText(pos+QPointF(style['size']/2+3,-5),label)

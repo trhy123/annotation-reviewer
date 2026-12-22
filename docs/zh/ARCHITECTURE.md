@@ -300,6 +300,8 @@ Raw 缓存是已完成上游筛选的观测，不是原始网络张量。Conf fl
 
 #### 姿态与共享 ROI
 
+关键点样式采用 settings.ini 中独立的 [pose_styles] 分组，按原始点名称保存，显示开关存入 [pose_display]。复用 MarkerStyleDialog、clean_marker_style 和 draw_coordinate_marker。类别和编号映射独立。
+
 - `core/pose.py` 以原始解码像素保存 `pose_json`。框和姿态以同一帧、同一原始候选序号配对。原始缓存复用 `raw_edit_attributes`，校对结果使用 `reviewed_detections` 扩展列。旧 Detection 文件无需补列。
 - `Inference → Pose` 复用 `control`、`canvas`、单实例 `update_box`、撤销和脚本回放。点位和框可分开移动。胸到头的方向由点位实时计算。只选择可信的模型及 SLEAP Python 环境。两阶段模型选择同一父目录下的 `centroid/best.ckpt` 或 `centered_instance/best.ckpt`，两个目录都须带训练配置。
 - 在打开视频后用导入姿态创建独立 SQLite。选择连续分块的首个 `000000.npz`、三点 `predictions.csv` 或单视频 SLP。导入前核对视频，只有上下各一只时才启用上下装置分配 ID。导入不运行推理。CSV 只能保留导出时留下的候选。

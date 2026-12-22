@@ -128,6 +128,8 @@ print(after["rows"][0]["x"])
 
 `project(section="roi")` 返回当前区域。用 `control` 找到并显示 `roi.geometry`，将完整 `annotation-reviewer.roi` v1 JSON 字符串写入该字段，点击 `roi.apply` 后再次读取。也可打开 `roi.draw` 并发送 `canvas` 手势。原生文件对话框保留人工选择。双圆拟合与导入进度可通过 `jobs` 核对。
 
+在 Inference → Pose 中选中关键点并点击“样式”。例如可将头、胸、腹分别设为圆、菱形和方形，颜色输入 #RRGGBB。可通过 project(section="pose_styles") 查看当前已加载的样式。使用 control 打开 pose.style_btn 后，发现 pose.style.fields 下的 symbol、fill、size、border 和 outline 控件。确认修改后，同名点跨模型共用样式。
+
 ## 16.7 进程内调用
 
 主窗口已存在时，GUI 线程可直接读取工作状态。

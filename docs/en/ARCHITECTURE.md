@@ -300,6 +300,8 @@ Postprocessing experiments distinguish Current drafts, Reference copies, and Sho
 
 #### Poses and shared ROI
 
+Named keypoint styles use the separate [pose_styles] section of settings.ini. Visibility switches use [pose_display]. Reuse MarkerStyleDialog, clean_marker_style and draw_coordinate_marker. Class mappings stay independent.
+
 Pose data stays in decoded pixels. Raw attributes and reviewed rows carry the same candidate index and a pose_json field. Inference → Pose uses control, canvas, single-instance update_box, undo and Script replay. Import the first 000000.npz block, three-point predictions.csv or a single-video SLP into a new result. Assign upper/lower IDs only for two stacked arenas. Use trusted models and a trusted SLEAP Python. Paired centroid and centered_instance directories each need best.ckpt and training_config.yaml.
 
 Calibrate → ROI shares inference_roi with automatic Tracking and Inference. Manual edits and camera anchors stay independent. Candidate filtering follows raw capture and precedes association. Changing an input mask requires new inference. The Circular bumblebee preset flags turns without swapping nodes. Pose interpolation is opt-in.
