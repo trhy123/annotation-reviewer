@@ -228,6 +228,7 @@ class FilteringMixin:
         nms_iou = self.adaptive_nms_iou(ctx.frame)
 
         detections_all = []
+        ctx.pose_by_index = {}
         if ctx.yolo_result.boxes is not None and len(ctx.yolo_result.boxes) > 0:
             boxes = ctx.yolo_result.boxes.xywh.cpu().numpy()
             if ctx.yolo_result.boxes.id is not None:
@@ -236,8 +237,20 @@ class FilteringMixin:
                 track_ids = np.arange(len(boxes), dtype=int) + int(ctx.frame_id) * 10000
             classes = ctx.yolo_result.boxes.cls.cpu().numpy().astype(int)
             confidences = ctx.yolo_result.boxes.conf.cpu().numpy()
-            detections_all = self.custom_nms(boxes, track_ids, classes, confidences, nms_iou,
-                                             getattr(ctx.yolo_result.boxes, 'det_index', None))
+            indices = getattr(ctx.yolo_result.boxes, 'det_index', None)
+            if indices is None:
+                indices = np.arange(len(boxes))
+            poses = self._poses(ctx.yolo_result)
+            if poses is not None:
+                ctx.pose_by_index = dict(zip(indices, poses))
+            region = getattr(self, 'region', None)
+            if region:
+                mask = region.select(boxes, poses)
+                boxes, track_ids, classes, confidences, indices = (
+                    np.asarray(a)[mask] for a in (boxes,track_ids,classes,confidences,indices))
+            detections_all = self.custom_nms(boxes, track_ids, classes, confidences, nms_iou, indices)
+            if region:
+                detections_all = region.limit(detections_all, ctx.pose_by_index)
         ctx.detections, ctx.low_conf_detections = self._split_main_and_low_conf_detections(detections_all)
         self._association_reservations = {}
         ctx.profile_mark(f"detections_ready n={len(ctx.detections)} low={len(ctx.low_conf_detections)}", ctx.frame_id)

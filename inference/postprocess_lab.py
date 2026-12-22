@@ -202,7 +202,7 @@ class ReplayInputs:
         try:
             for frame, payload in reader.frames():
                 self.payloads[frame] = {
-                    key: (None if value is None else np.asarray(value, dtype=np.int64 if key == 'id' else np.float32))
+                    key: value if key == 'pose_json' else (None if value is None else np.asarray(value, dtype=np.int64 if key == 'id' else np.float32))
                     for key, value in payload.items()}
                 self.payloads[frame]['xywh'] = self.payloads[frame]['xywh'].reshape((-1, 4))
         finally:
@@ -345,6 +345,7 @@ class ReplayService:
             class_names=inputs.metadata.get('class_names'),
             bee_class_id=inputs.metadata.get('bee_class_id'), hornet_class_id=inputs.metadata.get('hornet_class_id'))
         try:
+            analyzer.inference_roi = request.get('inference_roi')
             progress_db = sqlite3.connect(progress_path)
             progress_db.executescript('CREATE TABLE preview_rows(frame INTEGER,track_id INTEGER,det_index INTEGER,data TEXT);'
                 'CREATE INDEX preview_frame ON preview_rows(frame);'
@@ -380,7 +381,7 @@ class ReplayService:
         partial = path.with_name(path.stem + '.building.sqlite')
         result = dict(event='result', request_id=request['request_id'], result_path=str(path),
             csv=None, video=str(inputs.video), start=start, end=end, compute_start=first, compute_end=final,
-            mode=mode, config_hash=signature(config), config=config, elapsed_s=0,
+            mode=mode, config_hash=signature(config), config=config, inference_roi=analyzer.inference_roi, elapsed_s=0,
             row_count=len(selected), cache_state=inputs.metadata['state'], last_frame=last,
             total_frames=int(inputs.metadata['total_frames']), raw_cache=str(cache),
             raw_cache_metadata=inputs.original_metadata, provenance=self.provenance,
@@ -389,7 +390,7 @@ class ReplayService:
             from core.annotation_store import ResultStore
             result_path = path
             values = dict(state='complete' if metadata['state']=='complete' else 'cached_prefix',
-                video=str(inputs.video), postprocess_config=config, provenance=collect_provenance(None),
+                video=str(inputs.video), postprocess_config=config, inference_roi=analyzer.inference_roi, provenance=collect_provenance(None),
                 video_info=info, frame_numbering='decoded_order_1_based')
             with ResultStore(partial, exclusive=True) as store:
                 store.save(canonical, metadata_values=values, raw_cache=cache,

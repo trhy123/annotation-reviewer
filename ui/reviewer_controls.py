@@ -78,6 +78,8 @@ def discover(window):
     """Prefer window attributes. Use a stable parent path for anonymous controls."""
     names = dict(_names(vars(window)))
     for prefix, obj in (('tracking', window.tracking_controller.panel),
+                        ('roi', getattr(window, 'region_panel', None)),
+                        ('pose', getattr(window, 'pose_panel', None)),
                         ('trajectory', window.trajectory_panel),
                         ('filter.rows', window.filter_rows_editor), ('filter.ids', window.filter_ids_editor),
                         ('script', window.script_dialog),

@@ -739,7 +739,10 @@ class IdentityMixin:
             )
             item['review_class_conflict'] = review_class_conflict
             item['review_duplicate_conflict'] = review_duplicate_conflict
-            if ctx.diagnostic_callback is not None:
+            pose = ctx.pose_by_index.get(mem.get('raw_det_index'))
+            if pose:
+                item['pose_json'] = pose
+            if ctx.diagnostic_callback is not None or pose:
                 item['raw_det_index'] = mem.get('raw_det_index', -1)
                 item['association_route'] = mem.get('association_route', 'unknown')
             ctx.current_frame_data.append(item)

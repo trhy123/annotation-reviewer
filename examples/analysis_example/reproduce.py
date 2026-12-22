@@ -136,17 +136,19 @@ def plot(rows, destination, speed=False):
     return True
 
 
-AUDIT_FIELDS = ['frame', 'class', 'track_id', 'x', 'y', 'w', 'h', 'analysis_keep']
+AUDIT_FIELDS = ['frame', 'class', 'track_id', 'x', 'y', 'w', 'h', 'analysis_keep', 'pose_json']
 
 
 def annotation_key(row):
-    f, label, tid, x, y, w, h, keep = row
+    f, label, tid, x, y, w, h, keep, *pose = row
     identity = None if pd.isna(tid) else str(tid)
     if identity and identity.endswith('.0') and identity[:-2].lstrip('-').isdigit():
         identity = identity[:-2]
     key = [int(f), '' if pd.isna(label) else str(label), identity]
     key += [None if pd.isna(v) else float(v) or 0.0 for v in (x, y, w, h)]
     key.append(1 if pd.isna(keep) or keep == '' else int(float(keep)))
+    if pose and isinstance(pose[0], str) and pose[0]:
+        key.append(pose[0])
     return json.dumps(key, allow_nan=False, separators=(',', ':'))
 
 
@@ -168,7 +170,9 @@ def write_boxes(path, state):
     with path.open('w', encoding='utf-8', newline='') as f:
         writer = csv.writer(f)
         writer.writerow(AUDIT_FIELDS)
-        writer.writerows(json.loads(key) for key in sorted(state.elements()))
+        for key in sorted(state.elements()):
+            row = json.loads(key)
+            writer.writerow(row + ['']*(len(AUDIT_FIELDS)-len(row)))
 
 
 def write_diff(path, missing, extra, applied):
@@ -192,7 +196,7 @@ def write_diff(path, missing, extra, applied):
         writer = csv.writer(f)
         writer.writerow(['side', 'count', 'last_source_step', 'operation', *AUDIT_FIELDS])
         for side, count, row in differences:
-            writer.writerow([side, count, *(touched[row[0], row[2]] or ('', '')), *row])
+            writer.writerow([side, count, *(touched[row[0], row[2]] or ('', '')), *row, *(['']*(len(AUDIT_FIELDS)-len(row)))])
 
 
 def apply_delta(state, step):

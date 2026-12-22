@@ -82,7 +82,7 @@ class Comparison(QWidget):
             dx = x0 + slot/2 - view.center().x()*scale
             p.setClipRect(QRectF(x0+3, 23, slot-6, self.height()-26))
             for key, count in sorted(rows.items(), key=lambda kv: kv[1] != other[kv[0]]):
-                _, _, tid, x, y, w, h, keep = json.loads(key)
+                _, _, tid, x, y, w, h, keep, *pose = json.loads(key)
                 if count <= 0 or None in (x, y, w, h):
                     continue
                 changed = count != other[key]
@@ -92,6 +92,13 @@ class Comparison(QWidget):
                 p.setPen(pen)
                 box = QRectF(dx+(x-w/2)*scale, dy+(y-h/2)*scale, w*scale, h*scale)
                 p.drawRect(box)
+                if pose:
+                    from core.pose import decode, point
+                    skeleton = decode(pose[0])
+                    for name in skeleton.get('nodes', {}):
+                        xy = point(skeleton, name)
+                        if xy:
+                            p.drawEllipse(QRectF(dx+xy[0]*scale-2,dy+xy[1]*scale-2,4,4))
                 if changed:
                     text = str(tid)
                     fm = p.fontMetrics()

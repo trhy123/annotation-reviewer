@@ -91,7 +91,9 @@ class Replay:
 
     @staticmethod
     def frame_number(key):
-        f, label, tid, x, y, w, h, keep = json.loads(key)
+        f, label, tid, x, y, w, h, keep, *extra = json.loads(key)
+        if len(extra)>1 or (extra and not isinstance(extra[0],str)):
+            raise ValueError('Invalid replay pose.')
         if type(f) is not int or not 1 <= f <= 2147483647 or not isinstance(label, str) or any(
                 v is not None and (not math.isfinite(v) or abs(v) > 1e12) for v in (x, y, w, h)):
             raise ValueError('Invalid replay row.')

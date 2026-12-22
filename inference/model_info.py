@@ -75,6 +75,9 @@ def read_model_metadata(path):
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(path)
+    if path.suffix.lower()=='.ckpt':
+        from inference.sleap_bridge import stages
+        return dict(family='SLEAP',task='pose',stages=[str(p) for p in stages(path)])
     if path.suffix.lower() != '.pt':
         raise ValueError('Training metadata is available for trusted Ultralytics .pt checkpoints only.')
     model = YOLO(str(path))

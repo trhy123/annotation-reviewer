@@ -21,7 +21,7 @@ def _counts(rows, config):
 
 
 def _merge(row, change):
-    if row is None and not all(k in change for k in AUDIT_FIELDS[:-1]):
+    if row is None and not all(k in change for k in AUDIT_FIELDS[:7]):
         raise ValueError('incomplete_row')
     return tuple(change.get(k, row[i] if row else None) for i, k in enumerate(AUDIT_FIELDS))
 

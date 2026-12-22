@@ -53,7 +53,7 @@ class SettingsRedesignTests(unittest.TestCase):
         dialog.scheme_combo.setCurrentIndex(1)
         dialog.compare_scheme()
         self.assertEqual(dialog.effective_config(), before)
-        self.assertEqual(dialog.table.columnCount(), 4)
+        self.assertEqual(dialog.table.columnCount(), 5)
         dialog.use_scheme()
         self.assertEqual(dialog.effective_config(), dialog.scheme)
         dialog.use_settings()
@@ -110,7 +110,7 @@ class SettingsRedesignTests(unittest.TestCase):
         reference = dialog.reference_editors[key]
         editor.setChecked(False)
         reference.setChecked(True)
-        cell = dialog.table.cellWidget(row, 2)
+        cell = dialog.table.cellWidget(row, 3)
         self.assertIs(reference.parentWidget(), cell)
         self.assertEqual(reference.styleSheet(), '')
         self.assertTrue(reference.isChecked())
@@ -135,12 +135,12 @@ class SettingsRedesignTests(unittest.TestCase):
         row = dialog.editors['parameters', 'MAX_INTERP_SECONDS'][2]
         dialog.reference_editors['parameters', 'MAX_INTERP_SECONDS'].setValue(.8)
         dialog.render_scheme()
-        self.assertEqual(dialog.table.item(row, 3).text(), '0.7')
-        self.assertEqual(dialog.table.item(row, 3).background().color().getRgb()[:3], (255, 215, 215))
+        self.assertEqual(dialog.table.item(row, 4).text(), '0.7')
+        self.assertEqual(dialog.table.item(row, 4).background().color().getRgb()[:3], (255, 215, 215))
         self.assertIn('#ffefaa', dialog.reference_editors['parameters', 'MAX_INTERP_SECONDS'].styleSheet())
         self.assertNotEqual(dialog.effective_config()['parameters']['MAX_INTERP_SECONDS'], .8)
         dialog.editors['parameters', 'MAX_INTERP_SECONDS'][0].setValue(.7)
-        self.assertNotEqual(dialog.table.item(row, 3).background().color().getRgb()[:3], (255, 215, 215))
+        self.assertNotEqual(dialog.table.item(row, 4).background().color().getRgb()[:3], (255, 215, 215))
         dialog.close()
 
     def test_nms_auto_and_explicit_false_disable_iou_without_changing_value(self):

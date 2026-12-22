@@ -229,6 +229,14 @@ class _BoxesProxy:
 class _ResultProxy:
     def __init__(self, payload):
         self.boxes = _BoxesProxy(payload)
+        self.keypoint_data = payload.get('keypoints')
+        self.pose_json = payload.get('pose_json')
+
+
+def _keypoints(result):
+    if getattr(result, 'keypoints', None) is not None:
+        return result.keypoints.data.cpu().numpy()
+    return getattr(result, 'keypoint_data', None)
 
 
 def _result_to_payload(result):
@@ -242,7 +250,10 @@ def _result_to_payload(result):
     ids = None
     if result.boxes.id is not None:
         ids = result.boxes.id.cpu().numpy().astype(np.int64)
+    points = _keypoints(result)
     return {
+        **({'pose_json': result.pose_json} if getattr(result, 'pose_json', None) is not None else {}),
+        **({'keypoints': points} if points is not None else {}),
         "xywh": result.boxes.xywh.cpu().numpy().astype(np.float32),
         "id": ids,
         "cls": result.boxes.cls.cpu().numpy().astype(np.float32),
@@ -425,13 +436,23 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         self.model_path = model_path
         if load_model:
             print(f"Loading model from {model_path}...")
-            self.model = YOLO(model_path)
+            if str(model_path).lower().endswith('.ckpt'):
+                from inference.sleap_bridge import SleapModel
+                self.model = SleapModel(model_path)
+            else:
+                self.model = YOLO(model_path)
+                if self.model.task not in ('pose','detect'):
+                    raise ValueError('Select a detection or pose model.')
         if class_names is None:
             from core.class_catalog import load_class_catalog
             class_names = load_class_catalog()[0]
         from inference.model_info import inference_class_names
         class_names = inference_class_names(self.model, class_names)
         self.model_task = getattr(self.model, 'task', None)
+        from core.pose import names_for
+        self.pose_names = names_for(self.model) if self.model_task == 'pose' else {}
+        self.inference_roi = None
+        self.region = None
         self.class_names = {int(key):str(value) for key,value in (class_names.items() if isinstance(class_names,dict) else enumerate(class_names))}
         self.configured_class_names = dict(self.class_names)
         self.scale_dict = scale_dict
@@ -440,6 +461,19 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         self.track_colors = {}
         self.enable_relink_debug = bool(self.parameters["ENABLE_RELINK_DEBUG"])
         self.reset_video_state()
+
+    def _poses(self, result, points=None):
+        from core.pose import encode, make_pose
+        if getattr(result, 'pose_json', None) is not None:
+            return result.pose_json
+        if points is None:
+            points = _keypoints(result)
+        if points is None:
+            return None
+        classes = result.boxes.cls.cpu().numpy()
+        if len(points) != len(classes):
+            raise ValueError('Mismatched pose and box counts.')
+        return [encode(make_pose(p, self.pose_names.get(str(int(cls))))) for p,cls in zip(points,classes)]
 
     def reset_video_state(self):
         self.track_memory = {}
@@ -485,6 +519,8 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         try:
             self.reset_video_state()
             self.track_colors.clear()
+            if getattr(self.model, 'paths', None):
+                self.model.close()
             self.model = None
             cv2.destroyAllWindows()
         except Exception:
@@ -566,6 +602,9 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         except Exception:
             pass
         from inference.model_info import prediction_options
+        if getattr(self.model, 'paths', None):
+            yolo_pipeline, yolo_predict_workers, yolo_nms = 'predict', 1, None
+            yolo_batch_size = min(yolo_batch_size, 4)
         upstream_options = prediction_options(self.model, yolo_nms, yolo_augment, yolo_agnostic_nms) if replay_cache is None and replay_source is None else {}
         video_name = os.path.splitext(os.path.basename(video_path))[0]
         if scale_value is None:
@@ -594,6 +633,12 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                 replay_reader = replay_source if replay_source is not None else RawCacheReader(replay_cache)
                 recorded = replay_reader.metadata
                 self.model_task = recorded.get('model_task')
+                self.pose_names = recorded.get('pose_names', {})
+                if self.inference_roi is None:
+                    self.inference_roi = recorded.get('inference_roi')
+                from core.inference_roi import input_mask
+                if input_mask(self.inference_roi) != input_mask(recorded.get('inference_roi')):
+                    raise ValueError('Changing the input mask requires running model inference again.')
                 names = recorded.get('class_names') or self.configured_class_names
                 self.class_names = {int(key):str(value) for key,value in (names.items() if isinstance(names,dict) else enumerate(names))}
                 self.bee_class_id = recorded.get('bee_class_id',next((key for key,name in self.class_names.items() if name.casefold() == 'bee'),-1))
@@ -616,6 +661,12 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                     replay_reader.close()
                 cap.release()
                 raise
+        from core.inference_roi import Region
+        self.pose_height = height
+        settings = self.inference_roi or {}
+        self.region = Region(settings, width, height) if settings.get('enabled') else None
+        if self.region and yolo_pipeline == 'track_batch':
+            yolo_pipeline = 'predict'
         if raw_cache_writer is not None:
             stat = os.stat(video_path)
             raw_cache_writer.update_metadata({
@@ -625,6 +676,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                 "width": width, "height": height, "total_frames": total_frames,
                 "scale": float(scale), "has_scale": bool(has_scale),
                 "bee_class_id": int(self.bee_class_id), "hornet_class_id": int(self.hornet_class_id),
+                "pose_names": self.pose_names, "inference_roi": self.inference_roi,
                 "model_task": self.model_task, "class_names": self.class_names,
                 "tracker": TRACKER_TYPE, "upstream_conf": float(yolo_conf),
                 "upstream_iou": float(yolo_iou), "upstream_imgsz": int(yolo_imgsz),
@@ -869,6 +921,8 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                     if diagnostic_callback is not None:
                         diagnostic_callback(dict(event="batch_reduced", batch=size))
                 predict = pipeline_mode in {"predict", "predict_integrator", "pure_predict", "process_integrator", "process_predict"}
+                if self.region and self.region.mask_input:
+                    frames = [self.region.masked(image) for image in frames]
                 results = predict_batches(model_for_call, "predict" if predict else "track", frames,
                     predict_kwargs if predict else track_kwargs, limit=batch_size, resized=resized)
                 raise_if_stopped()
@@ -1140,6 +1194,8 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                         batch_started_at = 0.0
                         batch_idx = int(next_submit_idx)
                         submitted_batches[batch_idx] = current_batch
+                        if self.region and self.region.mask_input:
+                            current_batch = [(fid,self.region.masked(src)) for fid,src in current_batch]
                         while True:
                             raise_if_stopped()
                             try:
@@ -1305,7 +1361,10 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                                 effective_upstream[key] = value
                         raw_cache_writer.update_metadata({"effective_upstream": effective_upstream,
                                                          "class_names": self.class_names})
-                    raw_cache_writer.add_frame(frame_id, _result_to_payload(yolo_result))
+                    payload = _result_to_payload(yolo_result)
+                    if 'keypoints' in payload:
+                        payload['pose_json'] = self._poses(yolo_result, payload.pop('keypoints'))
+                    raw_cache_writer.add_frame(frame_id, payload)
                 if raw_only:
                     if progress_callback is not None:
                         progress_callback(int(frame_id), int(total_frames), [], {})
@@ -1487,7 +1546,8 @@ def _csv_dataframe(all_data, include_diagnostics=False):
             inplace=True,
             kind="mergesort"
         )
-    return df if include_diagnostics else df[CSV_COLUMN_ORDER]
+    return df if include_diagnostics else df[CSV_COLUMN_ORDER + [
+        key for key in ('pose_json','pose_review','raw_det_index') if 'pose_json' in df and key in df and key not in CSV_COLUMN_ORDER]]
 
 
 def process_video_to_project(analyzer, video_path, output_path, **options):
@@ -1516,7 +1576,7 @@ def process_video_to_project(analyzer, video_path, output_path, **options):
                 progress_callback=progress, diagnostic_callback=lambda event: None)
             raw.flush()
             store.save(_csv_dataframe(data, include_diagnostics=True), raw_cache=output_path, audit=False,
-                       kind='postprocess_finalize', metadata_values=dict(state='complete', video_info=info))
+                       kind='postprocess_finalize', metadata_values=dict(state='complete', video_info=info, inference_roi=analyzer.inference_roi))
             return data, details, info
         except BaseException:
             raw.flush(None if raw.metadata.get('complete') else 'interrupted')

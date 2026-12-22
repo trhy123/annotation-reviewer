@@ -124,6 +124,10 @@ print(after["rows"][0]["x"])
 | `set_id` | `uid`, `track_id` |
 | `update_box` | `uid`, `box` |
 
+姿态行的 `pose_json` 随 `annotations` 返回。读取目标行的 `_review_uid` 与最新修订号，调用 `edit(kind="pose", uid=uid, node="head", action="place", x=120, y=80, revision=revision)`。坐标使用原始解码像素。`move` 平移整个实例，其余动作包括 `remove`、`occlude`、`restore`、`lock` 和 `swap`。锁定、只读、过期修订和越界点不能改写坐标。可用 `undo` 撤销后回读核对。
+
+`project(section="roi")` 返回当前区域。用 `control` 找到并显示 `roi.geometry`，将完整 `annotation-reviewer.roi` v1 JSON 字符串写入该字段，点击 `roi.apply` 后再次读取。也可打开 `roi.draw` 并发送 `canvas` 手势。原生文件对话框保留人工选择。双圆拟合与导入进度可通过 `jobs` 核对。
+
 ## 16.7 进程内调用
 
 主窗口已存在时，GUI 线程可直接读取工作状态。

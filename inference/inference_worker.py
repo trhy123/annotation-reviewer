@@ -253,6 +253,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     overrides = None
     if getattr(args, "postprocess_config", None):
         overrides = json.loads(Path(args.postprocess_config).read_text(encoding="utf-8-sig"))
+    roi = (overrides or {}).pop('inference_roi', source_metadata.get('inference_roi'))
     effective_config = load_config(preset=getattr(args, "preset", None), overrides=overrides)
     settings_names = (
         "decode_backend", "ffmpeg_path", "ffprobe_path", "ffmpeg_hwaccel", "ffmpeg_video_codec",
@@ -308,6 +309,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     raw_cache = out_csv
     result_store = ResultStore(out_csv, exclusive=True)
     run_metadata = {
+        "inference_roi": roi,
         "mode": mode, "state": "running", "video": str(Path(args.video).resolve()),
         "raw_cache": str(raw_cache), "postprocess_config": effective_config,
         "worker_settings": settings, "device": device, "half": half,
@@ -473,6 +475,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
                                        class_names=source_metadata.get('class_names') if replay else json.loads(getattr(args,'class_names','') or 'null'),
                                        bee_class_id=source_metadata.get("bee_class_id"),
                                        hornet_class_id=source_metadata.get("hornet_class_id"))
+        analyzer.inference_roi = roi
         processing_started_at = time.perf_counter()
         resource_warmup_at = processing_started_at
         all_data, _frame_details, video_info = analyzer.process_video(
@@ -555,6 +558,9 @@ def main() -> int:
     parser.add_argument("--yolo-nms", choices=["auto", "true", "false"], default="auto")
     parser.add_argument("--probe-device", action="store_true", help="Report worker device availability as JSON and exit.")
     parser.add_argument("--roi-server", action="store_true", help="Keep one model loaded for Track ROI requests on stdin.")
+    parser.add_argument("--import-pose", type=Path)
+    parser.add_argument("--pose-output", type=Path)
+    parser.add_argument("--two-arenas", action="store_true")
     parser.add_argument("--video", type=Path)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--model", type=Path, default=default_model_path())
@@ -594,6 +600,15 @@ def main() -> int:
     parser.add_argument("--emit-progress-rows", action="store_true")
     args = parser.parse_args()
 
+    if args.import_pose:
+        from inference.pose_import import import_project
+        try:
+            count = import_project(args.import_pose,args.video,args.pose_output,args.two_arenas)
+            emit("done",rows=count)
+            return 0
+        except Exception as exc:
+            emit("error",error=str(exc))
+            return 1
     if args.model_info:
         try:
             from inference.model_info import read_model_metadata

@@ -498,7 +498,12 @@ class ResultStore:
                     values = _metadata(source)
                     check_raw_identity(values, source_metadata)
                     create_raw_tables(self.db)
-                    for table in ('frames', 'raw_detections'):
+                    tables = ['frames', 'raw_detections']
+                    if source.execute("SELECT 1 FROM sqlite_master WHERE name='raw_edit_attributes'").fetchone():
+                        from inference.raw_inference_cache import create_attributes
+                        create_attributes(self.db)
+                        tables.append('raw_edit_attributes')
+                    for table in tables:
                         cursor = source.execute(f'SELECT * FROM {table}')
                         insert = f'INSERT INTO {table} VALUES (' + ','.join('?' for _ in cursor.description) + ')'
                         while batch := cursor.fetchmany(2000): self.db.executemany(insert, batch)
@@ -524,7 +529,7 @@ class ResultStore:
         if path:
             self.raw_source(path, raw_metadata)
         elif (values or {}).get('raw_storage') == 'omitted':
-            for table in ('raw_detections', 'frames', 'raw_metadata'):
+            for table in ('raw_edit_attributes', 'raw_detections', 'frames', 'raw_metadata'):
                 self.db.execute('DROP TABLE IF EXISTS '+table)
             self.set_metadata(dict(raw_cache=None, raw_source_id=None, raw_metadata=None))
 
@@ -632,7 +637,7 @@ class ResultStore:
             if self.replace_existing:
                 tables = RESULT_TABLES
                 if not raw_cache or Path(raw_cache).resolve() != self.path:
-                    tables += ('raw_detections', 'frames', 'raw_metadata')
+                    tables += ('raw_edit_attributes', 'raw_detections', 'frames', 'raw_metadata')
                 for table in tables:
                     self.db.execute('DROP TABLE IF EXISTS '+quote(table))
                 self._create_schema()

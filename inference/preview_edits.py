@@ -160,7 +160,7 @@ class PreviewEdits:
                                 r['raw_track_id'], cls, float(r.get('confidence') or 0)/100,
                                 *(float(r[k]) for k in ('x','y','w','h'))))
                             db.execute('INSERT INTO raw_edit_attributes VALUES (?,?,?)', (frame, r['raw_det_index'],
-                                dumps({k:r[k] for k in ('detected','source','origin_result','origin_uid') if k in r})))
+                                dumps({k:r[k] for k in ('detected','source','origin_result','origin_uid','pose_json') if k in r})))
                         db.execute('UPDATE frames SET detection_count=?,has_track_ids=? WHERE frame=?',
                                    (len(rows), int(bool(rows) and all(r['raw_track_id'] is not None for r in rows)), frame))
                     table = metadata_table(db)

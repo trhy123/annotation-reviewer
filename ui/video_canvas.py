@@ -2754,6 +2754,13 @@ class _VideoCanvasMixin:
                 self.draw_selection_arrow(painter)
             else:
                 self.draw_vector_annotations(painter)
+            for panel in (getattr(self, 'region_panel', None), getattr(self, 'pose_panel', None)):
+                if panel is not None:
+                    painter.save()
+                    try:
+                        panel.paint(painter)
+                    finally:
+                        painter.restore()
             if self.pending_box is not None:
                 corners = self.pending_box_corners()
                 polygon = QPolygonF([

@@ -74,6 +74,9 @@ def run_finalize(analyzer, all_data, frame_details, video_name, scale, profile_m
             analyzer._dedupe_same_frame_detected(frame_details)
             mark = 'dedupe_done'
         elif stage == 'first_last':
+            if analyzer.region or any(analyzer.modules.get(k) for k in ('pose_checks','pose_interpolation','pose_reselect')):
+                from inference.postprocess.pose import finalize_poses
+                finalize_poses(analyzer, frame_details)
             analyzer._mark_first_and_last_windows(frame_details)
             mark = 'first_last_done'
         else:

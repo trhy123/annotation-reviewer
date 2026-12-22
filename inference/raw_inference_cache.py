@@ -20,6 +20,10 @@ def metadata_table(connection):
         "SELECT name FROM sqlite_master WHERE name='raw_metadata'").fetchone() else 'metadata'
 
 
+def create_attributes(connection):
+    connection.execute('CREATE TABLE IF NOT EXISTS raw_edit_attributes(frame INTEGER,det_index INTEGER,data TEXT,PRIMARY KEY(frame,det_index))')
+
+
 def create_raw_tables(connection, table='raw_metadata'):
     for sql in (
         f'CREATE TABLE IF NOT EXISTS {table}(key TEXT PRIMARY KEY, value TEXT NOT NULL)',
@@ -145,11 +149,20 @@ class RawCacheWriter:
         count = len(boxes)
         if len(classes) != count or len(confidence) != count or (ids is not None and len(ids) != count):
             raise ValueError("Inconsistent upstream detection arrays.")
+        poses = payload.get('pose_json')
+        if poses is not None and len(poses) != count:
+            raise ValueError('Inconsistent raw keypoints.')
         records = [(frame_id, i, None if ids is None else int(ids[i]), int(classes[i]),
                     float(confidence[i]), *(float(v) for v in box)) for i, box in enumerate(boxes)]
         with_frame = self.connection
         with_frame.execute("INSERT INTO frames VALUES (?,?,?)", (frame_id, int(ids is not None), count))
         with_frame.executemany("INSERT INTO raw_detections VALUES (?,?,?,?,?,?,?,?,?)", records)
+        if poses is not None:
+            if not self.metadata.get('pose_schema_version'):
+                create_attributes(with_frame)
+                self.metadata['pose_schema_version'] = 1
+            with_frame.executemany('INSERT INTO raw_edit_attributes VALUES (?,?,?)',
+                [(frame_id,i,json.dumps({'pose_json':data},ensure_ascii=False)) for i,data in enumerate(poses) if data])
         if not self.metadata["first_frame"]:
             self.metadata["first_frame"] = frame_id
         self.metadata["last_frame"] = frame_id
@@ -198,6 +211,8 @@ class RawCacheReader:
         self.connection = _connect_read(path)
         self.connection.execute("BEGIN")
         self.metadata = _metadata(self.connection)
+        self.has_attributes = self.connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='raw_edit_attributes'").fetchone()
         if int(self.metadata.get("first_frame", 0)) != 1:
             self.close()
             raise ValueError("Replay requires a committed cache starting at frame 1.")
@@ -221,6 +236,11 @@ class RawCacheReader:
                        "xywh": [list(r[3:7]) for r in rows]}
             if [r[7] for r in rows] != list(range(len(rows))):
                 payload['det_index'] = [r[7] for r in rows]
+            if self.has_attributes:
+                attrs = {i: json.loads(s).get('pose_json') for i,s in self.connection.execute(
+                    'SELECT det_index,data FROM raw_edit_attributes WHERE frame=?',(frame,))}
+                if any(attrs.values()):
+                    payload['pose_json'] = [attrs.get(r[7]) for r in rows]
             yield frame, payload
             expected += 1
         if expected != end + 1:

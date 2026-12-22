@@ -821,7 +821,7 @@ class TrackingController(QObject):
             return
         from tracking.local_refine import bounded_assist_box
         refined = bounded_assist_box(result["box"], result["box_seed"] if "box_seed" in result else {k: row[k] for k in ("x", "y", "w", "h")}, self.session.width, self.session.height, result.get('anchor'))
-        if refined is None:
+        if refined is None or not self.inside_region(refined):
             return
         row.update(refined, position_source="yolo_assist" if result["assist"] == "YOLO" else "edge_assist")
         row.update(self.output_box(row,float(row.get('match_rotation_deg',0.) or 0.)))
@@ -851,6 +851,11 @@ class TrackingController(QObject):
         if self.camera_anchor is None and self.buffer and (self.buffer.rows or self.buffer.deleted):
             snapshot.add_command(self.buffer.command())
         return snapshot
+
+    def inside_region(self, box):
+        panel = getattr(self.window, 'region_panel', None)
+        return (panel is None or self.camera_anchor is not None or
+                panel.allows(box['x'], box['y']))
 
     def accept(self, result, paced=False):
         if not self.valid(result):
@@ -920,6 +925,12 @@ class TrackingController(QObject):
             self.submit_assist(frame, row)
             self.status(tr('Template F{v0} ready ({v1} total). Run Auto or hold in Guided mode.', v0=(frame), v1=(len(self.engine.templates))))
         elif action == "match":
+            if result.get('box') and self.camera_anchor is None:
+                output = self.output_box(result['box'], result['match'].rotation)
+                if not self.inside_region(output):
+                    self.pause(flush_preview=False)
+                    self.status(tr('Automatic match outside ROI. Adjust manually or change ROI.'))
+                    return
             self._seed_preview_frame = None
             recovery=result.get('recovery')
             near=True

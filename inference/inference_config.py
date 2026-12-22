@@ -60,12 +60,12 @@ try:
 except (OSError, ValueError, RecursionError) as exc:
     report(_schema_path(), exc)
 LEGACY_KEYS = {
-    "modules": tuple(key for key in _schema["modules"] if key not in {
+    "modules": tuple(key for key in _schema["modules"] if not key.lower().startswith("pose_") and key not in {
         "dual_confidence", "gap_recovery", "position_hold", "gap_interpolation", "preserve_observed_boxes",
         "conservative_assignment", "overlap_id_reuse", "clear_raw_aliases",
         "guard_missing_owners", "guard_raw_continuation", "guard_gap_assignment",
         "retain_unconfirmed_observations", "fixed_postprocess_nms", "low_conf_geometry_fallback"}),
-    "parameters": tuple(key for key in _schema["parameters"] if key not in {
+    "parameters": tuple(key for key in _schema["parameters"] if not key.lower().startswith("pose_") and key not in {
         "LOW_CONF_MAX_SECONDS", "ASSIGNMENT_AMBIGUITY_MARGIN", "ADJACENT_RESIDUAL_FACTOR", "LOW_DET_CONF_THRESHOLD"}),
 }
 
@@ -209,5 +209,11 @@ def _compose(name, match, overrides, complete=False):
         raise ValueError("STATIC_HISTORY_MIN_HITS must be at least 2")
     if config["parameters"]["STATIC_RELINK_SIZE_RATIO"] < 1:
         raise ValueError("STATIC_RELINK_SIZE_RATIO must be at least 1")
+    for key in ('POSE_MIN_SCORE','POSE_ENDPOINT_CONF','POSE_LENGTH_RATIO'):
+        if config['parameters'][key] > 1:
+            raise ValueError(key + ' must be in [0,1].')
+    for key in ('POSE_TURN_DEG','POSE_NEIGHBOR_ANGLE','POSE_GAP_ANGLE'):
+        if config['parameters'][key] > 180:
+            raise ValueError(key + ' must be in [0,180].')
     config['pipeline'] = validate_pipeline(config['pipeline'])
     return config

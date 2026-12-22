@@ -270,7 +270,7 @@ class OperationsInferenceMixin:
             self,
             tr("Choose inference model"),
             start_dir,
-            "Model files (*.pt *.pth *.onnx *.engine);;All files (*.*)",
+            "Model files (*.ckpt *.pt *.pth *.onnx *.engine);;All files (*.*)",
         )
         if path:
             self.inference_model_edit.setText(self.display_file_path(path))
@@ -405,6 +405,8 @@ class OperationsInferenceMixin:
         self.apply_gpu_runtime_settings()
         process_env = QProcessEnvironment.systemEnvironment()
         process_env.insert("ANNOTATION_REVIEWER_ALLOW_TF32", "1" if getattr(self, "gpu_tf32_check", None) is not None and self.gpu_tf32_check.isChecked() else "0")
+        if getattr(self, 'pose_panel', None) and self.pose_panel.python.text().strip():
+            process_env.insert('AR_SLEAP_PYTHON', self.pose_panel.python.text().strip())
         proc.setProcessEnvironment(process_env)
         args = [
             *worker_prefix_args,

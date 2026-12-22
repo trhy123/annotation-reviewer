@@ -1,0 +1,90 @@
+{
+  "preset": "Circular bumblebee",
+  "version": 1,
+  "confidence_policy": "dual_stream_v1",
+  "modules": {
+    "retain_unconfirmed_observations": true,
+    "fixed_postprocess_nms": true,
+    "low_conf_geometry_fallback": true,
+    "species_rules": false,
+    "drop_relink": false,
+    "general_relink": false,
+    "duplicate_suppression": true,
+    "hornet_occlusion": false,
+    "dormant_static_relink": false,
+    "capped_interpolation": true,
+    "separate_identity_memory": true,
+    "roi_similarity": false,
+    "low_conf_hints": true,
+    "global_relink": false,
+    "post_ignore": false,
+    "ghost_rollback": false,
+    "gap_recovery": true,
+    "position_hold": false,
+    "gap_interpolation": false,
+    "preserve_observed_boxes": true,
+    "conservative_assignment": true,
+    "overlap_id_reuse": false,
+    "clear_raw_aliases": true,
+    "guard_missing_owners": true,
+    "guard_raw_continuation": true,
+    "guard_gap_assignment": true,
+    "dual_confidence": false,
+    "pose_checks": true,
+    "pose_two_arenas": true,
+    "pose_reselect": true,
+    "pose_interpolation": false
+  },
+  "parameters": {
+    "POSE_MIN_SCORE": 0.5,
+    "POSE_MIN_FRONT_PX": 20.0,
+    "POSE_TURN_DEG": 120.0,
+    "POSE_GAP_FRAMES": 3,
+    "POSE_ENDPOINT_CONF": 0.5,
+    "POSE_GAP_ANGLE": 45.0,
+    "POSE_GAP_MOVE": 0.75,
+    "POSE_LENGTH_RATIO": 0.7,
+    "POSE_NEIGHBOR_ANGLE": 30.0,
+    "CUSTOM_NMS_IOU": 0.7
+  },
+  "tips": {
+    "pose_checks": "Flag missing points, short thorax-to-head vectors and abrupt turns. No head swaps.",
+    "pose_reselect": "Resolve competing candidates only with support from both sides of a gap.",
+    "pose_interpolation": "Fill short, bounded gaps from reliable observations. Synthesized points have no model score.",
+    "pose_two_arenas": "Use only when one bumblebee occupies each of two vertically stacked arenas.",
+    "POSE_MIN_SCORE": "Minimum model point score for checks and interpolation anchors.",
+    "POSE_MIN_FRONT_PX": "Minimum projected thorax-to-head length in original pixels.",
+    "POSE_TURN_DEG": "Flag a change larger than this angle between consecutive frames.",
+    "POSE_GAP_FRAMES": "Maximum missing frames, also limited to 100 ms.",
+    "POSE_ENDPOINT_CONF": "Minimum box score at both ends, from 0 to 1.",
+    "POSE_GAP_ANGLE": "Largest permitted difference between endpoint headings, in degrees.",
+    "POSE_GAP_MOVE": "Maximum thorax displacement in units of geometric mean front length.",
+    "POSE_LENGTH_RATIO": "Minimum shorter to longer front length ratio.",
+    "POSE_NEIGHBOR_ANGLE": "Maximum heading change next to either anchor, in degrees."
+  },
+  "pipeline": {
+    "frame": [
+      "prepare",
+      "camera_motion",
+      "association",
+      "low_confidence",
+      "observed_rows",
+      "lost_tracks",
+      "publish"
+    ],
+    "relink": [
+      "hornet_resume",
+      "general_relink",
+      "drop_relink",
+      "static_relink"
+    ],
+    "finalize": [
+      "trim_terminal",
+      "ghost_rollback",
+      "post_ignore",
+      "dedupe",
+      "first_last",
+      "sort"
+    ]
+  }
+}

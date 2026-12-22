@@ -1623,6 +1623,8 @@ class AnnotationSession:
                 for col in ["x", "y", "w", "h"]:
                     if col in box and safe_float(box[col], math.nan) == safe_float(box[col], math.nan):
                         out.loc[mask, col] = float(box[col])
+                from core.pose import apply_pose
+                apply_pose(out, out.index[mask], params)
                 self._mark_rows(out, mask, edit_time, "update_box", command.note)
                 self._refresh_linear_neighbors(out,out.index[mask],command)
             return out
@@ -3535,6 +3537,8 @@ class IndexedAnnotationSession(AnnotationSession):
                         value = safe_float(box[col], math.nan)
                         if math.isfinite(value):
                             self.working_df.loc[idx, col] = float(value)
+                from core.pose import apply_pose
+                apply_pose(self.working_df, idx, params)
                 self._mark_index(idx, command.created_at, "update_box", command.note)
                 changed_idx=self._refresh_linear_neighbors(self.working_df,idx,command,pieces=pieces)
                 self._recompute_partial(affected_frames=affected_frames, affected_tracks=affected_tracks, changed_idx=changed_idx)

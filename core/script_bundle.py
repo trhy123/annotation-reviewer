@@ -24,8 +24,8 @@ from media.analysis_clock import analysis_window
 DEFAULT_OUTPUTS = ('trajectories', 'summary', 'paths', 'events')
 COLUMNS = ('frame', 'track_id', 'class', 'x', 'y', 'w', 'h', 'detected', 'confidence',
            'analysis_keep', 'analysis_duplicate_flag', 'repair_no_link_before', 'repair_no_link_after',
-           'repair_segment_id', 'camera_motion_dx', 'camera_motion_dy')
-META = ('info_points', 'scale_calibration', 'scale_px_per_cm', 'camera_anchor_keyframes',
+           'repair_segment_id', 'camera_motion_dx', 'camera_motion_dy', 'pose_json', 'pose_review')
+META = ('inference_roi', 'info_points', 'scale_calibration', 'scale_px_per_cm', 'camera_anchor_keyframes',
         'geometry_timeline', 'geometry_review_states', 'legacy_displacement_space', 'fps',
         'hive_x_px', 'hive_y_px', 'coordinate_format', 'frame_numbering', 'origin',
         'axis_origin', 'geometry_reference_frame', 'experiment_time', 'time_evidence')

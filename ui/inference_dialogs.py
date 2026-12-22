@@ -739,8 +739,9 @@ class InferenceSettingsDialog(QDialog):
         self.use_btn.clicked.connect(self.use_scheme)
         schemes.addWidget(self.use_btn)
         layout.addLayout(schemes)
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Parameter", "Current", "Reference", "Showing"])
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["Parameter", tr("Type"), "Current", "Reference", "Showing"])
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -749,8 +750,8 @@ class InferenceSettingsDialog(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        set_help(self.table.horizontalHeaderItem(2), help_message('inference_dialogs.table_horizontalHeaderItem_2'))
-        set_help(self.table.horizontalHeaderItem(3), help_message('inference_dialogs.table_horizontalHeaderItem_3'))
+        set_help(self.table.horizontalHeaderItem(3), help_message('inference_dialogs.table_horizontalHeaderItem_2'))
+        set_help(self.table.horizontalHeaderItem(4), help_message('inference_dialogs.table_horizontalHeaderItem_3'))
         layout.addWidget(self.table, 1)
         self.info = QLabel()
         self.info.setWordWrap(True)
@@ -831,7 +832,7 @@ class InferenceSettingsDialog(QDialog):
                 keys = set(MAIN_PARAMETERS) | {
                     'STABLE_MATCH_DIST_FACTOR', 'STABLE_MATCH_IOU_MIN', 'MATCH_COST_GATE',
                     'ASSIGNMENT_AMBIGUITY_MARGIN', 'ADJACENT_RESIDUAL_FACTOR'}
-                values = {key: value for key, value in values.items() if key in keys}
+                values = {key: value for key, value in values.items() if key in keys or key.startswith('POSE_')}
             for key, value in values.items():
                 row = self.table.rowCount()
                 self.table.insertRow(row)
@@ -855,7 +856,13 @@ class InferenceSettingsDialog(QDialog):
                     signal = editor.editingFinished
                 set_help(editor, tip)
                 editor.setObjectName(group + '.' + key)
-                self.table.setCellWidget(row, 1, editor)
+                kind = ('Pose' if key.lower().startswith('pose_') else
+                        'Detection' if key in ('species_rules','hornet_occlusion','drop_relink',
+                        'ghost_rollback','dormant_static_relink') or key.startswith(('BEE_', 'HORNET_')) else 'General')
+                category = QTableWidgetItem(tr(kind))
+                category.setFlags(category.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.table.setItem(row, 1, category)
+                self.table.setCellWidget(row, 2, editor)
                 self.editors[(group, key)] = (editor, value, row)
                 signal.connect(self.persist_edits)
                 if isinstance(value, bool):
@@ -873,9 +880,9 @@ class InferenceSettingsDialog(QDialog):
                     layout = QHBoxLayout(background)
                     layout.setContentsMargins(0, 0, 0, 0)
                     layout.addWidget(reference)
-                    self.table.setCellWidget(row, 2, background)
+                    self.table.setCellWidget(row, 3, background)
                 else:
-                    self.table.setCellWidget(row, 2, reference)
+                    self.table.setCellWidget(row, 3, reference)
                 self.reference_editors[(group, key)] = reference
         protect_inputs(self.table, value_tips=True)
         self.render_scheme()
@@ -920,7 +927,7 @@ class InferenceSettingsDialog(QDialog):
             reference.blockSignals(False)
             if isinstance(value, bool):
                 # Style only the cell container; leave native checkbox indicators intact.
-                self.table.cellWidget(row, 2).setStyleSheet(
+                self.table.cellWidget(row, 3).setStyleSheet(
                     'QWidget#referenceBackground { background-color: #ffefaa; }'
                     if current != value else '')
             else:
@@ -932,7 +939,7 @@ class InferenceSettingsDialog(QDialog):
             item.setFlags(Qt.ItemFlag.ItemIsEnabled)
             if actual is not None and current != actual:
                 item.setBackground(QColor(255, 215, 215))
-            self.table.setItem(row, 3, item)
+            self.table.setItem(row, 4, item)
 
     def edit_reference(self, group, key, value):
         self.scheme[group][key] = value
@@ -943,7 +950,7 @@ class InferenceSettingsDialog(QDialog):
         self.scheme_combo.blockSignals(True)
         self.scheme_combo.clear()
         for label, name, _path, _value in self.presets:
-            self.scheme_combo.addItem(label, name)
+            self.scheme_combo.addItem(tr(label), name)
         for index, _result in enumerate(self.lab.trials):
             self.scheme_combo.addItem(f"Trial {index+1}", ('trial', index))
         selected = self.scheme_combo.findData(old)

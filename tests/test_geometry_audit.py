@@ -533,7 +533,8 @@ class GeometryGuiTests(unittest.TestCase):
         w.show_calibration_page(w.scale_tab_widget)
         w.show()
         self.assertIs(w.command_mode_tabs.currentWidget(), w.calibrate_tab_widget)
-        self.assertEqual(w.calibrate_tab_widget.count(), 2)
+        self.assertEqual(w.calibrate_tab_widget.count(), 3)
+        self.assertIs(w.calibrate_tab_widget.widget(2), w.region_panel)
         self.addCleanup(i18n.install, self.app, 'en')
         from app.settings import apply_ui_theme
         self.addCleanup(apply_ui_theme, self.app, w.theme_combo.currentData())

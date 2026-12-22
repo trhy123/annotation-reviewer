@@ -124,6 +124,10 @@ After checking the result, ensure no intervening edit occurred, undo in the GUI 
 | `set_id` | `uid`, `track_id` |
 | `update_box` | `uid`, `box` |
 
+Read `pose_json` and `_review_uid` from `annotations`. Use the latest revision for `edit(kind="pose", uid=uid, node="head", action="place", x=120, y=80, revision=revision)`. Coordinates are decoded source pixels. Use `move` for an instance translation or `remove`, `occlude`, `restore`, `lock` and `swap` for point operations. Verify with a fresh read and `undo`.
+
+Use `project(section="roi")` for the current region. Reveal `roi.geometry` via `control`, supply a complete `annotation-reviewer.roi` v1 JSON string, click `roi.apply` and read it back. Alternatively use `roi.draw` with `canvas` gestures. File dialogs require local selection. Check `jobs` for arena fitting and import status.
+
 ## 16.7 In-process calls
 
 Given an existing main window, read working state on the GUI thread.

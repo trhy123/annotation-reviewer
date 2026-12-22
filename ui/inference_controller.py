@@ -437,6 +437,11 @@ class InferenceUIController(QObject):
             output = Path(output)
             output.mkdir(parents=True, exist_ok=True)
             run_dir = create_run_directory(output, video)
+            panel = getattr(self.main, 'region_panel', None)
+            if panel is not None:
+                roi = panel.for_video(video)
+                if roi is not None:
+                    config = dict(config, inference_roi=roi)
             config_path = temporary_worker_file(json.dumps(config, ensure_ascii=False), '.json')
             args = ["--mode", mode, "--run-name", run_dir.name, "--preset", config["preset"], "--postprocess-config", str(config_path)]
             if mode == "replay":
@@ -470,6 +475,11 @@ class InferenceUIController(QObject):
             output = resolve_config_path(self.main.inference_output_edit.text(), INFERENCE_RESULTS_DIR)
             output.mkdir(parents=True, exist_ok=True)
             run_dir = create_run_directory(output, video)
+            panel = getattr(self.main, 'region_panel', None)
+            if panel is not None:
+                roi = panel.for_video(video)
+                if roi is not None:
+                    config = dict(config, inference_roi=roi)
             config_path = temporary_worker_file(json.dumps(config, ensure_ascii=False), '.json')
             control = temporary_worker_file('run', '.ctl')
             program, prefix = self.main.inference_worker_command()

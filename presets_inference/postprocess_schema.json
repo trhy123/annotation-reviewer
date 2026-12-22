@@ -2,6 +2,10 @@
   "version": 1,
   "confidence_policy": "legacy",
   "modules": {
+    "pose_checks": false,
+    "pose_reselect": false,
+    "pose_interpolation": false,
+    "pose_two_arenas": false,
     "retain_unconfirmed_observations": false,
     "fixed_postprocess_nms": false,
     "low_conf_geometry_fallback": false,
@@ -31,6 +35,15 @@
     "guard_gap_assignment": false
   },
   "parameters": {
+    "POSE_MIN_SCORE": 0.5,
+    "POSE_MIN_FRONT_PX": 20.0,
+    "POSE_TURN_DEG": 120.0,
+    "POSE_GAP_FRAMES": 3,
+    "POSE_ENDPOINT_CONF": 0.5,
+    "POSE_GAP_ANGLE": 45.0,
+    "POSE_GAP_MOVE": 0.75,
+    "POSE_LENGTH_RATIO": 0.7,
+    "POSE_NEIGHBOR_ANGLE": 30.0,
     "MAIN_DET_CONF_THRESHOLD": 0.25,
     "LOW_DET_CONF_THRESHOLD": 0.1,
     "LOW_CONF_MAX_SECONDS": 1.0,

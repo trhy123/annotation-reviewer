@@ -298,6 +298,14 @@ Raw 缓存是已完成上游筛选的观测，不是原始网络张量。Conf fl
 
 后处理试验区分 Current 草稿、Reference 副本和 Showing 结果；不能用正在计算的新草稿冒充画面当前结果。Trial 按同一个原始观测锚点跨方案比较，不能把不同方案相同 stable ID 当成同一对象。
 
+#### 姿态与共享 ROI
+
+- `core/pose.py` 以原始解码像素保存 `pose_json`。框和姿态以同一帧、同一原始候选序号配对。原始缓存复用 `raw_edit_attributes`，校对结果使用 `reviewed_detections` 扩展列。旧 Detection 文件无需补列。
+- `Inference → Pose` 复用 `control`、`canvas`、单实例 `update_box`、撤销和脚本回放。点位和框可分开移动。胸到头的方向由点位实时计算。只选择可信的模型及 SLEAP Python 环境。两阶段模型选择同一父目录下的 `centroid/best.ckpt` 或 `centered_instance/best.ckpt`，两个目录都须带训练配置。
+- 在打开视频后用导入姿态创建独立 SQLite。选择连续分块的首个 `000000.npz`、三点 `predictions.csv` 或单视频 SLP。导入前核对视频，只有上下各一只时才启用上下装置分配 ID。导入不运行推理。CSV 只能保留导出时留下的候选。
+- `Calibrate → ROI` 的 `inference_roi` 使用 `annotation-reviewer.roi` v1。先合并正向区域，再减去排除区。无正选时从整幅画面排除。拟合双圆适用于 9:16 上下双装置，使用 7 帧和中值背景，按圆边界半径的 90% 选取。自动 Tracking 只接受区域内的目标，手工操作、已有标注及相机锚点不受限。推理默认在缓存后、关联前过滤，输入遮罩改变时必须重新推理。批处理逐视频查找同名 `.roi.json` 和视频指纹历史。
+- `Postprocess settings` 中的圆形容器熊蜂预设使用上、下两个装置和 0.7 NMS。姿态重选需要前后候选一致。短缺口姿态插值默认关闭，开启后最多 3 帧且不超过 100 ms，保留来源和端点帧号。方向突变仅作标记。
+
 ### 9.2 Match
 
 候选计算与身份确认分开。Binding 行的 frame snapshot 是精确动作输入，Link selection 不得扩大表格行的帧范围。低帧率 resolution gap 与真实 GAP 分开处理。

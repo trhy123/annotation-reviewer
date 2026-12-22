@@ -812,6 +812,14 @@ class MainWindow(
         self.camera_tab_widget = self._build_camera_motion_panel()
         self.calibrate_tab_widget.addTab(self.scale_tab_widget, tr("Scale"))
         self.calibrate_tab_widget.addTab(self.camera_tab_widget, tr("Camera"))
+        from ui.region_panel import RegionPanel
+        from ui.pose_panel import PosePanel
+        self.region_panel = RegionPanel(self)
+        self.pose_panel = PosePanel(self)
+        self.calibrate_tab_widget.addTab(self.region_panel, tr("ROI"))
+        self.inference_tabs.addTab(self.pose_panel, tr("Pose"))
+        self.canvas.region_panel = self.region_panel
+        self.canvas.pose_panel = self.pose_panel
         self.calibrate_tab_widget.setCornerWidget(self.scale_review_header, Qt.Corner.TopRightCorner)
         self.camera_review_header.hide()
         self.calibrate_tab_widget.currentChanged.connect(self.calibrate_page_changed)
@@ -916,7 +924,8 @@ class MainWindow(
         camera = self.calibrate_tab_widget.currentWidget() is self.camera_tab_widget
         header = self.camera_review_header if camera else self.scale_review_header
         self.calibrate_tab_widget.setCornerWidget(header, Qt.Corner.TopRightCorner)
-        header.show()
+        header.setVisible(self.calibrate_tab_widget.currentWidget() is not self.region_panel)
+        self.canvas.update()
         if camera:
             self.scale_draw_btn.setChecked(False)
         if self.command_mode_tabs.currentWidget() is self.calibrate_tab_widget:

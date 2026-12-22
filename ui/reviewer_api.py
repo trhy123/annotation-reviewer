@@ -183,11 +183,12 @@ class ReviewerAPI(QObject, WorkflowActions):
         return state
 
     def _project(self, section: str = ''):
-        """Read project metadata. Optional section: points, events, event_types, scale, scale_draft, camera, timeline."""
+        """Read project metadata. Optional section: points, events, event_types, scale, scale_draft, camera, timeline, roi."""
         self._check_ready()
         w = self.parent()
         sections = dict(points=w.compact_session_metadata, events=w.compact_session_events,
                         event_types=w.event_type_map,
+                        roi=lambda: w.region_panel.for_video(w.session.video_path),
                         scale=w.compact_scale_calibration, camera=w.compact_camera_state,
                         timeline=lambda: timeline_for_save(w))
         if section == 'scale_draft' or w.scale_edit_active:
@@ -571,14 +572,15 @@ class ReviewerAPI(QObject, WorkflowActions):
         return self._edit('update_box', revision, uid=uid, box=box)
 
     def _edit(self, kind: str, revision: list, uid: str = None, frame: int = None,
-              track_id: int = None, label: str = None, box: dict = None):
-        """One row. add(frame,track_id,label,box), delete(uid), class(uid,label), set_id(uid,track_id) or update_box(uid,box)."""
+              track_id: int = None, label: str = None, box: dict = None,
+              node: str = None, action: str = None, x: float = None, y: float = None):
+        """One row. add(frame,track_id,label,box), delete(uid), class(uid,label), set_id(uid,track_id), update_box(uid,box) or pose(uid,node,action). Pose actions place and move (translate instance) use x,y in decoded source pixels. Other actions are remove, occlude, restore, lock (toggle) and swap (head/abdomen)."""
         w = self.parent()
         params = {}
         if kind == 'add':
             if type(frame) is not int or not 1 <= frame <= w.session.max_frame:
                 raise ValueError('Invalid frame.')
-        elif kind in {'delete', 'class', 'set_id', 'update_box'}:
+        elif kind in {'delete', 'class', 'set_id', 'update_box','pose'}:
             row = w.session.row_by_uid(str(uid))
             if row is None:
                 raise KeyError(uid)
@@ -587,6 +589,12 @@ class ReviewerAPI(QObject, WorkflowActions):
         else:
             raise ValueError('Unsupported edit.')
         params['ranges'] = [(frame, frame)]
+        if kind=='pose':
+            from core.pose import edit_point
+            if w.pose_panel.previewing() or w.playback_is_running():
+                raise ValueError('Pause playback and load the result before editing points.')
+            params.update(edit_point(row,node,action,x,y,w.session.width,w.session.height))
+            return self._apply_explicit(EditCommand('update_box',params,note='Pose · '+node))
         if kind in {'add', 'set_id'}:
             if type(track_id) is not int or not 0 <= track_id <= 2147483647:
                 raise ValueError('Invalid track ID.')
@@ -681,6 +689,8 @@ class ReviewerAPI(QObject, WorkflowActions):
                         camera_anchor_keyframes=camera, scale_calibration=w.compact_scale_calibration(),
                         scale_px_per_cm=points.get('scale_px_per_cm'),
                         legacy_displacement_space=session.metadata.get('legacy_displacement_space'))
+        if session.metadata.get('inference_roi') is not None:
+            metadata['inference_roi'] = session.metadata['inference_roi']
         archive = dict(prior_count=len(w.prior_history_entries)) if history else None
         if history and session.commands:
             from core.undo_archive import SESSION_FIELDS
