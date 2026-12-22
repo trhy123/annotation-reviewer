@@ -497,6 +497,8 @@ class InferenceUIController(QObject):
             proc.readyReadStandardError.connect(lambda: self.set_status(bytes(proc.readAllStandardError()).decode("utf-8", errors="replace")[-500:]))
             proc.finished.connect(lambda code, status: self.replay_finished(proc, code))
             proc.errorOccurred.connect(lambda error: self.replay_error(proc, error))
+            from ui.reviewer_workflows import job_start
+            proc.reviewer_job = job_start(self.main, 'inference_replay', self.stop_replay, video)
             self.replay_process = proc
             self.result_path = None
             self.load_btn.setEnabled(False)
@@ -548,6 +550,8 @@ class InferenceUIController(QObject):
         if self.replay_process is not proc:
             return
         self.replay_process = None
+        from ui.reviewer_workflows import inference_job_end
+        inference_job_end(self.main, proc, code)
         if code != 0 or not proc.property("worker_done"):
             self.set_status(tr('Replay stopped or failed ({v0}, exit {v1}). {v2}', v0=(proc.property('worker_backend')), v1=(code), v2=(self.detail)))
         control = Path(proc.property("control_file"))
@@ -583,9 +587,17 @@ class InferenceUIController(QObject):
         """Handle new worker events without replacing reviewed data implicitly."""
         if proc is None or not proc.property("inference_mode"):
             return False
+        event = payload.get("event")
+        job = getattr(proc, 'reviewer_job', None)
+        if job:
+            if event == 'progress':
+                job.update(frame=int(payload.get('frame', 0)), total=int(payload.get('total', 0)))
+            elif event in ('paused', 'stopped', 'error'):
+                job['phase'] = event
+            elif event == 'done' and payload.get('result'):
+                job['output'] = Path(payload['result']).name
         if proc.property('review_document_closed'):
             return True
-        event = payload.get("event")
         backend = proc.property("worker_backend") or "worker"
         if payload.get("raw_cache"):
             proc.setProperty("raw_cache", str(payload["raw_cache"]))

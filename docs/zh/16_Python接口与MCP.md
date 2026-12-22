@@ -17,7 +17,7 @@
 ## 16.2 连接和停止
 
 1. 在 **显示设置 → 其他 → MCP → 详情** 中选择 **禁用、只读、读写**。新安装默认只读，已有的关闭偏好继续生效。外层 **启用** 开关决定是否随 Reviewer 启动，保存“其他”或“全部”可记住偏好。详情里的权限只影响本次运行。每次启动都需要重新授权写入。
-2. **只读** 允许 10 项查询，包括画面、标注、路径和未保存修改。**读写** 另允许 15 项操作，包括编辑、撤销和写文件。权限切换立即影响本窗口的所有外部客户端。**禁用** 会停止监听并使本次会话密钥失效。关闭内置助手不影响 MCP。
+2. **只读** 允许 11 项查询，包括画面、标注、路径和未保存修改。**读写** 另允许 22 项操作，包括编辑、撤销和写文件。权限切换立即影响本窗口的所有外部客户端。**禁用** 会停止监听并使本次会话密钥失效。关闭内置助手不影响 MCP。
 3. **复制配置** 提供仅在当前会话有效的 JSON。程序使用本机套接字和标准输入输出，默认由 `uv` 启动随附的 `scripts/reviewer_mcp.py`。首次启动可能下载依赖。也可把命令改为已安装 `mcp>=1.20,<2` 和 `PySide6-Essentials>=6.7,<7` 的 Python 3.11 或更高版本，参数只保留脚本的绝对路径。环境变量 `AR_REVIEWER_SESSION` 必须保留。不要将配置提交到仓库、分享给他人或粘贴到聊天正文。
 4. 先打开项目副本，在外部客户端输入“用 reviewer 的 state 和 scene 查看当前帧、选中的 ID 和未保存状态，不做修改”。要试编辑，切到读写，让客户端读取最新 revision，只修改一个框，读取 annotations 和 history 核验，再 undo。等待画布叠加帧与目标帧一致后再判读图像。系统文件选择器和确认框仍需本地处理。收到 pending 或超时后先检查状态，原操作仍可能完成。
 
@@ -30,7 +30,7 @@
 | VS Code | 在用户级 MCP 配置的 `servers` 下放入 `reviewer` 项，指定 `"type":"stdio"`，保留 `command`、`args` 和 `env`。启动该服务。 |
 | 其他 MCP 客户端或自建程序 | 按相同字段设置 stdio 服务，或按 16.3 直接使用 Python。仅支持 HTTP 的客户端需要自行适配。 |
 
-**自动重连。** TOML 中的 `AR_REVIEWER_DISCOVERY` 指向本机用户的连接文件。启用 MCP 后，每次启动都会更新会话密钥。Codex 可以先启动，Reviewer 开启后下一次调用即可连接。重启或重新启用后，先读取 `state.mcp_access` 和最新的 `revision`，写操作必须使用返回的完整修订号。即使 Codex 一直列出 25 项工具，也只有当前获准的调用会执行。若多个窗口共用同一设置文件，只有取得文件锁的窗口提供自动连接。移动脚本或更换设置文件后重新复制 TOML。
+**自动重连。** TOML 中的 `AR_REVIEWER_DISCOVERY` 指向本机用户的连接文件。启用 MCP 后，每次启动都会更新会话密钥。Codex 可以先启动，Reviewer 开启后下一次调用即可连接。重启或重新启用后，先读取 `state.mcp_access` 和最新的 `revision`，写操作必须使用返回的完整修订号。即使 Codex 一直列出 33 项工具，也只有当前获准的调用会执行。若多个窗口共用同一设置文件，只有取得文件锁的窗口提供自动连接。移动脚本或更换设置文件后重新复制 TOML。
 
 **临时连接。** JSON 中的 `AR_REVIEWER_SESSION` 在重启或禁用后需要替换。两种连接都仅供本机使用。不要分享连接文件或会话密钥。云端模型可能收到客户端发送的内容。外部客户端自行管理对话，无需启动内置助手。
 
@@ -52,9 +52,9 @@ print([tool["name"] for tool in tools])
 
 ## 16.4 查询状态和可用动作
 
-`request("tools")` 返回本次会话的工具与参数。只读的 10 项为 `state`、`annotations`、`scene`、`image`、`project`、`controls`、`table`、`items`、`history`、`trajectory_state`。启用操作后另有 15 项操作，共 25 项。`project` 可通过 `section` 单独读取 `points`、`events`、`scale`、`scale_draft`、`camera` 或 `timeline`。未应用的标尺草稿和已提交的标定分开读取。
+`request("tools")` 返回本次会话的工具与参数。只读的 11 项为 `state`、`annotations`、`scene`、`image`、`project`、`controls`、`table`、`items`、`history`、`trajectory_state`、`jobs`。启用操作后另有 22 项操作，共 33 项。`project` 可通过 `section` 单独读取 `points`、`events`、`event_types`、`scale`、`scale_draft`、`camera` 或 `timeline`。未应用的标尺草稿和已提交的标定分开读取。
 
-在 **Display → Others → MCP → 详情 → 工具** 中可随时查看完整清单。每项标明权限、参数和用途，带问号的参数可以省略。外部客户端使用当前会话权限，内置助手单独设置。进程内 Python 还提供 `snapshot`，合计 26 项。
+在 **Display → Others → MCP → 详情 → 工具** 中可随时查看完整清单。每项标明权限、参数和用途，带问号的参数可以省略。外部客户端使用当前会话权限，内置助手单独设置。进程内 Python 还提供 `snapshot`，合计 34 项。
 
 | 操作 | 工具 |
 | --- | --- |
@@ -63,8 +63,10 @@ print([tool["name"] for tool in tools])
 | 文件、导航与选择 | `open_file`、`save_as`、`playback`、`seek`、`select` |
 | 编辑与撤销 | `edit`、`edit_range`、`update_box`、`undo`、`redo` |
 | 交互与轨迹 | `control`、`shortcut`、`canvas`、`tracking`、`trajectory` |
+| 区间与项目编辑 | `batch`、`events`、`camera`、`scale` |
+| 任务与输出 | `jobs`（只读）、`cancel_job`、`export_video`、`inference` |
 
-- `state` 返回选中项、修订号、未保存状态、待确认框和 Script 导出状态。`annotations` 每页最多读取 5,000 条当前工作标注，尚未应用的绘制预览单独保留。`image` 在进程内返回 PNG 或 JPEG 字节，在外部 Python 中返回 base64，经 MCP 返回图片内容。
+- `state` 返回选中项、修订号、未保存状态、待确认框和 Script 导出或重放状态（步骤、帧号、历史覆盖和差异数）。`annotations` 每页最多读取 5,000 条当前工作标注，尚未应用的绘制预览单独保留。`image` 在进程内返回 PNG 或 JPEG 字节，在外部 Python 中返回 base64，经 MCP 返回图片内容。
 - `controls` 支持 `query`、`visible_only`、`offset` 和 `limit`。优先使用固定字段名。以 `@` 开头的临时名称在重建对话框后需要重新查询。`table` 每页最多读取 200 行。源帧号从 1 开始，控件和表格索引从 0 开始。
 - `control` 接受 `name`、`verb` 和可选的 `value`。按钮用 `click`，菜单动作用 `trigger`，勾选用 `check`，选项卡与下拉框用 `index`，数值用 `value`，文本输入用 `text`，单行提交用 `submit`。表格的 `select` 和 `activate` 接受 `[行, 列]`。仅可见且启用的控件提供动作。会话授权、密码框、标准确认框和文件选择器不开放。
 
@@ -164,9 +166,9 @@ HTTP 服务必须支持非流式请求。远程地址使用 HTTPS。本机可用
 
 ### 操作授权和画面
 
-**只读、逐项确认、自动** 三选一。新配置默认逐项确认。自动模式允许当前服务直接执行请求，文件写入等操作未必能撤销。关闭 **允许按需发送画布图像** 可禁止请求画面。HTTP 和 Codex 最多每轮 3 张，需模型本身支持视觉。Claude Code 和 Harness 只接收文字。**停止** 取消待执行操作，已完成的修改请在 History 中撤销。外部 MCP 权限独立设置。
+**只读、逐项确认、自动** 三选一。新配置默认逐项确认。自动模式允许当前服务直接执行请求，文件写入等操作未必能撤销。关闭 **允许按需发送画布图像** 可禁止请求画面。HTTP 和 Codex 每轮最多 16 张，长边上限 2048 像素，需模型本身支持视觉。Claude Code 和 Harness 只接收文字。**停止** 取消待执行操作，已完成的修改请在 History 中撤销。外部 MCP 权限独立设置。
 
-发送时会附带当前帧、分析范围、选择和数据修订号等摘要，模型可能进一步读取路径及未保存修改。助手一次请求一个工具，例如 `{"tool":"scene","arguments":{"limit":20}}`。模型需能遵循这种文本格式。每轮最多 12 次请求，单次超时 120 秒，Codex 为 180 秒。单项编辑使用 `"finish":true` 并成功新增历史命令时，可直接显示操作记录。
+发送时会附带当前帧、分析范围、选择和数据修订号等摘要，模型可能进一步读取路径及未保存修改。助手一次请求一个工具，例如 `{"tool":"scene","arguments":{"limit":20}}`。模型需能遵循这种文本格式。每轮最多 64 次请求，单次超时 120 秒，Codex 为 180 秒。单项编辑使用 `"finish":true` 并成功新增历史命令时，可直接显示操作记录。
 
 示例可在副本中试用“删除 15 号蜜蜂在开始帧之前的部分”。起始帧为 866 时，删除范围是第 1–865 帧。切帧不改变显式范围，数据修订号变化时重新核验。画布和跟踪点操作要求帧号吻合。
 
@@ -175,8 +177,8 @@ HTTP 服务必须支持非流式请求。远程地址使用 HTTPS。本机可用
 - **复用 Codex 服务** 默认开启。首次发送才启动 `codex app-server`，通过标准输入输出连接。连续请求只补充新内容。最后一次答复后空闲 120 秒自动关闭，停止、关闭面板、切换服务或项目会结束对应进程。关闭复用后按次使用 `codex exec --ephemeral`。两种方式都独立于已打开的 Codex 桌面窗口。`codex_https_only` 只影响临时请求，保存的线程使用内置 `openai` 提供商。
 - **保存当前项目对话** 是按服务记住的选择。打开具备文件路径的项目后，完成一轮才将文字写入系统应用数据目录的 `reviewer-chats`。按项目、服务地址、模型和调用方式隔离，最多保留 200 条显示记录和 11 轮上下文。切换配置前先选好该选项。清空对话可删除当前本地记录，关闭保存不会删除以前保存的记录。
 - 同时开启保存和复用时，Codex 也会保存线程，可能包含项目摘要、工具结果和图片。关闭面板或空闲退出后可恢复线程。该记录由 Codex 独立管理，桌面端可能显示 `Current state` 和 JSON 工具请求。要从桌面端直接操作 Reviewer，请使用 16.2 的 MCP 连接。清空 Reviewer 对话不会删除 Codex 记录。
-- 其他调用及新建线程默认发送最近 3 轮，每条最多 1,000 字符。需要找回更早的内容时，打开 **向量模型**，设置向量服务地址、模型 ID 和专用密钥，再勾选 **检索早期对话**。支持 OpenAI 兼容、SiliconFlow、Qwen、GLM、Volcengine、MiniMax、Google Gemini、Ollama 原生和 LM Studio。向量模型不负责执行命令。
-- 检索默认关闭。超过 3 轮后，从同一项目更早的至多 8 轮提取问题和答复各前 240 字符，连同本次问题前 512 字符发送给向量服务。已计算的向量暂存在内存。余弦相似度至少 0.45 的候选中最多选 2 轮作为参考。不会自动上传整库或画面。切换项目会清除缓存。已有完整线程或检索失败时跳过检索。操作前以实时标注为准。
+- 其他调用及新建线程默认发送最近 6 轮，每条最多 1,800 字符。启用并配置早期检索时改为最近 3 轮。需要找回更早的内容时，打开 **向量模型**，设置向量服务地址、模型 ID 和专用密钥，再勾选 **检索早期对话**。支持 OpenAI 兼容、SiliconFlow、Qwen、GLM、Volcengine、MiniMax、Google Gemini、Ollama 原生和 LM Studio。向量模型不负责执行命令。
+- 检索默认关闭。超过 3 轮后，从同一项目更早的至多 37 轮提取问题和答复各前 240 字符，连同本次问题前 512 字符发送给向量服务。已计算的向量暂存在内存。余弦相似度至少 0.45 的候选中最多选 2 轮作为参考。不会自动上传整库或画面。切换项目会清除缓存。已有完整线程或检索失败时跳过检索。操作前以实时标注为准。
 
 ## 16.9 画面、坐标和数据量
 
@@ -215,3 +217,23 @@ print(request("trajectory_state", limit=3))
 thumb = request("image", format="jpeg", max_side=512)
 print(thumb["frame"], thumb["overlay_frame"], thumb["size"])
 ```
+
+## 16.11 批量操作、任务和核验
+
+外部写入都要带最新 `state.revision`。用 `request("tools")` 查询参数类型。以下示例仅用于临时副本，先确认 ID 和帧存在。每批支持 1–128 个独立的 `edit_range` 操作，按同一初始状态准备并合成一次撤销记录。若同一 ID 的区间重叠（包括交换和改号目标），请分批执行并重新读取状态。
+
+```python
+state = request("state")
+result = request("batch", revision=state["revision"], operations=[
+    dict(kind="delete", track_id=15, start=1, end=12),
+    dict(kind="delete", track_id=16, start=1, end=12),
+])
+print(result)
+```
+
+- 在 `checks` 中核对条数和已有的 `verified`。仅有数量时另查 `annotations`。异步任务结束后再读，超时先查状态，不要重复写入。
+- `project(section="event_types")` 返回事件类型。`events` 可用 `add/update/delete`，帧范围含首尾。从 `project(section="events")` 获取从 0 开始的索引。`camera` 可设锚点、移动或删除关键帧（`anchor/move/delete`）。先启用补偿并暂停在目标源帧，`slot` 从 0 开始。
+- `scale` 用 `begin` 创建草稿，`add` 增加标尺，`move/insert/delete` 编辑点，`length` 设置段长（`length_cm`）。`bar`、`point` 从 0 开始，插入和改长度时 `point` 表示线段。位置用源帧像素。用 `undo/redo` 修改草稿，检查 `project(section="scale_draft")` 后 `apply` 或 `cancel`。表头操作用 `control` 的 `header`，传入 `axis`（`horizontal/vertical`）和表头局部像素 `points`，可指定 `double`。
+- `save_as` 也接受新 CSV 路径，`registered=True` 导出标定坐标。`export_video` 按当前设置输出新 MP4。目标使用已有本地目录和绝对路径。`inference` 的 `single` 使用当前配置，`pause/stop_single` 控制单项。`queue` 传入 `videos` 路径列表后用 `start/stop` 控制队列。
+- `jobs` 列出近期任务及批量队列。用 `jobs(job_id=...)` 查单个任务。`cancel_job` 请求协作取消，需再次查询最终状态。停止对话不会自动撤销已提交操作。内置助手对有任务编号的保存、视频导出和单项推理先在本地查询最多 15 秒。仍在运行时按编号续查。若返回 `not_started`，请检查本机提示和参数。
+- 暂停后 `image(frames=[10, 20, 30])` 按所给顺序拼出带帧号的原始画面，每张拼图 1–12 帧，不切换当前帧。精确位置另查 `annotations`。内置助手对未指定上限的部分列表自动续读至约 150 项或 12,000 字符，超过时看 `next_offset`。长结果按 32,000 字符分段，用助手内部的 `page(offset)` 读取后续片段。外部 MCP 直接用各查询的分页参数。保留同一项目最近 40 轮对话供选取上下文。

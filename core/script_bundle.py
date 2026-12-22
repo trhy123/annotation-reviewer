@@ -4,16 +4,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import math
 import shutil
 import tempfile
 
 import numpy as np
 import pandas as pd
 
-from app import __version__
 from core.annotation_store import ResultStore, load_annotations
 from core.boutlist_fields import annotation_metadata_with_points
-from core.camera_solution import editor_camera_frame_domain, freeze_camera_solution, normalize_camera_payload
+from core.camera_solution import (analysis_camera_motion, editor_camera_frame_domain,
+                                  freeze_camera_solution, normalize_camera_payload)
 from core.markers import analysis_boundary, analysis_boundary_key
 from core.reviewer_core import V5AnnotationSession, normalize_frame_ranges
 from examples.analysis_example import reproduce
@@ -97,6 +98,7 @@ def _history(path, history, config, check):
     except Exception as exc:
         audit = dict(start={}, steps=[], unavailable=type(exc).__name__)
     audit['mode'] = config['mode']
+    audit['command_format'] = 'annotation-box-delta/1'
     path.write_text(json.dumps(audit, ensure_ascii=False, allow_nan=False, separators=(',', ':')), encoding='utf-8')
 
 
@@ -110,7 +112,8 @@ class ScriptSnapshot:
     saved_source: tuple | None = None
 
     def export(self, destination, *, ranges=None, track_ids=(), classes=(), outputs=DEFAULT_OUTPUTS,
-               mode='reviewed', interpolation='auto', include_extrapolated=False, reference=True, check=lambda: None):
+               mode='reviewed', interpolation='auto', include_extrapolated=False, reference=True,
+               confirmed_fps=None, time_evidence='', inference=None, check=lambda: None):
         """Run on a worker with independent data. Destination must be new."""
         check()
         destination = Path(destination).expanduser().absolute()
@@ -135,13 +138,27 @@ class ScriptSnapshot:
         if rows.empty:
             raise ValueError('No annotations in the selected scope.')
         meta = _metadata(self.metadata, config)
-        if self.live_camera and meta.get('camera_anchor_keyframes'):
+        proof = time_evidence.strip()
+        if confirmed_fps is not None:
+            if not proof or not math.isfinite(float(confirmed_fps)) or float(confirmed_fps) <= 0:
+                raise ValueError('Confirm the original frame rate and provide timing evidence.')
+            config['confirmed_fps'] = float(confirmed_fps)
+        if proof:
+            config['time_evidence'] = proof
+        if meta.get('camera_anchor_keyframes'):
             camera = normalize_camera_payload(meta['camera_anchor_keyframes'])
-            total, verified = self.live_camera
-            count, source = editor_camera_frame_domain(camera, total, meta, source_count_verified=verified,
-                                                        frame_values=self.rows.frame.tolist())
-            if not camera.get('enabled', True) or any(p is not None for slot in camera['keyframes'].values() for p in slot):
+            status = analysis_camera_motion(camera).solution_status
+            config['camera_origin'] = status
+            # Old databases stored observations only. Never silently replace a corrupt solution.
+            if status == 'missing_saved_camera_solution' and any(
+                    p is not None for slot in camera.get('keyframes', {}).values() for p in slot):
+                total, verified = self.live_camera or (meta['info_video'].get('total_frames'), False)
+                count, source = editor_camera_frame_domain(camera, total, meta, source_count_verified=verified,
+                                                            frame_values=self.rows.frame.tolist())
                 camera = freeze_camera_solution(camera, count, frame_count_source=source)
+                config.update(camera_origin='reconstructed_from_anchors', camera_frame_source=source)
+            elif status == 'invalid_saved_camera_solution':
+                raise ValueError('Invalid saved Camera solution. Review and save Camera before export.')
             meta['camera_anchor_keyframes'] = camera
         backend = backend_provenance()
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -156,6 +173,8 @@ class ScriptSnapshot:
             requirements = (TEMPLATE / 'requirements.txt').read_text(encoding='utf-8').splitlines()
             (root / 'requirements.txt').write_text(''.join(s + '\n' for s in requirements if not s.startswith('pytest')), encoding='utf-8')
             _write(root / 'analysis_config.json', config)
+            if inference:
+                _write(root / 'inference_recipe.json', inference)
             with ResultStore(root / 'inputs/reviewed.sqlite', exclusive=True, finalize=True) as store:
                 store.save(rows, metadata_values=meta, compact=True)
             check()
@@ -169,7 +188,7 @@ class ScriptSnapshot:
                 ref = root / 'reference_results'
                 report = reproduce.run(root, ref, check)
                 hashes = {p.name: reproduce.digest(p) for p in sorted(ref.iterdir())}
-            _write(root / 'manifest.json', dict(application=f'Annotation Reviewer {__version__}', backend=backend['sha256'],
+            _write(root / 'manifest.json', dict(application='Annotation Reviewer', backend=backend['sha256'],
                    numpy=np.__version__, pandas=pd.__version__, inputs=inputs, reference=hashes))
             check()
             if destination.exists():
@@ -195,7 +214,13 @@ def export_sqlite(source, destination, **options):
                           saved_source=(Path(source), meta.get('save_revision', 0))).export(destination, **options)
 
 
-USAGE = f"""# Annotation Reviewer Script {__version__}
+USAGE = """# Annotation Reviewer Script
+
+Open this folder with File > Script > Import and replay in Reviewer, or run the script below.
+Only run scripts from trusted sources. Viewer import reads data without running package code.
+Check quality.json for valid positions, time evidence, Camera origin and replay coverage.
+Reference equality alone does not prove that positions or experimental time are valid.
+If present, inference_recipe.json describes upstream settings and requires separate weights and video.
 
 Use Python 3.11+ in a fresh environment. Open a terminal in this folder.
 
@@ -210,7 +235,9 @@ The reviewed SQLite subset is authoritative. Source frames are one-based and ran
 are inclusive. IDs are grouped by class. Only consecutive valid points contribute
 to path length. Speed uses verified experiment seconds. Blank values mean unavailable.
 See quality.json for units, validity, skipped plots and any history audit.
-Replay is optional. In history mode, the exporter applies available editor commands
+Replay is optional. inputs/history.json stores ordered operations and exact box deltas.
+Use python reproduce.py --apply-to START.sqlite with an exact matching initial state.
+Only the exported scope is compared. Input databases are always read-only. In history mode, the exporter applies available editor commands
 and saves ordered box changes. In saves mode it reverses the SQLite journal to a
 consistent starting save and records forward changes.
 Run python reproduce.py --save-step 2 to export the second save when present. Unsaved changes can

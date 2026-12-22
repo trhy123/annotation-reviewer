@@ -1,13 +1,15 @@
 """Export an isolated analysis bundle without saving the live project."""
+import hashlib
 from pathlib import Path
 import re
 
 from PySide6.QtCore import Qt, QThread
-from PySide6.QtWidgets import QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QTabWidget, QVBoxLayout, QWidget
 from app.i18n import tr
 from core.reviewer_core import parse_frame_ranges, ranges_to_text
 from core.script_bundle import DEFAULT_OUTPUTS
 from ui.help_text import install_dialog_help
+from ui.script_replay import ReplayPanel, admission_text
 from ui.widgets import QCheckBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton
 
 
@@ -33,6 +35,16 @@ class ScriptWorker(QThread):
 
     def run(self):
         try:
+            if 'inference' in self.options:
+                model, recipe = self.options['inference']
+                if model.is_file():
+                    sha = hashlib.sha256()
+                    with model.open('rb') as stream:
+                        for part in iter(lambda: stream.read(1024 * 1024), b''):
+                            self.check()
+                            sha.update(part)
+                    recipe['sha256'] = sha.hexdigest()
+                self.options['inference'] = recipe
             self.report = self.snapshot.export(self.path, check=self.check, **self.options)
         except InterruptedError:
             self.cancelled = True
@@ -45,9 +57,6 @@ class ScriptWorker(QThread):
 def show_script_dialog(window):
     if window.script_dialog is not None:
         window.script_dialog.raise_()
-        return
-    if window.session.working_df.empty:
-        window.statusBar().showMessage(tr('Open a reviewed annotation project first.'), 6000)
         return
     dialog = ScriptDialog(window)
     window.script_dialog = dialog
@@ -66,7 +75,11 @@ class ScriptDialog(QDialog):
         dest = Path(project).absolute()
         outer = QVBoxLayout(self)
         self.form = QWidget()
-        outer.addWidget(self.form)
+        self.tabs = QTabWidget()
+        outer.addWidget(self.tabs)
+        self.tabs.addTab(self.form, tr('Export'))
+        self.replay = ReplayPanel(self)
+        self.tabs.addTab(self.replay, tr('Import and replay'))
         layout = QVBoxLayout(self.form)
         layout.setContentsMargins(0, 0, 0, 0)
         self.options = QFormLayout()
@@ -120,6 +133,17 @@ class ScriptDialog(QDialog):
         layout.addWidget(self.reference)
         self.extrapolated = QCheckBox(tr('Include extrapolated positions'))
         layout.addWidget(self.extrapolated)
+        self.timing = QLineEdit()
+        self.timing.setPlaceholderText(tr('Optional evidence for original experimental time'))
+        self.rate = QLineEdit()
+        self.rate.setPlaceholderText(tr('Confirmed CFR only (fps)'))
+        self.rate.setMaximumWidth(200)
+        clock = QHBoxLayout()
+        clock.addWidget(self.rate)
+        clock.addWidget(self.timing)
+        layout.addLayout(clock)
+        self.include_recipe = QCheckBox(tr('Include current inference settings and model fingerprint'))
+        layout.addWidget(self.include_recipe)
         layout = outer
         self.status = QLabel(tr('Current Scale, Camera and timing settings are included. The original video stays here.'))
         self.status.setWordWrap(True)
@@ -136,8 +160,26 @@ class ScriptDialog(QDialog):
         self.cancel_btn.clicked.connect(self.reject)
         buttons.addWidget(self.cancel_btn)
         layout.addLayout(buttons)
+        self.tabs.currentChanged.connect(self._tab_changed)
+        self.tabs.setCurrentIndex(1 if session.working_df.empty else 0)
+        self.tabs.setTabEnabled(0, not session.working_df.empty)
         install_dialog_help(self)
         self.resize(600, self.sizeHint().height())
+        if self.tabs.currentIndex():
+            self._fit_replay()
+
+    def _tab_changed(self, index):
+        self.export_btn.setVisible(index == 0)
+        self.cancel_btn.setText(tr('Close') if index else tr('Cancel'))
+        self.replay.stop()
+        self.status.clear()
+        if index:
+            self._fit_replay()
+
+    def _fit_replay(self):
+        screen = self.screen().availableGeometry()
+        self.resize(max(self.width(), min(960, screen.width()-60)),
+                    max(self.height(), min(620, screen.height()-100)))
 
     def _describe(self):
         self.options.setRowVisible(self.interpolation, self.mode.currentIndex() == 1)
@@ -177,6 +219,11 @@ class ScriptDialog(QDialog):
                            interpolation=('auto', 'legacy', 'current')[self.interpolation.currentIndex()],
                            track_ids=items(self.ids.text()), classes=items(self.classes.text()),
                            reference=self.reference.isChecked(), include_extrapolated=self.extrapolated.isChecked())
+            options.update(confirmed_fps=float(self.rate.text()) if self.rate.text().strip() else None,
+                           time_evidence=self.timing.text())
+            if self.include_recipe.isChecked():
+                from ui.reviewer_workflows import inference_recipe
+                options['inference'] = inference_recipe(w)
             snapshot = w.reviewer_api.call('snapshot', history=mode == 'history')
         except Exception as exc:
             self.status.setText(tr('Export failed. {reason}', reason=tr(str(exc))))
@@ -185,16 +232,20 @@ class ScriptDialog(QDialog):
         self.worker.finished.connect(self._done)
         self._busy(True)
         self.status.setText(tr('Preparing the analysis package…'))
+        from ui.reviewer_workflows import job_start
+        self.worker.task = job_start(self.parent(), 'script', self.worker.requestInterruption, path)
         self.worker.start()
 
     def _busy(self, busy):
-        self.form.setEnabled(not busy)
+        self.tabs.setEnabled(not busy)
         self.export_btn.setEnabled(not busy)
-        self.cancel_btn.setText(tr('Cancel'))
+        self.cancel_btn.setText(tr('Cancel') if busy or not self.tabs.currentIndex() else tr('Close'))
 
     def _done(self):
         job, self.worker = self.worker, None
         self._busy(False)
+        from ui.reviewer_workflows import job_end
+        job_end(self.parent(), job.task, 'cancelled' if job.cancelled else 'failed' if job.error else 'completed', job.error)
         job.deleteLater()
         if job.cancelled:
             self.status.setText(tr('Export cancelled.'))
@@ -203,8 +254,13 @@ class ScriptDialog(QDialog):
         else:
             message = tr('Package saved to {path}', path=str(job.path))
             if job.report:
-                message += '\n' + tr('{valid} of {rows} valid positions. Unit {unit}.', **{
-                    k: job.report[k] for k in ('valid', 'rows', 'unit')})
+                message += '\n' + admission_text(job.report) + ' ' + tr('Unit {unit}.', unit=job.report['unit'])
+                if not job.report['valid']:
+                    message += '\n' + tr('No positions admitted. Check the exclusions in quality.json.')
+                if not job.report['time_verified']:
+                    message += '\n' + tr('Time unverified. Speeds are unavailable.')
+                if job.report.get('camera_origin') == 'reconstructed_from_anchors':
+                    message += '\n' + tr('Camera motion reconstructed from saved anchors.')
                 if job.report['skipped']:
                     message += '\n' + tr('Skipped plots are listed in quality.json.')
                 if 'history' in job.report:
@@ -226,6 +282,8 @@ class ScriptDialog(QDialog):
                             message += '\n' + tr('Compared with current annotations: {missing} missing, {extra} extra. See replay_differences.csv.',
                                                  missing=audit['missing'], extra=audit['extra'])
             self.status.setText(message)
+            self.replay.path.setText(str(job.path))
+            self.replay.baseline.clear()
             self.destination.setText(str(suggested_folder(job.path)))
             self.cancel_btn.setText(tr('Close'))
 
@@ -234,4 +292,5 @@ class ScriptDialog(QDialog):
             self.worker.requestInterruption()
             self.status.setText(tr('Cancelling…'))
             return
+        self.replay.stop()
         super().reject()

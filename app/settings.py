@@ -234,8 +234,27 @@ def _ini_order_schema(path, modified, size):
     return _ini_sections(Path(path).read_text(encoding='utf-8-sig'))[1]
 
 
+@lru_cache(maxsize=1)
+def _ai_key_order():
+    # Profiles are created on demand and never copied into platform templates.
+    from ui.reviewer_providers import EMBEDDINGS, PROVIDERS
+
+    keys = ['provider']
+    for slug, _, _ in PROVIDERS.values():
+        fields = ['executable', 'base', 'key', 'model', 'effort', 'language',
+                  'actions', 'always', 'images', 'save_chat']
+        if slug == 'codex':
+            fields.extend(['reuse', 'https_only'])
+        keys.extend(f'{slug}_{field}' for field in [*fields, 'models'])
+    keys.append('vector_provider')
+    for name in EMBEDDINGS:
+        slug = name.lower().replace(' ', '_')
+        keys.extend(f'vector_{slug}_{field}' for field in ('base', 'key', 'model'))
+    return {key: i for i, key in enumerate(keys)}
+
+
 def order_settings_ini(path, template=None):
-    """Use the platform template as the single source of settings-file order."""
+    """Follow the platform template and the provider menu for dynamic AI profiles."""
     from PySide6.QtCore import QSaveFile,QIODevice
     import re
     if template is None:
@@ -253,6 +272,8 @@ def order_settings_ini(path, template=None):
         if 'marker_types' in section_names:
             section_names.remove('marker_types')
         section_names.insert(section_names.index('event_types'), 'marker_types')
+    if 'ai' not in section_names:
+        section_names.append('ai')
     section_order = {name: index for index, name in enumerate(section_names)}
     trees,depths={},{}
     for name,_,records in schema:
@@ -267,6 +288,11 @@ def order_settings_ini(path, template=None):
     def natural(value):
         return tuple((0,int(part)) if part.isdigit() else (1,part.casefold()) for part in re.split(r'(\d+)',value))
     def record_order(section,key):
+        if section == 'ai':
+            order = _ai_key_order()
+            # Each endpoint has its own credential and model catalogue.
+            field = re.sub(r'_(key|models)_[0-9a-f]{64}$', r'_\1', key)
+            return order.get(field, len(order)), natural(key), key
         parts=key.split('\\')
         tree,levels=trees.get(section,{}),depths.get(section,{})
         result=[]

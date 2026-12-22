@@ -148,7 +148,7 @@ class ReviewerBridge(QLocalServer):
         def check_pending():
             # A large edit runs its own event loop. Wait for the actual result unless
             # a dialog needs a response. Keep below the client's 30-second deadline.
-            if (pending.interval() == 150 and name in ('edit', 'update_box', 'edit_range', 'undo', 'redo')
+            if (pending.interval() == 150 and name in ('edit', 'update_box', 'edit_range', 'batch', 'undo', 'redo')
                     and not QApplication.activeModalWidget()):
                 pending.start(15000)
                 return

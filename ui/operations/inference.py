@@ -465,6 +465,13 @@ class OperationsInferenceMixin:
             args.append("--emit-progress-rows")
         proc.setArguments(args)
         proc.setProperty("stdout_buffer", "")
+        from ui.reviewer_workflows import job_start
+        def stop_job():
+            if batch_dialog is None:
+                self.stop_inference_process()
+            elif proc in batch_dialog.active_processes:
+                batch_dialog.request_stop(proc, batch_dialog.active_processes[proc])
+        proc.reviewer_job = job_start(self, 'inference', stop_job, video_path)
         proc.setProperty("batch_dialog", batch_dialog)
         proc.setProperty("control_file", str(control))
         proc.setProperty("config_file", mode_args[mode_args.index('--postprocess-config') + 1])
@@ -534,6 +541,8 @@ class OperationsInferenceMixin:
         elif event == "progress":
             frame = safe_int(payload.get("frame"), 0) or 0
             total = safe_int(payload.get("total"), 1) or 1
+            if getattr(proc, 'reviewer_job', None):
+                proc.reviewer_job.update(frame=frame, total=total)
             if (proc is not None and proc.property("video_path") and self.session.video_path is not None
                     and Path(proc.property("video_path")).resolve() != Path(self.session.video_path).resolve()):
                 return
@@ -598,6 +607,8 @@ class OperationsInferenceMixin:
                 self.load_inferred_annotations(self.latest_partial_annotation_path)
 
     def inference_finished(self, proc: QProcess, _exit_code: int, _status) -> None:
+        from ui.reviewer_workflows import inference_job_end
+        inference_job_end(self, proc, _exit_code)
         batch_dialog = proc.property("batch_dialog")
         if self.inference_process is proc:
             self.inference_process = None

@@ -13,10 +13,11 @@ from ui import reviewer_controls as controls
 from core.reviewer_core import EditCommand
 from core.script_bundle import COLUMNS, ScriptSnapshot
 from media.video_timeline import has_picture_refs
+from ui.reviewer_workflows import WorkflowActions, frame_sheet
 from ui.time_review import review_states, timeline_for_save
 
 
-class ReviewerAPI(QObject):
+class ReviewerAPI(QObject, WorkflowActions):
     """Use call() on the owner thread or submit() from a worker."""
     _request = Signal(object)
 
@@ -32,33 +33,64 @@ class ReviewerAPI(QObject):
                              seek=self._seek, select=self._select, playback=self._playback,
                              update_box=self._update_box, edit=self._edit, control=self._control,
                              canvas=self._canvas, undo=self._undo, redo=self._redo)
+        self._read.update(jobs=self._jobs)
+        self._actions.update(batch=self._batch, events=self._events, camera=self._camera,
+                             scale=self._scale, export_video=self._export_video,
+                             inference=self._inference, cancel_job=self._cancel_job)
+        self.job_serial = 0
+        self.tasks = {}
         self._pending = set()
         self.destroyed.connect(lambda *_, pending=self._pending: [f.cancel() for f in tuple(pending)])
 
     def capabilities(self):
         return dict(version=1, read=sorted(self._read), actions=sorted(self._actions))
 
+    def _schema(self, fn):
+        kinds = {float: 'number', str: 'string', int: 'integer', bool: 'boolean', dict: 'object', list: 'array'}
+        properties = {}
+        required = []
+        for key, param in inspect.signature(fn, eval_str=True).parameters.items():
+            properties[key] = {'type': kinds[param.annotation]} if param.annotation in kinds else {}
+            if param.default is inspect.Parameter.empty:
+                required.append(key)
+        if 'value' in properties:
+            properties['value'] = {'anyOf': [{'type': t} for t in ('boolean', 'number', 'string', 'array', 'object', 'null')]}
+        if 'box' in properties:
+            properties['box'] = dict(type='object', required=list('xywh'), additionalProperties=False,
+                                     properties={c: dict(type='number') for c in 'xywh'})
+        for key, prop in properties.items():
+            if prop.get('type') != 'array':
+                continue
+            if key in ('videos', 'modifiers'):
+                prop['items'] = dict(type='string')
+            elif key in ('path', 'revision', 'crop', 'frames'):
+                prop['items'] = dict(type='integer')
+            elif key not in ('points', 'operations'):
+                raise TypeError('Specify array items for ' + key)
+            if key == 'points':
+                prop['items'] = dict(type='array', minItems=2, maxItems=2, items=dict(type='number'))
+            if key == 'crop':
+                prop.update(minItems=4, maxItems=4)
+            if key == 'frames':
+                prop.update(minItems=1, maxItems=12)
+            if key == 'operations':
+                prop.update(minItems=1, maxItems=128, items=self._schema(self._edit_range))
+        return dict(type='object', properties=properties, required=required, additionalProperties=False)
+
     def tools(self, allow_actions=False):
         """Derive external tool schemas from the same bound, explicitly registered methods."""
-        kinds = {float: 'number', str: 'string', int: 'integer', bool: 'boolean', dict: 'object', list: 'array'}
         tools = []
         for name, fn in (self._read | (self._actions if allow_actions else {})).items():
             if name == 'snapshot':  # A local Python object, including paths and DataFrames.
                 continue
-            properties = {}
-            required = []
-            for key, param in inspect.signature(fn).parameters.items():
-                properties[key] = {'type': kinds[param.annotation]} if param.annotation in kinds else {}
-                if param.default is inspect.Parameter.empty:
-                    required.append(key)
+            schema = self._schema(fn)
+            properties, required = schema['properties'], schema['required']
             if name in self._actions:
                 properties['revision'] = dict(type='array', items={'type': 'integer'},
-                                              description='Copy revision from the latest state.')
+                                              minItems=3, maxItems=3, description='Copy revision from the latest state.')
                 if 'revision' not in required:
                     required.append('revision')
-            tools.append(dict(name=name, description=inspect.getdoc(fn),
-                              inputSchema=dict(type='object', properties=properties,
-                                               required=required, additionalProperties=False)))
+            tools.append(dict(name=name, description=inspect.getdoc(fn), inputSchema=schema))
         return tools
 
     def call(self, operation, *, allow_actions=False, **args):
@@ -70,8 +102,9 @@ class ReviewerAPI(QObject):
                 raise KeyError(operation)
             if not allow_actions:
                 raise PermissionError(operation)
-            self._check_ready()
-            if operation != 'control' and QApplication.activeModalWidget() is not None:
+            if operation != 'cancel_job':
+                self._check_ready()
+            if operation not in ('control', 'cancel_job') and QApplication.activeModalWidget() is not None:
                 raise RuntimeError('Close the active dialog first.')
             if 'revision' in args:
                 if args['revision'] != self.revision():
@@ -133,6 +166,12 @@ class ReviewerAPI(QObject):
                      playing=w.playback_is_running(), busy=busy, revision=self.revision(),
                      dirty=bool(session.dirty), selected_ids=sorted(map(int, w.selected_track_ids)),
                      selected_uids=sorted(map(str, w.selected_uids)))
+        if script and script.replay.model:
+            view = script.replay
+            state['script'].update(step=view.step.value(), frame=view.frame.value(), steps=len(view.model.steps),
+                                   matches=view.model.matches, coverage=view.model.coverage,
+                                   baseline_verified=view.model.baseline_verified, missing=view.model.missing,
+                                   extra=view.model.extra, prior=view.model.prior, skipped=len(view.model.skips))
         if not busy:
             actions, history, fields, reason = w.pending_project_changes()
             state.update(unsaved=bool(session.dirty or actions or history or fields or reason),
@@ -144,10 +183,11 @@ class ReviewerAPI(QObject):
         return state
 
     def _project(self, section: str = ''):
-        """Read project metadata. Optional section: points, events, scale, scale_draft, camera, timeline."""
+        """Read project metadata. Optional section: points, events, event_types, scale, scale_draft, camera, timeline."""
         self._check_ready()
         w = self.parent()
         sections = dict(points=w.compact_session_metadata, events=w.compact_session_events,
+                        event_types=w.event_type_map,
                         scale=w.compact_scale_calibration, camera=w.compact_camera_state,
                         timeline=lambda: timeline_for_save(w))
         if section == 'scale_draft' or w.scale_edit_active:
@@ -239,7 +279,7 @@ class ReviewerAPI(QObject):
         return controls.item_page(self._widget(name), [] if path is None else path, offset, limit)
 
     def _control(self, name: str, verb: str, value=None):
-        """Use reveal to switch to containing tabs. Visible control verbs: trigger, click, menu(index), dismiss, double, pointer({points,button,modifiers,double} in surface pixels), check (bool), index, value, text, submit, select/activate [row,col], select_many [[row,col]], set_cell/check_cell [row,col,value], cell_control [row,col,verb,arg], choose/activate_item(path), check_item/expand([path,bool]), drop_videos(paths). Zero based."""
+        """Use reveal to switch to containing tabs. Visible control verbs: header({axis,points,double}), trigger, click, menu(index), dismiss, double, pointer({points,button,modifiers,double} in surface pixels), check (bool), index, value, text, submit, select/activate [row,col], select_many [[row,col]], set_cell/check_cell [row,col,value], cell_control [row,col,verb,arg], choose/activate_item(path), check_item/expand([path,bool]), drop_videos(paths). Zero based."""
         return controls.operate(self._widget(name), verb, value)
 
     def _canvas(self, frame: int, points: list, revision: list, space: str = 'source',
@@ -269,21 +309,26 @@ class ReviewerAPI(QObject):
         else:
             raise ValueError('Unsupported project file.')
 
-    def _save_as(self, path: str):
-        """Start normal Save As to a NEW local .sqlite file. Can change the active project. Inspect state.saving and status. Keep any confirmations."""
+    def _save_as(self, path: str, registered: bool = False):
+        """Save As to NEW local .sqlite (can change project) or .csv (registered=true for metric). Poll jobs. Keep confirmations."""
         from pathlib import Path
         from ui.operations.file import OperationsFileMixin
         from ui.preview_editing import editor
         w = self.parent()
         dest = Path(path)
-        if (not dest.is_absolute() or dest.drive.startswith(chr(92) * 2) or dest.suffix.lower() != '.sqlite'
+        if (not dest.is_absolute() or dest.drive.startswith(chr(92) * 2) or dest.suffix.lower() not in ('.sqlite', '.csv')
+                or (registered and dest.suffix.lower() != '.csv')
                 or not dest.parent.is_dir() or dest.exists() or dest.is_symlink()):
-            raise ValueError('Choose a new local .sqlite file in an existing folder.')
+            raise ValueError('Choose a new local .sqlite or .csv file in an existing folder.')
         if (editor(w) is not None or w.video_index_pending() or w.tracking_controller.buffer is not None
                 or getattr(w, 'annotation_save_worker', None) is not None or not w.save_btn.isEnabled()):
             raise ValueError('Finish indexing, preview, tracking or saving before Save As.')
-        OperationsFileMixin._save_annotations(w, save_as=True, destination=dest)
-        return dict(saving=getattr(w, 'annotation_save_worker', None) is not None)
+        if dest.suffix.lower() == '.csv' and (dest.with_suffix('.metadata.json').exists() or dest.with_suffix('.metadata.json').is_symlink()):
+            raise ValueError('Choose a name without an existing metadata file.')
+        start = self.job_serial
+        OperationsFileMixin._save_annotations(w, save_as=True, destination=dest, metric_csv=registered)
+        return dict(saving=getattr(w, 'annotation_save_worker', None) is not None,
+                    job_id=self.job_serial if self.job_serial > start else None)
 
     def _shortcut(self, key: str, modifiers: list = ()):
         """Reviewer key: Return, Escape, Delete, Space, arrows (Left/Right/Up/Down), Home, End or one letter/digit. ctrl/shift/alt."""
@@ -436,13 +481,18 @@ class ReviewerAPI(QObject):
         self.parent().redo()
 
     def _image(self, format: str = 'png', max_side: int = 0, crop: list = None, quality: int = 85,
-               layer: str = 'canvas'):
-        """PNG or JPEG. layer=canvas shows overlays. layer=source reads the paused cached video frame without overlays. crop [left,top,width,height] uses canvas or source pixels before max_side resize."""
+               layer: str = 'canvas', frames: list = None):
+        """PNG or JPEG. frames=[...] returns a labelled source contact sheet (1–12 frames). layer=canvas shows overlays. layer=source reads the paused cached video frame without overlays. crop [left,top,width,height] uses canvas or source pixels before max_side resize."""
         w = self.parent()
         canvas = w.canvas
         if format not in ('png', 'jpeg') or not 0 <= max_side <= 8192 or not 1 <= quality <= 100:
             raise ValueError('Use png or jpeg, max_side 0–8192 and quality 1–100.')
-        if layer == 'source':
+        sheet = {}
+        if frames is not None:
+            self._check_ready()
+            layer = 'source'
+            width, height = w.session.width, w.session.height
+        elif layer == 'source':
             self._check_ready()
             frame = w.frame_cache.get(w.current_frame)
             if w.playback_is_running() or frame is None or frame.shape[:2] != (w.session.height, w.session.width):
@@ -461,7 +511,11 @@ class ReviewerAPI(QObject):
             raise ValueError('Crop outside canvas.')
         if layer == 'source':
             from ui.image_helpers import bgr_to_qimage
-            image = bgr_to_qimage(frame[y:y + ch, x:x + cw])
+            if frames is None:
+                image = bgr_to_qimage(frame[y:y + ch, x:x + cw])
+            else:
+                grid, sheet = frame_sheet(w, frames, crop, max_side)
+                image = bgr_to_qimage(grid)
             ratio = 1
         else:
             image = (canvas.grabFramebuffer() if hasattr(canvas, 'grabFramebuffer') and canvas.isValid()
@@ -478,7 +532,7 @@ class ReviewerAPI(QObject):
         return dict(frame=int(w.current_frame), layer=layer, crop=crop, size=[image.width(), image.height()],
                     canvas_size=[canvas.width(), canvas.height()], source_size=[w.session.width, w.session.height],
                     pixel_ratio=ratio, overlay_frame=getattr(canvas, 'overlay_frame_id', None),
-                    **{format: bytes(buf.data())})
+                    **sheet, **{format: bytes(buf.data())})
 
     def _seek(self, frame: int):
         """Pause and seek to a one-based project frame."""
@@ -555,6 +609,9 @@ class ReviewerAPI(QObject):
     def _edit_range(self, kind: str, track_id: int, start: int, end: int,
                     new_id: int = None, label: str = None, box: dict = None):
         """Inclusive frames. delete, class(label), set_id(new_id) for a split or non-overlapping join, swap(new_id) to exchange IDs, add(box,label) on empty frames, update_box(box) on existing rows, interpolate to fill bounded gaps. Before analysis means 1 to state.analysis_start_frame minus 1."""
+        return self._apply_explicit(self._range_command(kind, track_id, start, end, new_id, label, box))
+
+    def _range_command(self, kind, track_id, start, end, new_id=None, label=None, box=None):
         w = self.parent()
         if (type(track_id) is not int or type(start) is not int or type(end) is not int
                 or not 1 <= start <= end <= w.session.max_frame or not 0 <= track_id <= 2147483647
@@ -568,7 +625,7 @@ class ReviewerAPI(QObject):
                 raise ValueError('No bounded gaps in this range.')
             params = dict(track_id=track_id, anchors=anchors,
                           gap_ranges=[(max(start, a), min(end, b)) for a, b in gaps])
-            return self._apply_explicit(EditCommand(kind, params))
+            return EditCommand(kind, params)
         rows = w.session.working_df
         in_range = rows.loc[rows.frame.between(start, end)]
         frames = in_range.loc[in_range.track_id == track_id, 'frame']
@@ -578,7 +635,7 @@ class ReviewerAPI(QObject):
                 raise ValueError('Choose a class from state.classes and an ID absent throughout the range.')
             params['class'] = label
             params['box'] = self._box(box)
-            return self._apply_explicit(EditCommand(kind, params))
+            return EditCommand(kind, params)
         if frames.empty:
             raise ValueError('No positions in this range.')
         if kind in ('set_id', 'swap'):
@@ -589,7 +646,7 @@ class ReviewerAPI(QObject):
                 if other.empty or other.duplicated().any() or frames.duplicated().any():
                     raise ValueError('Swap requires two unambiguous tracks in this range.')
                 command = EditCommand('swap_range', dict(id_a=track_id, id_b=new_id, ranges=[(start, end)]))
-                return self._apply_explicit(command)
+                return command
             if frames.duplicated().any() or other.isin(frames).any():
                 raise ValueError('Resolve overlapping IDs in Reviewer.')
             params['new_id'] = new_id
@@ -603,7 +660,7 @@ class ReviewerAPI(QObject):
             params['track_ids'] = [params.pop('track_id')]
         else:
             raise ValueError('Unsupported range edit.')
-        return self._apply_explicit(EditCommand(kind, params))
+        return EditCommand(kind, params)
 
     def _snapshot(self, history=False):
         self._check_ready()

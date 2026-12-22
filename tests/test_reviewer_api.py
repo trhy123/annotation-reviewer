@@ -73,6 +73,11 @@ class ReviewerTests(unittest.TestCase):
         w.table = QTableWidget(3, 2, w)
         w.table.setItem(1, 1, QTableWidgetItem('b'))
         w.table.show()
+        clicks = []
+        w.table.horizontalHeader().sectionClicked.connect(clicks.append)
+        api.call('control', name='table', verb='header', allow_actions=True,
+                 value=dict(axis='horizontal', points=[[12, 6]]))
+        self.assertEqual(clicks, [0])
         page = api.call('table', name='table', offset=1, limit=1)
         self.assertEqual(page['rows'][0]['cells'][1], 'b')
         api.call('control', name='table', verb='select', value=[1, 1], allow_actions=True)
@@ -218,7 +223,7 @@ for name, args in [('snapshot', {}), ('seek', {'frame': 3, 'revision': request('
         dialog.readonly.click()
         self.run_client("""
 from scripts.reviewer_mcp import request
-assert len(request('tools')) == 10
+assert len(request('tools')) == 11
 try:
     request('seek', frame=1, revision=request('state')['revision'])
 except RuntimeError:
@@ -293,7 +298,9 @@ request('seek', frame=4, revision=s['revision'])
         w.mcp_btn.click()
         dialog = w.mcp_dialog
         dialog.actions.click()
-        with patch.object(w, 'seek_frame') as seek:
+        with (patch.object(w, 'seek_frame') as seek,
+              patch.object(w, 'prepare_for_annotation_edit', return_value=True),
+              patch.object(w, 'require_video_index', return_value=True), patch.object(w, 'sync_video_to_frame')):
             self.run_client("""
 import asyncio, json, os, sys
 from mcp import ClientSession, StdioServerParameters
@@ -309,8 +316,9 @@ async def check():
         actions = {t.name for t in tools if 'revision' in t.inputSchema['required']}
         assert actions == {'control', 'open_file', 'save_as', 'canvas', 'edit', 'edit_range',
                            'seek', 'select', 'update_box', 'undo', 'redo', 'playback',
-                           'tracking', 'trajectory', 'shortcut'}
-        assert names - actions == {'scene', 'state', 'annotations', 'history', 'trajectory_state',
+                           'tracking', 'trajectory', 'shortcut', 'batch', 'camera', 'events',
+                           'scale', 'inference', 'cancel_job', 'export_video'}
+        assert names - actions == {'jobs', 'scene', 'state', 'annotations', 'history', 'trajectory_state',
                                    'project', 'controls', 'table', 'items', 'image'}
         assert {'state', 'annotations', 'project', 'controls', 'canvas', 'edit', 'image'} <= names
         assert 'snapshot' not in names
@@ -335,6 +343,10 @@ async def check():
                 args = {key: {'integer': 1, 'array': [], 'string': 'unknown', 'boolean': False,
                               'object': {}}[tool.inputSchema['properties'][key]['type']]
                         for key in tool.inputSchema['required']}
+                if 'box' in args:
+                    args['box'] = dict(x=10, y=10, w=2, h=2)
+                if 'operations' in args:
+                    args['operations'] = [dict(kind='delete', track_id=1, start=1, end=1)]
                 args['revision'] = [-1, -1, -1]
                 refusal = await session.call_tool(tool.name, args)
                 assert refusal.isError and 'project changed' in refusal.content[0].text, refusal
@@ -342,6 +354,12 @@ async def check():
         assert image.content[0].data.startswith('iVBOR')
         assert (await session.call_tool('seek', {'frame':2, 'revision':[0]})).isError
         await result('seek', frame=4, revision=rev)
+        data = await result('batch', operations=[dict(kind='delete', track_id=1, start=1, end=2)],
+                            revision=(await result('state'))['revision'])
+        assert data['result']['checks'][0]['verified'], data
+        assert not (await result('scene', frame=1, track_id=1))['boxes']
+        await result('undo', revision=(await result('state'))['revision'])
+        assert (await result('scene', frame=1, track_id=1))['total'] == 1
 asyncio.run(check())
 """, self.session_config())
             seek.assert_called_once_with(4, preserve_playback=False)

@@ -1,7 +1,5 @@
 # Annotation Reviewer
 
-Development version **0.80**
-
 English | [中文](README_zh.md)
 
 ![Annotation Reviewer interface](packaging/AnnotationReviewerUI_view1.png)

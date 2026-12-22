@@ -370,7 +370,7 @@ WINDOW_HELP = {
     'ai_btn': 'Ask a model about the current project. Review proposed actions before applying them.',
     'mcp_enable_check': 'Start local access. Save Others to remember the setting. Use Details to start a temporary session.',
     'mcp_btn': 'Manage access for local Python and MCP clients. Sessions start read-only by default.',
-    'script_btn': 'Export a standalone Python analysis and the selected annotations, with optional edit replay.',
+    'script_btn': 'Export a standalone Python analysis or import a Script package to compare annotation changes.',
     'profiler_clear_btn': 'Clear accumulated runtime profiling samples.',
     'profiler_copy_btn': 'Copy the profiling report to the clipboard.',
     'slider': 'Click or drag the upper track to seek by decoded-picture number. Below it, click a visible band or marker; distant blank space does not seek. Snapping expands for isolated targets and shrinks near competing targets. Hover shows the target and, when enabled, a video-only thumbnail. Alt+Left/Right browses previous/next positions; Shift+Left/Right steps 5 seconds. Browse positions with Backspace or mouse Back/Forward; add Ctrl to restore selections and their frame.',

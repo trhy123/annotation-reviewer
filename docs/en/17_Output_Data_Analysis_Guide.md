@@ -448,6 +448,8 @@ Choose workers from measured peak memory and available cores. The example uses s
 
 ## 17.7 Run and verify a script
 
+### 17.7.1 Run the script and verify results from the command line
+
 Open a reviewed annotation with two tracks visible together. In **File → Script**, enter their IDs in **Track IDs**, keep a range where both are present and select **Pairwise distances**. Keep reference results enabled and click **Export**. Copy the entire new folder to the analysis computer. The original video, detector and desktop application are unnecessary. Inspect scripts from others before running them.
 
 In a fresh Python 3.11 or later environment, open a terminal in the folder and run
@@ -475,3 +477,11 @@ python reproduce.py --verify --save-step 2
 
 Open `save_2.csv` in the new results folder. Save numbers start at one. A broken chain limits replay to a consistent suffix. Check `first_save`, `transactions` and `journal_gap`. A row hash may change without a stored field change. Differences between the number of changed hashes and logged updates appear in `update_count_differences`. Compare against an independent original or earlier save when available. A match alone cannot prove that every intermediate change was recorded.
 To try different output choices, edit `analysis_config.json` in a copy and run without verification. Re-export to change the data subset or restore omitted events. Share the folder only after checking marker labels, event types, calibration, timing evidence and any earlier positions. Source video and model weights are excluded.
+
+### 17.7.2 Inspect a package in the editor
+
+1. Open **File → Script → Import and replay**, select the extracted folder containing `manifest.json` and click **Import**. Reviewer checks files and reads data without executing package code or replacing the open project. Run command-line scripts only from trusted packages.
+2. A reviewed snapshot supports browsing saved frames. Both replay modes support play, pause, stepping in either direction and jumping to a step or frame. Left shows the state before a change and right shows the result. Orange and teal mark changes. Dashed boxes are excluded. **Focus changes** magnifies the same region on both sides by default. Uncheck it to see the whole frame. Boxes and IDs appear in source coordinates, even without video. Earlier commands may already be folded into the starting state. Check the reason and coverage for steps with no box changes.
+3. For an independent check choose a **Starting file**. Its boxes must match the recorded starting state within the exported scope. Alternatively, run `python reproduce.py --apply-to "starting.sqlite"`. The script applies box changes and writes `replayed_boxes.csv` and a report while leaving the starting database intact. Clear this field to check the packaged starting state alone if the supplied file differs. Calibration and timing still come from the final snapshot.
+4. Review `quality.json` for timing evidence and Camera origin. Compare `admission_counts` with `metric_status_counts`. A box excluded by its analysis flag may still have valid coordinates. When an older database has anchors alone, export reconstructs motion with the shared backend and records the source. Review invalid stored solutions before exporting. Supply a constant frame rate and evidence only when independently confirmed. Unverified time leaves speeds blank. A result with no admitted positions fails `--verify` even with matching files. Check excluded rows when coverage is partial.
+5. Optionally include `inference_recipe.json` with current detection and postprocessing settings, model filename and SHA-256 when available. These settings cannot establish the configuration of an earlier run. Supply video and weights separately. Replay starts with saved boxes and does not run detection or training.

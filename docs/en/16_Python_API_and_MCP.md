@@ -17,7 +17,7 @@ External clients connect to this window through a local socket. The assistant se
 ## 16.2 Start and stop a session
 
 1. Open **Display → Others → MCP → Details**. Select **Disabled**, **Read only** or **Read and write** for this run. A fresh installation starts read only. Explicit off preferences are respected. Use the outer **Enable** checkbox and save Others or All to set startup access. Write permission always requires a new grant after restart.
-2. **Read only** permits 10 queries including frames, annotations, paths and unsaved changes. **Read and write** permits another 15 actions including edits, undo and file writes. A permission change immediately affects all external clients of this window. **Disabled** closes the listener and invalidates the session key. Closing the built-in assistant leaves MCP available.
+2. **Read only** permits 11 queries including frames, annotations, paths and unsaved changes. **Read and write** permits another 22 actions including edits, undo and file writes. A permission change immediately affects all external clients of this window. **Disabled** closes the listener and invalidates the session key. Closing the built-in assistant leaves MCP available.
 3. **Copy configuration** provides single-session JSON. Reviewer uses a local socket and a stdio adapter. The default command uses `uv` to run `scripts/reviewer_mcp.py` and may download dependencies on first use. Alternatively, specify a Python 3.11+ executable with `mcp>=1.20,<2` and `PySide6-Essentials>=6.7,<7`, pass only the absolute script path and retain the `AR_REVIEWER_SESSION` environment variable. Keep this configuration out of repositories, shared files and chat messages.
 4. Open a project copy. In the external client ask “Use reviewer state and scene to report the current frame, selected IDs and unsaved state without making changes.” To test writes, enable read and write, read the latest revision, change one box, check annotations and history, then undo. Wait for the overlay frame to match the target frame before interpreting images. Handle native file pickers and confirmation prompts locally. After a pending response or timeout check state before retrying. The first operation may still finish.
 
@@ -30,7 +30,7 @@ External clients connect to this window through a local socket. The assistant se
 | VS Code | Add the `reviewer` entry under `servers` in the user's MCP configuration. Set `"type":"stdio"`, keep `command`, `args` and `env`, then start the service. |
 | Other MCP clients and custom applications | Use the same stdio fields or call Python directly as shown in 16.3. HTTP-only clients require an adapter. |
 
-**Automatic reconnection.** The TOML entry `AR_REVIEWER_DISCOVERY` points to a local file for the current user. Reviewer refreshes the session key on each enabled startup. Codex can start first. Its next call connects once Reviewer is available. After a restart or re-enabling access, read `state.mcp_access` and pass the complete new `revision` for edits. Codex may list all 25 tools even while offline. Reviewer checks each call against the current permission. If windows share settings, only the window holding the file lock provides automatic access. Copy TOML again if you move the script or change settings paths.
+**Automatic reconnection.** The TOML entry `AR_REVIEWER_DISCOVERY` points to a local file for the current user. Reviewer refreshes the session key on each enabled startup. Codex can start first. Its next call connects once Reviewer is available. After a restart or re-enabling access, read `state.mcp_access` and pass the complete new `revision` for edits. Codex may list all 33 tools even while offline. Reviewer checks each call against the current permission. If windows share settings, only the window holding the file lock provides automatic access. Copy TOML again if you move the script or change settings paths.
 
 **Temporary access.** Replace the JSON value of `AR_REVIEWER_SESSION` after a restart or disabling access. Both connection methods are local. Keep the discovery file and session key private. Cloud clients may send content to their service. External chats work independently of the built-in assistant.
 
@@ -52,9 +52,9 @@ print([tool["name"] for tool in tools])
 
 ## 16.4 Discover state and available actions
 
-`request("tools")` returns the current tools and schemas. Read-only access includes `state`, `annotations`, `scene`, `image`, `project`, `controls`, `table`, `items`, `history` and `trajectory_state`. Enabling 15 actions gives 25 tools in total. Request one `project` section at a time using `section` with `points`, `events`, `scale`, `scale_draft`, `camera` or `timeline`. Inspect scale drafts separately from committed calibration.
+`request("tools")` returns the current tools and schemas. Read-only access includes `state`, `annotations`, `scene`, `image`, `project`, `controls`, `table`, `items`, `history`, `trajectory_state` and `jobs`. Enabling 22 actions gives 33 tools in total. Request one `project` section at a time using `section` with `points`, `events`, `event_types`, `scale`, `scale_draft`, `camera` or `timeline`. Inspect scale drafts separately from committed calibration.
 
-Open **Display → Others → MCP → Details → Tools** for all signatures, permissions and descriptions. A trailing question mark marks an optional parameter. The current MCP session executes only authorised calls. The extra in-process Python operation `snapshot` brings that total to 26.
+Open **Display → Others → MCP → Details → Tools** for all signatures, permissions and descriptions. A trailing question mark marks an optional parameter. The current MCP session executes only authorised calls. The extra in-process Python operation `snapshot` brings that total to 34.
 
 | Purpose | Tools |
 | --- | --- |
@@ -63,6 +63,8 @@ Open **Display → Others → MCP → Details → Tools** for all signatures, pe
 | Files, navigation and selection | `open_file`, `save_as`, `playback`, `seek`, `select` |
 | Edits and history navigation | `edit`, `edit_range`, `update_box`, `undo`, `redo` |
 | Interaction and tracking | `control`, `shortcut`, `canvas`, `tracking`, `trajectory` |
+| Ranges and project edits | `batch`, `events`, `camera`, `scale` |
+| Tasks and output | `jobs` (read only), `cancel_job`, `export_video`, `inference` |
 
 - `state` reports selection, revision, unsaved status, any staged box and Script status. `annotations` reads up to 5,000 working rows per page. Uncommitted drawings are separate. `image` returns PNG or JPEG bytes in process, base64 in the external helper and image content over MCP.
 - `controls` accepts `query`, `visible_only`, `offset` and `limit`. Prefer stable attribute names. Rediscover names starting with `@` after rebuilding a dialog. `table` returns up to 200 rows per page. Source frames start at 1. Control and table indices start at 0.
@@ -164,9 +166,9 @@ HTTP services must support non-streaming requests. Use HTTPS for remote addresse
 
 ### Actions and images
 
-Choose one of **Read only**, **Ask first** (initial default) and **Auto**. Auto applies operations directly. Some file operations cannot be undone. Turn off **Allow canvas images on request** to prevent image requests. Codex and HTTP providers support up to three images per turn with a compatible model. Claude Code and Harness use text only. **Stop** cancels pending operations. Use History for completed edits. External MCP has independent permissions.
+Choose one of **Read only**, **Ask first** (initial default) and **Auto**. Auto applies operations directly. Some file operations cannot be undone. Turn off **Allow canvas images on request** to prevent image requests. Codex and HTTP providers support up to 16 images per turn (long side up to 2048 pixels) with a compatible model. Claude Code and Harness use text only. **Stop** cancels pending operations. Use History for completed edits. External MCP has independent permissions.
 
-The initial message includes a snapshot of the frame, analysis boundaries, selection and revision. The model may request paths and unsaved data. It requests one tool per reply, for example `{"tool":"scene","arguments":{"limit":20}}`. Reliability depends on following this text protocol. Each turn allows up to 12 requests, each with a timeout of 120 seconds or 180 seconds for Codex. A successful single edit with `"finish":true` can display a new History command directly.
+The initial message includes a snapshot of the frame, analysis boundaries, selection and revision. The model may request paths and unsaved data. It requests one tool per reply, for example `{"tool":"scene","arguments":{"limit":20}}`. Reliability depends on following this text protocol. Each turn allows up to 64 requests, each with a timeout of 120 seconds or 180 seconds for Codex. A successful single edit with `"finish":true` can display a new History command directly.
 
 On a copy try “Delete the part of track 15 before the start frame.” If analysis starts at frame 866 this targets frames 1–865. Seeking leaves an explicit range valid. A revision change triggers a recheck. Canvas actions and tracking points require the intended frame.
 
@@ -175,8 +177,8 @@ On a copy try “Delete the part of track 15 before the start frame.” If analy
 - **Reuse Codex server** is enabled by default. The first message launches `codex app-server` over stdio. Subsequent requests send only new content. The process exits after 120 seconds of inactivity following a reply, on Stop, when the dock closes or when the project or provider changes. Turning off reuse runs `codex exec --ephemeral` per request. Both operate independently of the desktop window. `codex_https_only` applies to temporary requests. Saved threads use the built-in `openai` provider.
 - **Save chat for this project** is a per-provider preference. For a project with a file path, finished turns save local text under `reviewer-chats` in the application data directory. Project, endpoint, model and connection mode separate records. Up to 200 display entries and 11 exchanges are retained. Choose the setting before starting. Clear chat deletes the active local record. Disabling saving leaves previous records in place.
 - With saving and reuse both on, Codex also saves its own thread, which can include project summaries, tool results and images. Reviewer can resume the thread after closing or going idle. The desktop app may show `Current state` and JSON tool requests. To operate Reviewer directly from the desktop client, connect MCP as in 16.2. Clearing the dock does not erase Codex records.
-- Other calls and new threads use up to three recent exchanges, limited to 1,000 characters per message. For earlier context, click **Embeddings**, enter a separate endpoint, embedding model ID and key, and enable **Search earlier chat**. Supported formats include OpenAI compatible, SiliconFlow, Qwen, GLM, Volcengine, MiniMax, Google Gemini, Ollama native and LM Studio.
-- Retrieval is off by default. After three exchanges, the embedding provider receives up to eight earlier same-project exchanges (240 characters per question and answer) and up to 512 characters of the new question. Vectors are cached in memory. Up to two matches with cosine similarity of at least 0.45 are included as reference. Images and full annotation databases are excluded. Changing projects clears the cache. Existing Codex threads skip retrieval. Search failures fall back to recent messages. Verify edits against current data.
+- Other calls and new threads use up to six recent exchanges, limited to 1,800 characters per message. Configured retrieval reduces this to the three most recent exchanges. For earlier context, click **Embeddings**, enter a separate endpoint, embedding model ID and key, and enable **Search earlier chat**. Supported formats include OpenAI compatible, SiliconFlow, Qwen, GLM, Volcengine, MiniMax, Google Gemini, Ollama native and LM Studio.
+- Retrieval is off by default. After three exchanges, the embedding provider receives up to 37 earlier same-project exchanges (240 characters per question and answer) and up to 512 characters of the new question. Vectors are cached in memory. Up to two matches with cosine similarity of at least 0.45 are included as reference. Images and full annotation databases are excluded. Changing projects clears the cache. Existing Codex threads skip retrieval. Search failures fall back to recent messages. Verify edits against current data.
 
 ## 16.9 Canvas, coordinates and data volume
 
@@ -215,3 +217,23 @@ print(request("trajectory_state", limit=3))
 thumb = request("image", format="jpeg", max_side=512)
 print(thumb["frame"], thumb["overlay_frame"], thumb["size"])
 ```
+
+## 16.11 Batches, tasks and verification
+
+Use the latest `state.revision` for each external write. Query `request("tools")` for parameter types. Use this example on a temporary copy after checking IDs and frames. A batch prepares 1–128 independent `edit_range` edits against one starting state and creates one undo entry. Split overlapping ranges for the same ID, including swap and rename targets, into separate calls and refresh state between them.
+
+```python
+state = request("state")
+result = request("batch", revision=state["revision"], operations=[
+    dict(kind="delete", track_id=15, start=1, end=12),
+    dict(kind="delete", track_id=16, start=1, end=12),
+])
+print(result)
+```
+
+- Inspect counts and any `verified` field in `checks`. When only counts are available, read `annotations`. Wait for background work before checking. After a timeout inspect state before retrying.
+- Read `project(section="event_types")`. Use `events` with `add/update/delete` and inclusive frames. Refresh the zero-based index from `project(section="events")`. For `camera` enable compensation, pause on the source frame and use `anchor/move/delete`. Slots start at zero.
+- Use `scale` with `begin`, `add`, `move/insert/delete` or `length` (in `length_cm`). Both `bar` and `point` are zero-based. For insertion and length, `point` identifies the segment. Use source pixels. Review `project(section="scale_draft")`, use `undo/redo` and finish with `apply` or `cancel`. For table headers use `control` with `header` and pass `axis` (`horizontal/vertical`), header-local pixel `points` and optional `double`.
+- `save_as` accepts new CSV paths. Use `registered=True` for calibrated coordinates. `export_video` uses current settings for a new MP4. Supply absolute local paths in existing directories. For `inference` choose `single` with current settings, `pause/stop_single` for a single job or `queue` with a `videos` list followed by `start/stop` for the batch.
+- `jobs` lists recent tasks and the batch queue. Poll `jobs(job_id=...)` to check one job. `cancel_job` requests cooperative cancellation. Check final status again. Stopping chat leaves submitted actions in place. For saves, video exports and single inference with a job ID the assistant polls locally for up to 15 seconds. Use the ID to check longer jobs again. For `not_started` inspect local prompts and settings.
+- Pause and use `image(frames=[10, 20, 30])` for an ordered sheet of 1–12 labelled source frames without seeking. Read positions from `annotations`. For supported lists without an explicit limit the assistant reads up to about 150 items or 12,000 characters at a time. Look for `next_offset`. Use the internal `page(offset)` helper for results longer than 32,000 characters. External MCP tools have their own paging parameters. The assistant keeps up to 40 exchanges in the current project for context selection.

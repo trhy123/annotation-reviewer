@@ -2486,13 +2486,19 @@ class OperationsCameraMixin:
         frame = self._camera_table_frames[column]
         number, accepted = QInputDialog.getInt(self, tr("Camera motion"), tr("Keyframe number"), frame,
                                                 1, max(frame, self.session.max_frame))
-        if not accepted or number == frame or number in self.camera_motion_keyframes:
-            return
+        if accepted:
+            self.move_camera_keyframe(frame, number)
+
+    def move_camera_keyframe(self, frame, number):
+        if (self.annotation_commit_busy() or frame not in self.camera_motion_keyframes
+                or number in self.camera_motion_keyframes or not 1 <= number <= max(frame, self.session.max_frame)):
+            return False
         self.push_camera_undo()
         self.camera_motion_keyframes[number] = self.camera_motion_keyframes.pop(frame)
         self.add_history_event("camera_keyframe", f"Move camera keyframe {frame} to {number}", frames=str(number), kind="camera")
         self.recompute_camera_motion_from_keyframes(refresh=True)
         self.mark_camera_motion_modified("Camera keyframe moved")
+        return True
 
     def camera_motion_table_item_changed(self, item: QTableWidgetItem) -> None:
         if getattr(self, "_updating_camera_motion_table", False):

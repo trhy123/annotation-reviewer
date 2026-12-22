@@ -378,6 +378,8 @@ CSV is a compact interchange format for results. Use SQLite to keep raw detectio
 
 Finish the current edit and open **File → Script**. Click **Export** to use the displayed ranges, all IDs and classes, the current Scale, Camera and timing, and a new folder beside the project. Edits already applied in the editor are included even if unsaved. Uncommitted tool previews are excluded. Wait for picture indexing to finish if the editor cannot yet map the edited pictures to source frames.
 
+Use **Import and replay** in the same window, select the folder containing `manifest.json` and click **Import**. You can leave the current project open or start without a video. Chapter 17 covers starting annotations, browsing changes and interpreting results.
+
 - **New folder** must be unused. **Browse** chooses its parent. Export leaves the open project and its save state unchanged.
 - **Source frames** are one-based and inclusive. Check the prefilled analysis ranges or enter, for example, `100-180,220-300`. **Use selection** fills in the selected track IDs. A blank ID or class field includes all values. Separate values with commas.
 - **Reviewed annotations** runs the analysis from the current snapshot. All three modes use this same snapshot.

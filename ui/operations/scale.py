@@ -1665,6 +1665,9 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             line['role'] = 'metric_ruler'
             self.write_scale_length_map(line, lengths)
         self.close_scale_segment_editor()
+        self.refresh_scale_segment_edit()
+
+    def refresh_scale_segment_edit(self):
         self.scale_text_user_dirty = False
         self.scale_evidence_changed()
         self.set_scale_field_text(self.scale_pending_calibration())

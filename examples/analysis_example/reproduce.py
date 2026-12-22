@@ -14,10 +14,10 @@ import numpy as np
 import pandas as pd
 
 if __package__:
-    from .utils.readers import read_sqlite
+    from .utils.readers import read_sqlite, _metadata_sqlite
     from .utils.preprocessing import link_breaks
 else:
-    from utils.readers import read_sqlite
+    from utils.readers import read_sqlite, _metadata_sqlite
     from utils.preprocessing import link_breaks
 
 
@@ -195,13 +195,46 @@ def write_diff(path, missing, extra, applied):
             writer.writerow([side, count, *(touched[row[0], row[2]] or ('', '')), *row])
 
 
-def replay(root, output, check, checkpoint=None):
-    if __package__:
-        from .utils.readers import _metadata_sqlite
-    else:
-        from utils.readers import _metadata_sqlite
-    audit = json.loads((root / 'inputs/history.json').read_text(encoding='utf-8'))
+def apply_delta(state, step):
+    """Version 1 of the portable box command. Check the entire precondition first."""
+    if not isinstance(step.get('operation'), str) or (step.get('skip') and not isinstance(step['skip'], str)):
+        raise ValueError('Invalid replay step.')
+    if step.get('skip') or step['operation'] == 'baseline':
+        return step.get('skip')
+    remove, add = step['remove'], step['add']
+    if any(type(n) is not int or n <= 0 for part in (remove, add) for n in part.values()):
+        raise ValueError('Invalid box multiplicity.')
+    if any(state[key] < n for key, n in remove.items()):
+        return 'missing_predecessor'
+    state.subtract(remove)
+    state.update(add)
+    return None
+
+
+def starting_boxes(audit, config, baseline=None):
+    if audit.get('command_format', 'annotation-box-delta/1') != 'annotation-box-delta/1':
+        raise ValueError('Unsupported replay commands.')
     state = Counter(audit['start'])
+    if baseline is not None:
+        frame, _ = _metadata_sqlite(baseline)
+        mask = pd.Series(False, index=frame.index)
+        for start, end in config['ranges']:
+            mask |= frame.frame.between(start, end)
+        if config['classes']:
+            mask &= frame['class'].isin(config['classes'])
+        if config['track_ids']:
+            mask &= frame.track_id.astype(str).str.replace(r'^(-?\d+)\.0+$', r'\1', regex=True).isin(config['track_ids'])
+        initial = annotation_counts(frame.loc[mask])
+        if initial != state or not audit['steps']:
+            raise ValueError('The supplied starting annotations do not match the recorded baseline.')
+        state = initial
+    return state
+
+
+def replay(root, output, check, checkpoint=None, baseline=None):
+    audit = json.loads((root / 'inputs/history.json').read_text(encoding='utf-8'))
+    config = json.loads((root / 'analysis_config.json').read_text(encoding='utf-8'))
+    state = starting_boxes(audit, config, baseline)
     report = {k: v for k, v in audit.items() if k not in ('start', 'steps')}
     report.update(applied=0, skipped=[], matches_reviewed=None, steps=len(audit['steps']))
     policies = Counter(f"{s['interpolation']}:{s['policy_basis']}" for s in audit['steps'] if 'interpolation' in s)
@@ -220,12 +253,8 @@ def replay(root, output, check, checkpoint=None):
                 write_boxes(checkpoint[1], state)
             continue
         if not reason:
-            remove, add = Counter(step['remove']), Counter(step['add'])
-            if any(state[key] < count for key, count in remove.items()):
-                reason = 'missing_predecessor'
-            else:
-                state.subtract(remove)
-                state.update(add)
+            reason = apply_delta(state, step)
+            if not reason:
                 report['applied'] += 1
                 applied.append((source_step, step))
         if reason:
@@ -258,7 +287,7 @@ def replay(root, output, check, checkpoint=None):
                 **{key: report[key] for key in ('failed_steps', 'missing', 'extra', 'matches_saved', 'first_save', 'transactions') if key in report})
 
 
-def run(root, output, check=lambda: None, checkpoint=None):
+def run(root, output, check=lambda: None, checkpoint=None, baseline=None):
     config = json.loads((root / 'analysis_config.json').read_text(encoding='utf-8'))
     if checkpoint and config['mode'] != 'saves':
         raise ValueError('--save-step requires a saved changes package.')
@@ -268,7 +297,12 @@ def run(root, output, check=lambda: None, checkpoint=None):
     if not enabled or enabled.difference(OUTPUTS):
         raise ValueError('Check the selected outputs in analysis_config.json.')
     check()
-    points = read_sqlite(root / 'inputs/reviewed.sqlite', include_extrapolated=config['include_extrapolated'])
+    rate = config.get('confirmed_fps')
+    proof = config.get('time_evidence', '').strip()
+    if rate is not None and not proof:
+        raise ValueError('A confirmed frame rate requires timing evidence.')
+    points = read_sqlite(root / 'inputs/reviewed.sqlite', include_extrapolated=config['include_extrapolated'],
+                         assume_cfr=rate is not None, fps=rate, time_evidence=proof or None)
     verified = bool(points.attrs['time_available'] and points.attrs['time_verified'])
     meta = points.attrs['metadata']
     contract = meta.get('metric_coordinate_contract') or {}
@@ -278,12 +312,24 @@ def run(root, output, check=lambda: None, checkpoint=None):
     report = dict(unit=str(rows.coordinate_unit.iloc[0]), rows=len(rows), valid=int(rows.point_valid.sum()),
                   time_verified=verified, time_basis=points.attrs['time_basis'], skipped=[],
                   scale_status=contract.get('scale_status'), camera_solution=contract.get('camera_solution_status'))
+    report['admission_counts'] = rows.analysis_admission.value_counts().sort_index().to_dict()
+    if 'metric_status' in rows:
+        report['metric_status_counts'] = rows.metric_status.fillna('unknown').value_counts().sort_index().to_dict()
+    report['camera_origin'] = config.get('camera_origin', 'none')
+    report['time_diagnostics'] = meta.get('analysis_timeline', {}).get('time_diagnostics', {})
+    report['warnings'] = []
+    if not report['valid']:
+        report['warnings'].append('no_valid_positions')
+    if not verified:
+        report['warnings'].append('unverified_experiment_time')
     if report['unit'] == 'pixel' and report['scale_status'] in (None, 'available'):
         report['scale_status'] = 'pixel_only'
     if config['mode'] in ('history', 'saves'):
-        report['history'] = replay(root, output, check, checkpoint)
+        report['history'] = replay(root, output, check, checkpoint, baseline)
         if checkpoint and not checkpoint[1].is_file():
             raise ValueError('No save transitions available.')
+    elif baseline is not None:
+        raise ValueError('Use a package with recorded changes.')
     if 'trajectories' in enabled:
         cols = ['frame', *KEYS, 'x_raw', 'y_raw', 'registered_x_px', 'registered_y_px', 'x', 'y',
                 'ruler_s_cm', 'coordinate_unit', 'metric_status', 'camera_frame_status', 'point_valid',
@@ -299,6 +345,14 @@ def run(root, output, check=lambda: None, checkpoint=None):
         check()
         if key in enabled and not plot(rows, output / f'{key}.svg', speed=key == 'speeds'):
             report['skipped'].append(key)
+    replay_info = report.get('history', {})
+    report['positions'] = ('unavailable' if not report['valid'] else
+                           'partial' if report['valid'] < report['rows'] else 'valid')
+    report['replay_status'] = ('not_requested' if not replay_info else
+                               'unavailable' if replay_info['unavailable'] else
+                               'mismatch' if not replay_info['matches_reviewed'] else
+                               'partial' if replay_info['coverage'] == 'partial' else
+                               'matched_with_warnings' if replay_info['coverage'].endswith('warnings') else 'matched')
     (output / 'quality.json').write_text(json.dumps(report, indent=2), encoding='utf-8', newline='\n')
     return report
 
@@ -326,6 +380,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--verify', action='store_true', help='Compare with the original export.')
     parser.add_argument('--save-step', type=int, help='Also export annotation boxes at this saved transaction.')
+    parser.add_argument('--apply-to', type=Path, help='Read a matching baseline SQLite and replay the recorded changes.')
     args = parser.parse_args()
     root = Path(__file__).resolve().parent
     manifest = json.loads((root / 'manifest.json').read_text(encoding='utf-8'))
@@ -338,7 +393,7 @@ def main():
         checkpoint = None
         if args.save_step is not None:
             checkpoint = (args.save_step, Path(temp) / f'save_{args.save_step}.csv')
-        report = run(root, out, checkpoint=checkpoint)
+        report = run(root, out, checkpoint=checkpoint, baseline=args.apply_to)
         if args.verify:
             verify(root, out, manifest)
             print('Reference verification passed. Replay status is reported separately.')
@@ -353,7 +408,11 @@ def main():
             index += 1
             result = root / f'results_{index}'
         out.rename(result)
+        for warning in report['warnings']:
+            print('WARNING:', warning)
         print(result, report)
+        if args.verify and not report['valid']:
+            raise SystemExit('No positions admitted. Check the exclusions in quality.json.')
 
 
 if __name__ == '__main__':

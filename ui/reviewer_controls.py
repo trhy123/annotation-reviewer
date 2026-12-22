@@ -1,5 +1,4 @@
 """Discover and operate Reviewer widgets without moving the desktop pointer."""
-from itertools import count
 import math
 
 from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, QPoint, QPointF, Qt
@@ -8,7 +7,7 @@ from PySide6.QtWidgets import (
     QAbstractButton, QSlider, QAbstractSpinBox, QApplication, QComboBox,
     QDialogButtonBox, QDoubleSpinBox, QFileDialog, QInputDialog, QLineEdit,
     QMessageBox, QPlainTextEdit, QSpinBox, QTabBar, QTableView, QTabWidget, QListWidget, QTreeWidget,
-    QTextEdit, QWidget, QTableWidget, QCheckBox, QMenu, QDialog,
+    QTextEdit, QWidget, QTableWidget, QCheckBox, QMenu, QDialog, QStackedWidget,
 )
 from shiboken6 import isValid
 
@@ -18,7 +17,32 @@ from ui.tables import DropVideoTableWidget
 _WIDGETS = (QAction, QAbstractButton, QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox,
             QSlider, QTabWidget, QTableView, QPlainTextEdit, QTextEdit, TemplatePreview, QListWidget, QTreeWidget)
 _PRIVATE = (QFileDialog, QInputDialog, QMessageBox, QDialogButtonBox)
-_numbers = count(1)
+
+
+def _control_path(widget, window, names):
+    """Keep unnamed widgets independent of discovery order, UI language and unrelated dialogs."""
+    parts = []
+    while widget is not window and widget is not None:
+        if widget in names:
+            parts.append(names[widget])
+            break
+        parent = widget.parent()
+        kind = type(widget).__name__
+        siblings = [c for c in parent.children() if type(c).__name__ == kind] if parent else [widget]
+        # Qt changes QObject child order when a tab is raised or a sibling closes.
+        if isinstance(parent, QStackedWidget) and isinstance(widget, QWidget):
+            index = parent.indexOf(widget)
+        else:
+            index = widget.property('reviewerPathIndex')
+            if index is None:
+                used = {other.property('reviewerPathIndex') for other in siblings}
+                index = siblings.index(widget)
+                while index in used:
+                    index += 1
+                widget.setProperty('reviewerPathIndex', index)
+        parts.append(kind + str(index))
+        widget = parent
+    return 'ui.' + '.'.join(reversed(parts))
 
 
 def _public(widget, window):
@@ -51,12 +75,15 @@ def _names(namespace, prefix='', depth=0):
 
 
 def discover(window):
-    """Prefer stable window attributes. Local dialog controls get session IDs."""
+    """Prefer window attributes. Use a stable parent path for anonymous controls."""
     names = dict(_names(vars(window)))
     for prefix, obj in (('tracking', window.tracking_controller.panel),
                         ('trajectory', window.trajectory_panel),
                         ('filter.rows', window.filter_rows_editor), ('filter.ids', window.filter_ids_editor),
-                        ('script', window.script_dialog)):
+                        ('script', window.script_dialog),
+                        ('script.replay', getattr(window.script_dialog, 'replay', None)),
+                        ('batch', getattr(window, 'batch_dialog', None)),
+                        ('export', getattr(window, 'export_settings_dialog', None))):
         if obj is not None and isValid(obj):
             for widget, name in _names(vars(obj), prefix + '.'):
                 names.setdefault(widget, name)
@@ -76,10 +103,7 @@ def discover(window):
             continue
         name = names.get(widget)
         if not name:
-            name = widget.property('reviewerControlId')
-            if not name:
-                name = f'@{widget.objectName() or type(widget).__name__}.{next(_numbers)}'
-                widget.setProperty('reviewerControlId', name)
+            name = _control_path(widget, window, names)
         yield name, widget
 
 
@@ -141,6 +165,12 @@ def describe(widget):
     elif isinstance(widget, QTableView) and widget.model() is not None:
         item.update(rows=widget.model().rowCount(), columns=widget.model().columnCount())
         verbs.extend(['select', 'activate', 'select_many', 'set_cell', 'check_cell'])
+        item['headers'] = {}
+        for key, header in [('horizontal', widget.horizontalHeader()), ('vertical', widget.verticalHeader())]:
+            if header.isVisible():
+                item['headers'][key] = [header.viewport().width(), header.viewport().height()]
+        if item['headers']:
+            verbs.append('header')
         if isinstance(widget, QTableWidget):
             verbs.append('cell_control')
     elif isinstance(widget, (QListWidget, QTreeWidget)):
@@ -294,6 +324,11 @@ def operate(widget, verb, value):
             items[value].trigger()
     elif verb == 'click':
         widget.click()
+    elif verb == 'header':
+        if not isinstance(value, dict) or value.get('axis') not in describe(widget)['headers']:
+            raise ValueError('Choose a visible horizontal or vertical header.')
+        header = widget.horizontalHeader() if value['axis'] == 'horizontal' else widget.verticalHeader()
+        _pointer(header.viewport(), value['points'], 'widget', double=bool(value.get('double')))
     elif verb == 'pointer':
         if not isinstance(value, dict) or set(value) - {'button', 'points', 'double', 'modifiers'}:
             raise ValueError('Use points and optional button, double, modifiers.')

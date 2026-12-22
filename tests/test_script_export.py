@@ -12,7 +12,6 @@ from unittest.mock import patch
 
 import pandas as pd
 import test_edit_interaction_followup as fixtures
-from app import __version__
 from core.annotation_store import ResultStore
 from core.reviewer_core import EditCommand
 from core.script_bundle import ScriptSnapshot, export_sqlite
@@ -39,6 +38,37 @@ class BundleTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.source = self.root / 'project.sqlite'
         self.folder = self.root / 'export'
+
+    def test_legacy_anchors_and_timing_evidence(self):
+        with patch.object(sys, 'path', [str(EXAMPLE), *sys.path]):
+            from demo_geometry import geometry_fixture
+            rows, meta, _ = geometry_fixture()
+        meta['camera_anchor_keyframes'].pop('resolved_motion')
+        with ResultStore(self.source) as store:
+            store.save(rows, metadata_values=meta)
+        before = self.source.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'timing evidence'):
+            export_sqlite(self.source, self.folder, confirmed_fps=25)
+        report = export_sqlite(self.source, self.folder)
+        self.assertEqual(report['camera_origin'], 'reconstructed_from_anchors')
+        self.assertGreater(report['valid'], 0)
+        self.assertAlmostEqual(pd.read_csv(self.folder / 'reference_results/trajectories.csv').distance.iloc[1], 5.)
+        self.assertEqual(before, self.source.read_bytes())
+
+    def test_excluded_positions_are_not_calibration_failures(self):
+        with patch.object(sys, 'path', [str(EXAMPLE), *sys.path]):
+            from demo_geometry import geometry_fixture
+            rows, meta, _ = geometry_fixture()
+        rows['analysis_keep'] = True
+        rows.loc[rows.index[0], 'analysis_keep'] = False
+        with ResultStore(self.source) as store:
+            store.save(rows, metadata_values=meta)
+        report = export_sqlite(self.source, self.folder, outputs=['trajectories'])
+        self.assertEqual(report['admission_counts']['excluded_analysis_keep'], 1)
+        self.assertEqual(sum(report['admission_counts'].values()), report['rows'])
+        self.assertEqual(report['admission_counts']['excluded_extrapolated'], 1)
+        self.assertEqual(report['metric_status_counts'], {'valid': 7, 'extrapolated': 1})
+        self.assertEqual(report['valid'], 6)
 
     def test_camera_time_and_portability(self):
         with patch.object(sys, 'path', [str(EXAMPLE), *sys.path]):
@@ -331,6 +361,7 @@ class ScriptWindowTests(unittest.TestCase):
         w.script_btn.click()
         dlg = w.script_dialog
         self.assertEqual(w.script_btn.text(), '脚本')
+        self.assertEqual(dlg.tabs.tabText(1), '导入与重放')
         self.assertEqual(dlg.mode.displayText(dlg.mode.currentText()), '使用当前标注')
         dlg.mode.setCurrentIndex(1)
         self.assertEqual(dlg.mode.displayText(dlg.mode.currentText()), '重放编辑命令')
@@ -365,9 +396,9 @@ class ScriptWindowTests(unittest.TestCase):
             path = Path(folder) / 'session_script'
             self.assertTrue((path / 'manifest.json').is_file(), dialog.status.text())
             manifest = json.loads((path / 'manifest.json').read_text(encoding='utf8'))
-            self.assertEqual(manifest['application'], f'Annotation Reviewer {__version__}')
+            self.assertEqual(manifest['application'], 'Annotation Reviewer')
             self.assertEqual((path / 'README.md').read_text(encoding='utf8').splitlines()[0],
-                             f'# Annotation Reviewer Script {__version__}')
+                             '# Annotation Reviewer Script')
             self.assertFalse(w.session.annotation_path.exists())
             pd.testing.assert_frame_equal(before, w.session.working_df)
             dialog.mode.setCurrentIndex(1)

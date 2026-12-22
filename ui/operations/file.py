@@ -2483,13 +2483,16 @@ class OperationsFileMixin:
         self.remember_project_display_styles()
         self.statusBar().showMessage(tr('Export settings saved.'), 3000)
 
-    def accept_export_settings(self):
+    def accept_export_settings(self, *, destination=None):
         self.preview_export_selection()
         self._export_request = dict(self.export_settings_dialog.values(),
                                     frame_rect=self.export_selection.get('frame_rect'),
                                     range_text=self.export_range_text())
         self.reject_export_settings()
-        self._start_video_export()
+        if destination is None:
+            self._start_video_export()
+        else:
+            self._start_video_export(destination=destination)
 
     def reject_export_settings(self):
         self.export_selection = self._saved_export_selection.copy()
@@ -2548,7 +2551,7 @@ class OperationsFileMixin:
             except (OSError, ValueError, sqlite3.Error) as exc:
                 problem = str(exc)
 
-    def _save_annotations(self, *, save_as: bool, destination: Path | None = None) -> None:
+    def _save_annotations(self, *, save_as: bool, destination: Path | None = None, metric_csv: bool = False) -> None:
         if getattr(self, '_processing_depth', 0) or getattr(self,'_active_document_load',None) is not None:
             return
         from ui.preview_editing import editor
@@ -2627,7 +2630,7 @@ class OperationsFileMixin:
             default_path = default_dir / f"{stem}_annotations_segment_{suffix}{stamp_suffix}.sqlite"
         if provisional:
             default_path = default_path.with_stem(default_path.stem + '_estimated')
-        selected_filter = ""
+        selected_filter = 'Registered metric CSV (*.csv)' if metric_csv else ''
         if destination is not None:
             if not save_as or destination.exists() or destination.is_symlink():
                 raise ValueError('Save As requires a new destination.')
@@ -2816,6 +2819,8 @@ class OperationsFileMixin:
         worker.moveToThread(thread)
         relay = AnnotationSaveGuiRelay(self)
         self.annotation_save_thread = thread
+        from ui.reviewer_workflows import job_start, job_end
+        job = job_start(self, 'csv' if csv_export else 'save', cancel_save, out_path)
         self.annotation_save_worker = worker
         self.annotation_save_gui_relay = relay
         self.annotation_save_revision = save_revision
@@ -2961,6 +2966,7 @@ class OperationsFileMixin:
             thread.deleteLater()
 
         def on_finished(result: object) -> None:
+            job_end(self, job, 'completed')
             post_save["result"] = result
             if (not provisional and not target_only and not csv_export and not (review_target is not None and save_as)
                     and self.session is saving_session and getattr(self.session, '_document_generation', 0) == saving_document):
@@ -2989,12 +2995,14 @@ class OperationsFileMixin:
             thread.quit()
 
         def on_failed(message: str) -> None:
+            job_end(self, job, 'failed', message)
             post_save["error"] = str(message)
             self.statusBar().showMessage(help_message('file.save_failed', v0=message))
             finish_save_ui()
             thread.quit()
 
         def on_cancelled() -> None:
+            job_end(self, job, 'cancelled')
             finish_save_ui()
             show_save_cancelled()
             thread.quit()
@@ -3035,7 +3043,7 @@ class OperationsFileMixin:
         # without changing the immutable snapshot or file contents.
         thread.start(QThread.Priority.LowPriority)
 
-    def _start_video_export(self) -> None:
+    def _start_video_export(self, *, destination=None) -> None:
         if self.defer_until_picture_index("_start_video_export"):
             return
         options, self._export_request = self._export_request, None
@@ -3053,7 +3061,12 @@ class OperationsFileMixin:
         source_path = self.session.video_path or self.session.annotation_path
         fallback_export_dir = source_path.parent if source_path else SCRIPT_DIR
         export_dir = Path(self.remembered_dir("paths/last_export_dir", fallback_export_dir))
-        out_path, _ = QFileDialog.getSaveFileName(self, tr("Export annotated video"), str(export_dir / default_name), tr("MP4 files (*.mp4);;All files (*.*)"))
+        if destination is not None:
+            if destination.exists() or destination.is_symlink():
+                raise ValueError('Choose a new MP4 filename.')
+            out_path = str(destination)
+        else:
+            out_path, _ = QFileDialog.getSaveFileName(self, tr("Export annotated video"), str(export_dir / default_name), tr("MP4 files (*.mp4);;All files (*.*)"))
         if not out_path:
             return
         self.remember_dir("paths/last_export_dir", out_path)
@@ -3139,6 +3152,7 @@ class OperationsFileMixin:
         progress.show()
 
         def on_progress(frame: int, total: int) -> None:
+            job.update(frame=frame, total=total)
             if self.export_progress_dialog is not None:
                 self.export_progress_dialog.set_progress(frame, total)
         time_policy = options['time_policy']
@@ -3182,6 +3196,8 @@ class OperationsFileMixin:
         )
         worker.moveToThread(thread)
         self.export_thread = thread
+        from ui.reviewer_workflows import job_start, job_end
+        job = job_start(self, 'video', worker.cancel, out_path)
         self.export_worker = worker
         self.export_gui_relay = relay
         self.export_progress_dialog = progress
@@ -3197,6 +3213,7 @@ class OperationsFileMixin:
             thread.deleteLater()
 
         def on_finished(path_text: str) -> None:
+            job_end(self, job, 'completed')
             self.last_export_path = Path(path_text)
             self.update_file_panel()
             elapsed = format_elapsed(time.perf_counter() - progress.started_at)
@@ -3205,6 +3222,7 @@ class OperationsFileMixin:
 
         def on_failed(message: str) -> None:
             canceled = "canceled by user" in str(message).lower()
+            job_end(self, job, 'cancelled' if canceled else 'failed', message)
             if self.export_progress_dialog is not None:
                 if canceled:
                     self.export_progress_dialog.mark_canceled()

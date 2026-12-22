@@ -194,6 +194,41 @@ class SettingsScopeTests(unittest.TestCase):
 
 
 class SettingsFileOrderTests(unittest.TestCase):
+    def test_ai_records_keep_provider_order_across_writes(self):
+        from app.settings import OrderedSettings, order_settings_ini
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'settings.ini'
+            settings = OrderedSettings(str(path), QSettings.IniFormat)
+            keys = ['provider', 'openai_base', 'openai_key_' + 'b' * 64, 'openai_model',
+                    'openai_effort', 'openai_language', 'openai_actions', 'openai_always',
+                    'openai_images', 'openai_save_chat', 'ollama_model', 'codex_executable',
+                    'codex_model', 'codex_reuse', 'codex_https_only', 'codex_models_' + 'a' * 64,
+                    'ollama_native_base', 'ollama_native_model', 'vector_provider',
+                    'vector_openai_compatible_base', 'vector_openai_compatible_key_' + 'c' * 64,
+                    'vector_openai_compatible_model', 'vector_ollama_native_base', 'future_option']
+            for key in reversed(keys):
+                settings.setValue('ai/' + key, 'sample=' + key)
+            settings.sync()
+
+            def saved_keys():
+                return [line.partition('=')[0] for line in path.read_text('utf-8-sig').splitlines() if '=' in line]
+
+            self.assertEqual(saved_keys(), keys)
+            settings.setValue('ai/provider', 'Codex')
+            app.processEvents()
+            self.assertEqual(saved_keys(), keys)
+            settings.setValue('ai/provider', 'Ollama')
+            settings.sync()
+            self.assertEqual(saved_keys(), keys)
+            before = path.read_bytes()
+            order_settings_ini(path)
+            self.assertEqual(before, path.read_bytes())
+            reopened = QSettings(str(path), QSettings.IniFormat)
+            for key in keys[1:]:
+                self.assertEqual(reopened.value('ai/' + key), 'sample=' + key)
+
     def test_explicit_and_automatic_sync_keep_logical_lines_and_qt_values(self):
         from app.settings import OrderedSettings
         from PySide6.QtCore import QByteArray

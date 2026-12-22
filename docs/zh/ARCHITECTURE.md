@@ -117,9 +117,20 @@ Codex 的 `AR_REVIEWER_DISCOVERY` 按设置路径区分，连接文件由 `QLock
 
 `ui/reviewer_providers.py` 负责 HTTP 端点、消息、模型目录和向量格式，`ui/reviewer_codex.py` 管理本窗口的 stdio 进程。Codex 的模型目录通过 `model/list` 读取，强度随 `turn/start` 发送。持久线程使用内置提供商，避免桌面端无法识别临时配置。关闭、换项目、取消和空闲退出只清理当前窗口创建的进程。内置线程禁用外部 MCP 工具。外部桥每次请求都检查会话令牌和权限，写入时检查修订号。禁用后旧配置失效。运行 `tests/test_reviewer_api.py` 和 `tests/test_reviewer_automation.py`，使用本机模拟服务和独立项目。
 
+`settings.ini` 的 `[ai]` 由 `app/settings.py` 的 `_ai_key_order` 按 `PROVIDERS` 和 `EMBEDDINGS` 的界面顺序排列。新增字段时同步更新组内顺序。各端点的密钥和模型列表保留完整键名。三个平台模板不写入个人配置。
+
 在隔离配置和离屏平台上测试 `AssistantDock`。核对 **AI** 位于 **Open Boutlist** 左侧，验证浮动、停靠及收起设置。浮动时 `discover` 也应排除助手和凭证。测试有条件控件时先准备项目、草稿、工作进程或预览状态。不可用的控件应测试操作被拒绝。阻断信号的派发只验证调用路径，另在副本上执行真实修改、撤销并比对。导出后端跟随预览，Auto 和 OpenGL 可调批量和队列。
 
-`ReviewerAPI.tools` 从同一注册表生成 MCP 参数。10 项只读和 15 项可写操作在测试中按名称比对，进程内 `snapshot` 不跨进程。新增对话框仅对已核实用途的按钮组设置 `reviewerChoices`。授权、密码、原生文件对话框及通用确认保持隔离。检查 `image(layer="source")` 时先核对解码帧，移动锚点时明确坐标系。无头测试用临时配置，等待保存线程和延迟通知处理完成后再关闭窗口，最后删除临时文件。运行完整测试时用 `python -B -m pytest tests` 兼顾函数式用例，保留 Git 历史及 `docs/build` 脚本。
+`ReviewerAPI.tools` 从同一注册表生成 MCP 参数。11 项只读和 22 项可写操作在测试中按名称比对，进程内 `snapshot` 不跨进程。新增对话框仅对已核实用途的按钮组设置 `reviewerChoices`。授权、密码、原生文件对话框及通用确认保持隔离。检查 `image(layer="source")` 时先核对解码帧，移动锚点时明确坐标系。无头测试用临时配置，等待保存线程和延迟通知处理完成后再关闭窗口，最后删除临时文件。运行完整测试时用 `python -B -m pytest tests` 兼顾函数式用例，保留 Git 历史及 `docs/build` 脚本。
+
+**新增功能的复用规则**
+
+1. 把行为写在现有业务层。GUI、Python、MCP 和内置助手都调用同一条校验和提交路径。标注编辑使用已有命令和撤销记录。先确认数据修订号，再检查操作实际依赖的帧或选择。切帧后仍可执行目标明确的区间操作。
+2. 用户需要读写的新状态应在 `ReviewerAPI` 中有入口。优先扩展现有命令，只为独立操作增加 `_read` 或 `_actions` 注册项。用参数注解、明确的嵌套结构及文档字符串生成工具说明，更新 `_schema` 和运行时校验。外部写入需读写权限和修订号。进程内对象、密钥和授权对话框不跨接口。
+3. 给新控件稳定的属性名和对话框作用域。通用点击、选项和表格操作复用 `reviewer_controls`。复杂编辑应支持直接传入业务参数，不能依赖屏幕位置、焦点或本地化文本。图像坐标注明参考系。
+4. 长任务先在 GUI 线程冻结参数，再交给工作线程。注册 `job_start`，在成功、失败和取消路径上调用 `job_end`。单独核对输出，不能把任务已启动当作已完成。
+5. 新增影响分析的输入要随快照导出，明确时间依据、坐标系和缺失值语义。复用后端和有版本的变化记录（当前框增量为 `annotation-box-delta/1`）。新增重放类型须验证起始状态、历史覆盖、最终一致性及数据有效性。导入只解析数据，禁止执行包内脚本。
+6. 合入前用临时副本测试正常路径、错误参数无副作用、只读拒写、撤销、结果回读和适用的重放或异步流程。设置 `QT_QPA_PLATFORM=offscreen`，运行 `python -B -m pytest tests/test_reviewer_api.py tests/test_reviewer_automation.py tests/test_reviewer_workflows.py tests/test_script_export.py`。同步中英文第 16、17 章相关段落、界面翻译和校验值。说明性文档不写易过期的当前开发版本号。
 
 用 `window.reviewer_api.capabilities()` 列出进程内操作。Qt 主线程直接用 `api.call`。其他线程用 `api.submit`，在主线程以外等待返回的 Future。Python 和 MCP 共用 `ui/reviewer_api.py` 中的操作登记表。方法签名决定工具参数说明。内存快照 `snapshot` 仅供进程内 Python 和 Script 使用。
 
