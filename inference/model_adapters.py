@@ -6,6 +6,26 @@ from pathlib import Path
 import numpy as np
 
 
+def keypoint_data(result):
+    if getattr(result, 'keypoints', None) is not None:
+        return result.keypoints.data.cpu().numpy()
+    return getattr(result, 'keypoint_data', None)
+
+
+def result_poses(result, names, points=None):
+    from core.pose import encode, make_pose
+    if getattr(result, 'pose_json', None) is not None:
+        return result.pose_json
+    if points is None:
+        points = keypoint_data(result)
+    if points is None:
+        return None
+    classes = result.boxes.cls.cpu().numpy()
+    if len(points) != len(classes):
+        raise ValueError('Mismatched pose and box counts.')
+    return [encode(make_pose(p, names.get(str(int(cls))))) for p,cls in zip(points,classes)]
+
+
 def load_model(path, yolo):
     ext = Path(path).suffix.lower()
     if ext in ('.ckpt', '.arpose'):

@@ -44,6 +44,31 @@ class RoiInferenceTests(unittest.TestCase):
         self.assertEqual(model.predict.call_args.kwargs["classes"], [0])
         self.assertEqual(model.predict.call_args.args[0].shape, (61, 61, 3))
 
+    def test_assist_uses_mapped_crop_point_before_ranking_and_masks_pixels(self):
+        from core.inference_roi import Region
+        from core.pose import encode, make_pose
+        cfg = dict(schema='annotation-reviewer.roi', version=1, video=dict(width=120,height=100),
+                   shapes=[dict(type='circle',op='include',center=[57,50],radius=2)],
+                   apply=dict(input='mask',filter='keypoint',keypoint='antenna/L'))
+        region = Region(cfg,120,100,{'["0","1"]':dict(roles=['antenna/L','head'], labels=['L','H'])})
+        model = fake_model([[25,25,35,35],[28,25,38,35]], [0,0], [.99,.75])
+        model.task, model.kpt_names = 'pose', {0:['0','1']}
+        item = model.predict.return_value[0]
+        pts = [[[32,30,1],[29,31,1]], [[37,30,1],[32,30,1]]]
+        self.image.fill(255)
+        item.keypoints = SimpleNamespace(data=tensor(pts))
+        result = refine_roi(model,self.image,self.box,'bee',device='cpu',region=region)
+        self.assertEqual((result['x'],result['y'],result['roi_point']),(53,50,[57.,50.]))
+        cropped = model.predict.call_args.args[0]
+        self.assertTrue(cropped[30,37].all())
+        self.assertFalse(cropped[30,30].any())
+        self.assertTrue(self.image.all())
+        item.keypoints = None
+        item.pose_json = [encode(make_pose(p)) for p in pts]
+        self.assertEqual(refine_roi(model,self.image,self.box,'bee',device='cpu',region=region), result)
+        item.pose_json = None
+        self.assertIsNone(refine_roi(model,self.image,self.box,'bee',device='cpu',region=region))
+
     def test_unknown_class_and_no_detection_preserve_original(self):
         model = fake_model()
         self.assertIsNone(refine_roi(model, self.image, self.box, "custom insect", device="cpu"))
@@ -263,6 +288,26 @@ class RoiGuiTests(QtWait, unittest.TestCase):
 
     def result(self, request):
         return dict(request, box=dict(x=42., y=51., w=14., h=12., assist_confidence=.85))
+
+    def test_automatic_assist_uses_point_and_rejects_results_from_a_previous_mask(self):
+        roi = dict(schema='annotation-reviewer.roi', version=1, enabled=True, video=dict(width=180,height=140),
+                   shapes=[dict(type='circle',op='include',center=[48,50],radius=2)],
+                   apply=dict(input='mask',filter='keypoint',keypoint='head'))
+        self.window.region_panel.commit(roi)
+        first = self.click()
+        self.assertEqual(first['inference_roi'],roi)
+        result = self.result(first)
+        result['box']['roi_point'] = [48.,50.]
+        self.ctrl.accept_refine(result)
+        row = self.ctrl.buffer.rows[1]
+        self.assertEqual(row['x'],42)
+        self.assertNotIn('roi_point',row)
+        self.assertNotIn('pose_json',row)
+        second = self.result(self.click())
+        second['box']['roi_point'] = [48.,50.]
+        self.window.region_panel.commit(dict(roi,enabled=False))
+        self.ctrl.accept_refine(second)
+        self.assertEqual(self.ctrl.buffer.rows[1]['x'],40)
 
     def test_immediate_fixed_box_then_async_refine_and_single_undo(self):
         self.panel.auto_next.setChecked(True)

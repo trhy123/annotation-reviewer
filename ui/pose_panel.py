@@ -115,18 +115,28 @@ class PosePanel(QWidget):
     def labels(self, pose, field='labels'):
         return pose_overlay.labels(pose, self.profiles(), field)
 
-    def open_definitions(self, checked=False, *, model=False):
-        if model:
-            names = self.w.inference_ui.model_info.get('pose_names', {})
-        else:
-            names = {}
-            for row in self.display_rows():
-                pose = decode(row.get('pose_json'))
+    def project_names(self):
+        metadata = self.w.session.metadata
+        names = (metadata.get('raw_metadata') or metadata).get('pose_names')
+        if names:
+            return names
+        groups = {}
+        for row in self.display_rows():
+            pose = decode(row.get('pose_json'))
+            if pose:
+                groups[tuple(pose['nodes'])] = list(pose['nodes'])
+        # Older imports only carry their point names on annotated frames.
+        rows = self.w.session.working_df
+        if not groups and 'pose_json' in rows:
+            for value in rows['pose_json']:
+                pose = decode(value)
                 if pose:
-                    names[tuple(pose['nodes'])] = list(pose['nodes'])
-            if not names:
-                metadata = self.w.session.metadata
-                names = (metadata.get('raw_metadata') or metadata).get('pose_names') or {}
+                    groups[tuple(pose['nodes'])] = list(pose['nodes'])
+                    break
+        return groups
+
+    def open_definitions(self, checked=False, *, model=False):
+        names = self.w.inference_ui.model_info.get('pose_names', {}) if model else self.project_names()
         if not names:
             self.w.statusBar().showMessage(tr('Open a pose result or use File → Import poses.'), 5000)
             return

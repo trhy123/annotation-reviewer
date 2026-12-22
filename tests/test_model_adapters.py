@@ -68,7 +68,9 @@ class ModelAdapterTests(unittest.TestCase):
                 ('instance_type', 'skeleton', 'point_id_start', 'point_id_end', 'track')])
             f['points'] = np.array([(8., 7., True), (4., 7., False)],
                                    dtype=[('x', 'f4'), ('y', 'f4'), ('visible', '?')])
-        (frame, rows), = labels(source)
+        named = {}
+        (frame, rows), = labels(source, pose_names=named)
+        self.assertEqual(named, {'0': ['a', 'b']})
         self.assertEqual(frame, 19)
         pose = decode(rows[0][2])
         self.assertEqual(pose['track'], 'track42')

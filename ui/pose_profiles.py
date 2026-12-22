@@ -141,5 +141,6 @@ class PointNamesDialog(QDialog):
                 w.inference_ui.lab.cancel()
                 w.inference_ui.lab.config_changed()
         self.panel.refresh()
+        w.region_panel.refresh_anchors()
         w.canvas.update()
         self.accept()

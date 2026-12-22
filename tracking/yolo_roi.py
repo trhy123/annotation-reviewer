@@ -6,7 +6,7 @@ from media.video_frame_reader import OrdinalVideoCapture
 import numpy as np
 
 
-def refine_roi(model, image, box, class_name, *, device, half=False, class_names=None):
+def refine_roi(model, image, box, class_name, *, device, half=False, class_names=None, region=None):
     """Return a nearby same-class box, or None to retain the manual point."""
     height, width = image.shape[:2]
     x, y, w, h = (float(box[key]) for key in ("x", "y", "w", "h"))
@@ -22,8 +22,10 @@ def refine_roi(model, image, box, class_name, *, device, half=False, class_names
     radius = max(24, int(math.ceil(max(w, h) * 3)))
     left, top = max(0, int(x) - radius), max(0, int(y) - radius)
     right, bottom = min(width, int(x) + radius + 1), min(height, int(y) + radius + 1)
-    results = model.predict(image[top:bottom, left:right], device=device, half=half,
-                            classes=classes, conf=.25, verbose=False)
+    crop = image[top:bottom, left:right]
+    if region and region.mask_input:
+        crop = region.masked(crop, left=left, top=top)
+    results = model.predict(crop, device=device, half=half, classes=classes, conf=.25, verbose=False)
     candidates = []
     for result in results:
         if result.boxes is None:
@@ -31,7 +33,12 @@ def refine_roi(model, image, box, class_name, *, device, half=False, class_names
         coordinates = result.boxes.xyxy.cpu().numpy()
         scores = result.boxes.conf.cpu().numpy()
         labels = result.boxes.cls.cpu().numpy()
-        for bounds, confidence, label in zip(coordinates, scores, labels):
+        poses = None
+        if region and region.keypoint:
+            from core.pose import names_for
+            from inference.model_adapters import result_poses
+            poses = result_poses(result, names_for(model))
+        for i, (bounds, confidence, label) in enumerate(zip(coordinates, scores, labels)):
             if int(label) not in classes or not np.isfinite(bounds).all() or not math.isfinite(float(confidence)):
                 continue
             x1, y1, x2, y2 = map(float, bounds)
@@ -44,9 +51,15 @@ def refine_roi(model, image, box, class_name, *, device, half=False, class_names
             contains = x1 <= x <= x2 and y1 <= y <= y2
             if not contains and distance > max(6, math.hypot(w, h) * 1.5):
                 continue
-            candidates.append(((not contains, distance, -float(confidence)),
-                               dict(x=float(cx), y=float(cy), w=float(x2-x1), h=float(y2-y1),
-                                    assist_confidence=float(confidence))))
+            candidate = dict(x=float(cx), y=float(cy), w=float(x2-x1), h=float(y2-y1),
+                             assist_confidence=float(confidence))
+            if region:
+                local = region.anchor_point(poses[i]) if poses is not None else None
+                if local:
+                    candidate['roi_point'] = [local[0] + left, local[1] + top]
+                if not region.group(candidate.get('roi_point', (cx, cy))):
+                    continue
+            candidates.append(((not contains, distance, -float(confidence)), candidate))
     return min(candidates, key=lambda item: item[0])[1] if candidates else None
 
 
@@ -55,6 +68,7 @@ def serve_roi(model, requests, emit, *, device, half=False, class_names=None):
     import json
 
     capture, path, capture_mode = None, None, None
+    region = region_key = None
     try:
         names = model.names if class_names is None else class_names
         emit("roi_ready", protocol=1, device=str(device), half=half,
@@ -96,7 +110,17 @@ def serve_roi(model, requests, emit, *, device, half=False, class_names=None):
                         raise RuntimeError('ROI decoder could not verify the selected preview picture')
                 if not ok:
                     raise RuntimeError(f"Cannot decode frame {frame}")
-                box = refine_roi(model, image, request["box"], request["class_name"], device=device, half=half, class_names=class_names)
+                config = request.get('inference_roi')
+                profiles = request.get('pose_profiles', {})
+                key = (path, image.shape[:2], config, profiles)
+                if key != region_key:
+                    from core.inference_roi import Region
+                    from core.pose import validate_profiles
+                    region = (Region(config, image.shape[1], image.shape[0], validate_profiles(profiles))
+                              if config and config.get('enabled') else None)
+                    region_key = key
+                box = refine_roi(model, image, request["box"], request["class_name"], device=device,
+                                 half=half, class_names=class_names, region=region)
                 emit("roi_result", request_id=request["request_id"], box=box,
                      device=str(getattr(model, "device", device)))
             except Exception as exc:

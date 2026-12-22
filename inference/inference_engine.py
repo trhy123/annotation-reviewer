@@ -33,7 +33,7 @@ import cv2
 import numpy as np
 import pandas as pd
 from ultralytics import YOLO
-from inference.model_adapters import load_model as load_inference_model
+from inference.model_adapters import keypoint_data, load_model as load_inference_model, result_poses
 import random
 try:
     import torch
@@ -240,12 +240,6 @@ class _ResultProxy:
         self.pose_json = payload.get('pose_json')
 
 
-def _keypoints(result):
-    if getattr(result, 'keypoints', None) is not None:
-        return result.keypoints.data.cpu().numpy()
-    return getattr(result, 'keypoint_data', None)
-
-
 def _result_to_payload(result):
     if result.boxes is None or len(result.boxes) <= 0:
         return {
@@ -257,7 +251,7 @@ def _result_to_payload(result):
     ids = None
     if result.boxes.id is not None:
         ids = result.boxes.id.cpu().numpy().astype(np.int64)
-    points = _keypoints(result)
+    points = keypoint_data(result)
     return {
         **({'pose_json': result.pose_json} if getattr(result, 'pose_json', None) is not None else {}),
         **({'keypoints': points} if points is not None else {}),
@@ -465,17 +459,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         self.reset_video_state()
 
     def _poses(self, result, points=None):
-        from core.pose import encode, make_pose
-        if getattr(result, 'pose_json', None) is not None:
-            return result.pose_json
-        if points is None:
-            points = _keypoints(result)
-        if points is None:
-            return None
-        classes = result.boxes.cls.cpu().numpy()
-        if len(points) != len(classes):
-            raise ValueError('Mismatched pose and box counts.')
-        return [encode(make_pose(p, self.pose_names.get(str(int(cls))))) for p,cls in zip(points,classes)]
+        return result_poses(result, self.pose_names, points)
 
     def reset_video_state(self):
         self.track_memory = {}

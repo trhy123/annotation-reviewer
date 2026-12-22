@@ -307,7 +307,7 @@ Raw 缓存是已完成上游筛选的观测，不是原始网络张量。Conf fl
 - 在 `文件 → 导入姿态` 选择分块的首个 `000000.npz`、三点 `predictions.csv` 或单视频 SLP，核对视频后创建独立 SQLite。导入不运行模型。只有上下各一只时才启用上下装置分配 ID。
 - `inference/model_adapters.py` 负责 Ultralytics Detection/Pose 权重及带元数据的 ONNX、TensorRT、TorchScript 导出，另支持指定 Torchvision Faster/Keypoint R-CNN 的 `.pth`。TensorRT 需要匹配的 GPU 和运行库。只打开可信模型。源码 Worker 的可选包目录为 `.worker-packages/`，媒体运行库目录独立。
 - `inference/sleap_bridge.py` 在当前 Worker 内执行 SLEAP-NN 单栈、双线性上采样、无 stem 的 U-Net 置信图模型。支持单实例、单独质心或质心与居中实例配对。两阶段模型使用同级目录 `centroid` 和 `centered_instance` 中同名的 `.ckpt`，各自附 `training_config.yaml`。可在模型详情打包为单个 `.arpose`，后续无需 YAML 和独立的 SLEAP 环境。
-- `标定 → ROI` 使用 `annotation-reviewer.roi` v1。正选取并集，再减去排除区。无正选时从整幅图像排除。吸附时用 Tab 切换候选与手绘轮廓，Enter 采用，Esc 取消，松开鼠标时按住 Alt 跳过吸附。双圆拟合使用 7 帧中值背景。自动追踪与推理共用 ROI，手动编辑、已有标注和相机锚点不受限。输入遮罩变化后需要重新推理。纯候选过滤可重放完整缓存。批处理可选择指纹历史、同名文件、清单、SQLite、当前模板、双圆拟合或关闭。
+- `标定 → ROI` 使用 `annotation-reviewer.roi` v1。正选取并集，再减去排除区。无正选时从整幅图像排除。吸附时用 Tab 切换候选与手绘轮廓，Enter 采用，Esc 取消，松开鼠标时按住 Alt 跳过吸附。双圆拟合使用 7 帧中值背景。自动追踪与推理共用 ROI，手动编辑、已有标注和相机锚点不受限。筛选可选择框中心、胸点或任意点位含义（`apply.filter=keypoint`，`apply.keypoint` 存含义）。点位缺失、遮挡或置信度低于 0.5 时回退到框中心。局部模型辅助追踪使用同一规则和输入遮罩。输入遮罩变化后需要重新推理。纯候选过滤可重放完整缓存。批处理可选择指纹历史、同名文件、清单、SQLite、当前模板、双圆拟合或关闭。
 
 ### 9.2 Match
 

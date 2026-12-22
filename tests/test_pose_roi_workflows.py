@@ -526,6 +526,70 @@ class PoseWorkflowTests(unittest.TestCase):
                 else:
                     self.assertNotEqual(fit['points'],guide['points'])
 
+    def test_roi_anatomy_matches_non_bumblebee_model_and_legacy_file(self):
+        w, panel = self.w, self.w.region_panel
+        w.inference_ui.model_info = dict(pose_names={'1':['left_eye','right_eye','nose']})
+        panel.refresh_anchors()
+        self.assertEqual(panel.anchor.findData('thorax'), -1)
+        self.assertEqual(panel.anchor.findData('left_eye'), 1)
+        panel.anchor.setCurrentIndex(1)
+        panel.modify('draw', [dict(type='circle', op='include', center=[50,30], radius=15)])
+        self.assertEqual(panel.config['apply']['keypoint'], 'left_eye')
+        legacy = dict(panel.config, apply=dict(filter='thorax'))
+        panel.restore(legacy)
+        self.assertEqual(panel.anchor.currentData(), 'thorax')
+        self.assertTrue(panel.region.group((50,30), pose=None))
+
+    def test_legacy_project_definitions_available_on_empty_frame(self):
+        w = self.w
+        w.session.base_df = w.session.base_df.assign(pose_json=pose())
+        w.session.rebuild()
+        w.current_frame = int(w.session.working_df['frame'].max()) + 1
+        self.assertFalse(w.pose_panel.display_rows())
+        self.assertEqual(list(w.pose_panel.project_names().values()), [list(NAMES)])
+        w.region_panel.refresh_anchors()
+        self.assertGreaterEqual(w.region_panel.anchor.findData('head'), 2)
+
+    def test_roi_anchor_uses_point_role_independently_of_display_label(self):
+        w, api, panel = self.w, self.w.reviewer_api, self.w.region_panel
+        native = make_pose([[80,30,1],[90,30,1],[20,20,1]])
+        w.session.base_df = w.session.base_df.assign(pose_json=encode(native))
+        w.session.rebuild()
+        names = encode(list(native['nodes']))
+        w.session.metadata['pose_profiles'] = {names: dict(roles=['antenna/L','antenna/R','thorax'],
+                                                          labels=['左触角','右触角','胸'])}
+        w.show()
+        def control(verb, value=None):
+            api.call('control', name='roi.anchor', verb=verb, value=value,
+                     revision=api.revision(), allow_actions=True)
+            self.app.processEvents()
+        control('reveal')
+        idx = panel.anchor.findData('antenna/L')
+        self.assertGreaterEqual(idx, 2)
+        self.assertIn('左触角',panel.anchor.itemText(idx))
+        self.assertIn('胸',panel.anchor.itemText(panel.anchor.findData('thorax')))
+        control('index', idx)
+        panel.modify('draw', [dict(type='circle', op='include', center=[80,30], radius=4)])
+        cfg = api.call('project',section='roi')['roi']
+        self.assertEqual((cfg['apply']['filter'], cfg['apply']['keypoint']), ('keypoint','antenna/L'))
+        self.assertTrue(panel.region.group((5,5),encode(native)))
+        panel.restore(json.loads(json.dumps(cfg)))
+        self.assertEqual(panel.anchor.currentData(), 'antenna/L')
+        w.pose_panel.open_definitions()
+        dialog = w.pose_panel.names_dialog
+        dialog.groups[names][0][2].setText('左侧触角')
+        dialog.apply()
+        self.assertIn('左侧触角', panel.anchor.currentText())
+        self.assertEqual(panel.region.profiles, w.session.metadata['pose_profiles'])
+        control('index', 0)
+        self.assertEqual(panel.config['apply']['filter'],'candidate_center')
+        self.assertNotIn('keypoint', panel.config['apply'])
+        w.inference_ui.model_info = dict(pose_names={'0':['left_eye','right_eye']})
+        panel.refresh_anchors()
+        self.assertGreaterEqual(panel.anchor.findData('left_eye'), 2)
+        self.assertEqual(panel.anchor.currentIndex(),0)
+        self.assertEqual(decode(w.session.frame_rows(5).iloc[0].pose_json),native)
+
     def test_draw_filter_edit_outside_save_reopen(self):
         w = self.w
         api = w.reviewer_api
@@ -615,6 +679,25 @@ class PoseWorkflowTests(unittest.TestCase):
 
 
 class PoseProcessingTests(unittest.TestCase):
+    def test_custom_point_filter_visibility_score_and_absent_role_fallback(self):
+        cfg = dict(schema='annotation-reviewer.roi', version=1, video=dict(width=100,height=80),
+                   shapes=[dict(type='circle',op='include',center=[80,30],radius=4)],
+                   apply=dict(filter='keypoint', keypoint='antenna/L'))
+        profile = {'["0","1"]': dict(roles=['antenna/L','nose'], labels=['左触角','鼻'])}
+        region = Region(cfg, 100, 80, profile)
+        pose = make_pose([[80,30,.5],[60,30,.9]])
+        self.assertEqual(region.group((50,30),encode(pose)), 1)
+        self.assertEqual(Region(cfg,100,80).group((50,30),encode(pose)), 0)
+        pose['nodes']['0']['x'] = 50
+        self.assertEqual(region.group((80,30),encode(pose)), 0)
+        for state,score in [('visible',.49),('missing',.9),('occluded',1)]:
+            pose['nodes']['0'].update(state=state,score=score)
+            self.assertEqual(region.group((80,30),encode(pose)),1)
+        self.assertEqual(region.group((80,30)),1)
+        for bad in ('', '  ', None, []):
+            with self.assertRaises(ValueError):
+                Region(dict(cfg,apply=dict(filter='keypoint', keypoint=bad)),100,80)
+
     def test_exclusion_and_thorax(self):
         roi = dict(schema='annotation-reviewer.roi',version=1,video=dict(width=200,height=100),
                    shapes=[dict(type='ring',op='include',center=[50,40],radius=38,inner_radius=10),
@@ -675,6 +758,7 @@ class PoseProcessingTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 import_project(root/'000000.npz',video,dest,True)
             self.assertEqual(read_metadata(dest)['detection_count'],3)
+            self.assertEqual(read_metadata(dest)['pose_names'], {'0':list(NAMES)})
             self.assertEqual(len(preview_frame(dest,1)),2)
             self.assertEqual(len(preview_frame(dest,2)),0)
             first = preview_frame(dest,1)[0]['pose_json']

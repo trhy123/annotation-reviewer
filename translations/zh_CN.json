@@ -4068,6 +4068,8 @@
     "Mask model input": "遮罩模型输入",
     "Box center": "框中心",
     "Thorax or center": "优先胸点，缺失用框中心",
+    "{point} or center": "{point} 或框中心",
+    "Use the chosen keypoint for automatic results. Use box center when missing, occluded or below 0.5 confidence.": "按选定的点筛选自动结果。点缺失、被遮挡或置信度低于 0.5 时使用框中心。",
     "Unlimited": "不限数",
     "Per region": "每区上限",
     "Rectangle": "矩形",

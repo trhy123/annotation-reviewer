@@ -318,6 +318,9 @@ class InferenceUIController(QObject):
                 set_help(self.main.inference_model_info_label, str(error or help_message('inference_controller.main_inference_model_info_label')))
                 self.main.inference_training_btn.setEnabled(bool(payload) and not error)
                 self.main.inference_keypoints_btn.setEnabled(bool(payload.get('pose_names') and payload.get('pose_model_id')))
+                region_panel = getattr(self.main, 'region_panel', None)
+                if region_panel is not None and region_panel.isVisible():
+                    region_panel.refresh_anchors()
                 self.sync_nms_ui()
             process.deleteLater()
         process.finished.connect(done)

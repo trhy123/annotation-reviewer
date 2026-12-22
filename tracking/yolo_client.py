@@ -79,8 +79,9 @@ class YoloROIClient(QObject):
             self.busyChanged.emit(False)
             return
         payload = {key: request[key] for key in ("action", "path", "frame", "box", "class_name", "request_id")}
-        if 'picture_seconds' in request:
-            payload['picture_seconds'] = request['picture_seconds']
+        for key in ('picture_seconds', 'inference_roi', 'pose_profiles'):
+            if key in request:
+                payload[key] = request[key]
         # Metadata stays in this process; the worker only receives source-frame input.
         self.process.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
         self.timeout.start(60000)

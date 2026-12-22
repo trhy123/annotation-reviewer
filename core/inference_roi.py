@@ -134,8 +134,13 @@ class Region:
         self.anchor = opts.get('filter','candidate_center')
         self.maximum = int(opts.get('max_per_include') or 0)
         self.mask_input = opts.get('input') == 'mask'
-        if self.maximum < 0 or self.anchor not in ('candidate_center','thorax'):
+        if self.maximum < 0 or self.anchor not in ('candidate_center','thorax','keypoint'):
             raise ValueError('Invalid ROI filter.')
+        self.keypoint = 'thorax' if self.anchor == 'thorax' else None
+        if self.anchor == 'keypoint':
+            self.keypoint = opts.get('keypoint')
+            if not isinstance(self.keypoint, str) or not self.keypoint.strip():
+                raise ValueError('Invalid ROI filter.')
         pos = 0
         excluded = np.zeros(self.labels.shape,bool)
         for shape in config['shapes']:
@@ -167,12 +172,15 @@ class Region:
         self.labels[excluded] = 0
         self.allowed = self.labels != 0
 
-    def group(self, box, pose=None):
-        x,y = box[:2]
-        if self.anchor == 'thorax':
+    def anchor_point(self, pose):
+        if self.keypoint and pose:
             observation = decode(pose)
-            thorax = node_roles(observation, self.profiles).get('thorax')
-            x,y = point(observation,thorax,.5) or (x,y)
+            key = node_roles(observation, self.profiles).get(self.keypoint)
+            return point(observation, key, .5)
+        return None
+
+    def group(self, box, pose=None):
+        x,y = self.anchor_point(pose) or box[:2]
         if not (0<=x<self.width and 0<=y<self.height):
             return 0
         return int(self.labels[min(self.height-1,int(y+.5)),min(self.width-1,int(x+.5))])
@@ -192,6 +200,8 @@ class Region:
                 counts[g] = counts.get(g,0)+1
         return result
 
-    def masked(self, frame):
+    def masked(self, frame, *, left=0, top=0):
         import cv2
-        return cv2.bitwise_and(frame,frame,mask=self.allowed.view(np.uint8))
+        h, w = frame.shape[:2]
+        mask = self.allowed[top:top+h, left:left+w].view(np.uint8)
+        return cv2.bitwise_and(frame, frame, mask=mask)

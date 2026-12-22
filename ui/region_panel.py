@@ -7,13 +7,15 @@ import sqlite3
 from pathlib import Path
 from uuid import uuid4
 
-from PySide6.QtCore import QEvent, QPointF, Qt, QSettings, QTimer
+from PySide6.QtCore import QEvent, QPointF, Qt, QSettings, QSignalBlocker, QTimer
 from PySide6.QtGui import QColor, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QFileDialog, QGridLayout, QHBoxLayout, QSizePolicy, QSpinBox, QWidget
 
 from app.i18n import bind_text, tr
 from ui.roi_shape import ShapeDialog, shape_summary
 from core.inference_roi import Region, fit_arenas, load_roi, outline
+from core.pose import encode
+from ui.pose_profiles import profiles_for
 from media.analysis_clock import source_video_fingerprint
 from ui.widgets import QCheckBox, QComboBox, QLabel, QLineEdit, CompactTextButton
 
@@ -62,7 +64,7 @@ class RegionPanel(QWidget):
         self.enabled.setToolTip(tr('Filter automatic inference and tracking. Manual edits are unrestricted.'))
         self.anchor = QComboBox()
         self.anchor.add_translated_item(tr('Box center'),'candidate_center')
-        self.anchor.add_translated_item(tr('Thorax or center'),'thorax')
+        self.anchor.setToolTip(tr('Use the chosen keypoint for automatic results. Use box center when missing, occluded or below 0.5 confidence.'))
         self.maximum = QSpinBox()
         self.maximum.setRange(0,10000)
         self.maximum.setSpecialValueText(tr('Unlimited'))
@@ -236,7 +238,7 @@ class RegionPanel(QWidget):
             fp = video.get('video_sample_sha256')
             if fp and s.video_path and Path(s.video_path).is_file() and fp!=source_video_fingerprint(s.video_path):
                 raise ValueError('ROI video fingerprint mismatch.')
-            region = Region(value,s.width,s.height)
+            region = Region(value,s.width,s.height,profiles_for(self.w, s.metadata))
         self.config = copy.deepcopy(value)
         self.region = region if value and value.get('enabled') else None
         opts = (value or {}).get('apply',{})
@@ -245,7 +247,7 @@ class RegionPanel(QWidget):
             self.enabled.setChecked(bool(self.region))
             self.mask.setChecked(opts.get('input')=='mask')
             self.maximum.setValue(int(opts.get('max_per_include') or 0))
-            self.anchor.setCurrentIndex(int(opts.get('filter')=='thorax'))
+            self.refresh_anchors()
             self.shapes.clear()
             for item in (value or {}).get('shapes',[]):
                 idx = self.shapes.count()
@@ -256,6 +258,38 @@ class RegionPanel(QWidget):
             self.loading = False
         self.describe()
         self.w.canvas.update()
+
+    def refresh_anchors(self):
+        # Store the role, never the translated display name or a dropdown index.
+        opts = (self.config or {}).get('apply', {})
+        role = {'thorax': 'thorax', 'keypoint': opts.get('keypoint')}.get(opts.get('filter'))
+        choices = {}
+        if self.region:
+            self.region.profiles = profiles_for(self.w, self.w.session.metadata)
+        model = self.w.inference_ui.model_info
+        for groups, metadata in ((model.get('pose_names') or {}, model),
+                                 (self.w.pose_panel.project_names(), self.w.session.metadata)):
+            profiles = profiles_for(self.w, metadata)
+            for names in groups.values():
+                spec = profiles.get(encode(list(names)))
+                if spec:
+                    choices.update(zip(spec['roles'], spec['labels']))
+                else:
+                    choices.update((name, name) for name in names)
+        if role:
+            choices.setdefault(role, role)
+        with QSignalBlocker(self.anchor):
+            while self.anchor.count() > 1:
+                self.anchor.removeItem(1)
+            index = 0
+            if 'thorax' in choices:
+                choices = {'thorax': choices['thorax'], **choices}
+            for key, label in choices.items():
+                if role == key:
+                    index = self.anchor.count()
+                title = tr('Thorax or center') if key == label == 'thorax' else tr('{point} or center', point=label)
+                self.anchor.add_translated_item(title, key)
+            self.anchor.setCurrentIndex(index)
 
     def describe(self,*_):
         i = self.shapes.currentIndex()
@@ -345,10 +379,13 @@ class RegionPanel(QWidget):
             elif op=='draw':
                 shapes.extend(extra)
                 i = len(shapes)-1
+            opts = dict(input='mask' if self.mask.isChecked() else 'original',
+                        filter=self.anchor.currentData(), max_per_include=self.maximum.value())
+            if self.anchor.currentIndex() > 0 and self.anchor.currentData() != 'thorax':
+                opts.update(filter='keypoint', keypoint=self.anchor.currentData())
             self.commit(dict(schema='annotation-reviewer.roi',version=1,
                 video=dict(width=s.width,height=s.height),enabled=op=='draw' or (self.enabled.isChecked() and op!='clear'),
-                shapes=shapes, apply=dict(input='mask' if self.mask.isChecked() else 'original',
-                    filter=self.anchor.currentData(),max_per_include=self.maximum.value())))
+                shapes=shapes, apply=opts))
             self.shapes.setCurrentIndex(min(i,len(shapes)-1) if i>=0 else 0)
         except (KeyError,TypeError,ValueError,IndexError,OSError) as exc:
             self.hint.setText(str(exc))
@@ -393,6 +430,7 @@ class RegionPanel(QWidget):
     def showEvent(self,event):
         super().showEvent(event)
         self.refresh()
+        self.refresh_anchors()
 
     def hideEvent(self,event):
         super().hideEvent(event)

@@ -51,7 +51,7 @@ def predictions(path):
             yield f,[detection([float(r[k]) for k in keys],True) for r in rows]
 
 
-def labels(path):
+def labels(path, *, pose_names=None):
     """Read single-video SLP tables directly. Never load embedded Python objects or source videos."""
     import h5py
     with h5py.File(path, 'r') as file:
@@ -68,6 +68,8 @@ def labels(path):
             edges = [[nodes[edge['source']], nodes[edge['target']]] for edge in skeleton['links']
                      if 'edge_insert_idx' in edge]
             skeletons.append((names, edges))
+        if pose_names is not None:
+            pose_names.update({str(i): names for i, (names, _) in enumerate(skeletons)})
         frames = file['frames'][:]
         instances = file['instances'][:]
         points = {key: file[key][:] for key in ('points', 'pred_points') if key in file}
@@ -101,12 +103,13 @@ def import_project(source,video,output,arenas=False):
         raise ValueError('Open a video with known dimensions and frame count.')
     stat = video.stat()
     suffix = source.suffix.lower()
-    reader = {'.npz':parts,'.csv':predictions,'.slp':labels}[suffix]
+    pose_names = {} if suffix == '.slp' else {'0': list(NAMES)}
+    frames = labels(source, pose_names=pose_names) if suffix == '.slp' else {'.npz':parts,'.csv':predictions}[suffix](source)
     label = 'instance' if suffix=='.slp' else 'bumblebee'
     meta = dict(video_path=str(video.resolve()),video_name=video.stem,width=width,height=height,
                 total_frames=total,fps=fps,source_fps=fps,model_task='pose',class_names={0:label},
                 video_fingerprint=dict(size=stat.st_size,mtime_ns=stat.st_mtime_ns),
-                pose_import=str(source.resolve()),two_arenas=arenas)
+                pose_import=str(source.resolve()),two_arenas=arenas,pose_names=pose_names)
     names, pending = {}, []
     count = 0
     with ResultStore(output,exclusive=True) as store:
@@ -127,7 +130,7 @@ def import_project(source,video,output,arenas=False):
             pending.clear()
         last = 0
         empty = dict(xywh=[],cls=[],conf=[])
-        for f,items in reader(source):
+        for f,items in frames:
             if not last < f <= total:
                 raise ValueError('Pose frame numbers must increase and fit the video.')
             if suffix=='.csv':

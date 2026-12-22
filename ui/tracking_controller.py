@@ -777,6 +777,19 @@ class TrackingController(QObject):
         self.window.schedule_tracking_overlay_refresh()
         return True
 
+    def assist_region(self):
+        panel = getattr(self.window, 'region_panel', None)
+        if panel is None:
+            return None, {}
+        panel.refresh()
+        if not panel.region:
+            return None, {}
+        from ui.pose_profiles import model_id, profiles_for
+        model = self.window.inference_ui.model_info
+        if model_id(model) and model_id(model) == model_id(self.session.metadata):
+            model = self.session.metadata
+        return panel.config, profiles_for(self.window, model) if panel.region.keypoint else {}
+
     def submit_assist(self, frame, row, anchor=None):
         self.refresh_camera_preview(frame)
         if self.camera_anchor is not None:
@@ -797,6 +810,9 @@ class TrackingController(QObject):
                 if 'seconds' in ref:
                     refine['picture_seconds'] = ref['seconds']
             if self.prepare_yolo():
+                roi, profiles = self.assist_region()
+                if roi:
+                    refine.update(inference_roi=roi, pose_profiles=profiles)
                 self.yolo.submit(refine)
         elif assist == "Edge":
             self.window.set_background_progress('tracking-refine',tr('Refining box edges...'))
@@ -821,7 +837,14 @@ class TrackingController(QObject):
             return
         from tracking.local_refine import bounded_assist_box
         refined = bounded_assist_box(result["box"], result["box_seed"] if "box_seed" in result else {k: row[k] for k in ("x", "y", "w", "h")}, self.session.width, self.session.height, result.get('anchor'))
-        if refined is None or not self.inside_region(refined):
+        if refined is None:
+            return
+        if result['assist'] == 'YOLO':
+            if (result.get('inference_roi'), result.get('pose_profiles', {})) != self.assist_region():
+                return
+        # The ROI point is evidence for this candidate only. Keep manual pose annotations unchanged.
+        anchor = result['box'].get('roi_point')
+        if not self.inside_region(dict(x=anchor[0], y=anchor[1]) if anchor else refined):
             return
         row.update(refined, position_source="yolo_assist" if result["assist"] == "YOLO" else "edge_assist")
         row.update(self.output_box(row,float(row.get('match_rotation_deg',0.) or 0.)))
