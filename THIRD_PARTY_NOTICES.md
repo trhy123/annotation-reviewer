@@ -48,6 +48,10 @@ complete inventory of every binary on every platform.
   bootloader exception. This does not override the terms of bundled libraries.
   https://pyinstaller.org/en/stable/license.html
 
+## Optional local automation
+
+The standalone `scripts/reviewer_mcp.py` adapter uses the [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) (MIT) for stdio and PySide6 Essentials for Qt local sockets. The desktop bundle includes the adapter source. Its optional Python environment and SDK are installed separately. The Qt terms above also apply to Qt components used by the adapter.
+
 ## Video and numerical dependencies
 
 The application loads libmpv and invokes FFmpeg and FFprobe. The Windows

@@ -232,10 +232,10 @@ class ExportCropHudTests(unittest.TestCase):
         self.assertEqual(w.export_canvas_size(), (400, 200))
         self.assertIsNone(w.export_selection['frame_rect'])
 
-    def test_file_buttons_open_confirmation_without_starting_export(self):
+    def test_export_button_reuses_confirmation_without_starting_export(self):
         w = self.w
         with patch.object(w, '_start_video_export') as launch, patch.object(w, 'defer_until_picture_index', return_value=False):
-            w.export_settings_btn.click()
+            w.export_btn.click()
             dialog = w.export_settings_dialog
             self.assertIsNotNone(dialog)
             w.export_btn.click()
@@ -249,7 +249,7 @@ class ExportCropHudTests(unittest.TestCase):
         w = self.w
         w.session.width, w.session.height = 220, 160
         w.settings.setValue('export/quality', '26')
-        w.export_settings_btn.click()
+        w.export_btn.click()
         dlg = w.export_settings_dialog
         dlg.encoder_combo.setCurrentText('libx264')
         dlg.quality_spin.setValue(19.75)

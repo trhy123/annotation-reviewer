@@ -71,6 +71,7 @@ class HudTypesDialog(QDialog):
             actions.addWidget(button)
         actions.addStretch()
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.setProperty("reviewerChoices", True)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         actions.addWidget(buttons)

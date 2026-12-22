@@ -13,7 +13,9 @@ class PickingContinuousTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls): cls.app=QApplication.instance() or QApplication([])
     def setUp(self):
-        self.w=MainWindow();self.w._recovery_enabled=False
+        settings = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'settings.ini'
+        with patch('ui.window.SETTINGS_INI_PATH', settings), patch('app.config.SETTINGS_INI_PATH', settings):
+            self.w=MainWindow();self.w._recovery_enabled=False
         s=self.w.session
         s.set_video_info('sample.mp4',fps=25,total_frames=100,width=200,height=100)
         s.base_df=pd.DataFrame([dict(frame=f,track_id=1,x=f*10,y=30,w=5,h=5,**{'class':'bee'}) for f in range(1,11)])
@@ -23,7 +25,9 @@ class PickingContinuousTests(unittest.TestCase):
         self.w.before_trail_simple_check.setChecked(True);self.w.after_trail_simple_check.setChecked(True)
         self.w.pick_trail_check.setChecked(True);self.w.pick_all_check.setChecked(False)
     def tearDown(self):
-        self.w.clear_file_visual_state();self.w.session.dirty=False
+        self.w.clear_file_visual_state()
+        self.w.remember_project_display_styles()
+        self.w.session.dirty=False
         self.w.recovery_timer.stop();self.w.recovery_debounce_timer.stop();self.w.close();self.app.processEvents()
     def stage(self, frame):
         self.w.current_frame=frame

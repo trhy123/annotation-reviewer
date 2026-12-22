@@ -18,8 +18,8 @@ class HistoryCompatibilityTests(unittest.TestCase):
         root = Path(engine.__file__).parent
         source = subprocess.check_output(
             ['git', 'show', '559dc2b:detection_engine.py'], cwd=root).decode('utf-8-sig')
-        source = source.replace('from inference_config import', 'from inference.inference_config import')
-        source = source.replace('from raw_inference_cache import', 'from inference.raw_inference_cache import')
+        source = source.replace('from detection_config import', 'from inference.inference_config import')
+        source = source.replace('from raw_detection_cache import', 'from inference.raw_inference_cache import')
         old = types.ModuleType('before_lab')
         old.__file__ = str(root / 'inference_engine.py')
         exec(compile(source, '559dc2b:detection_engine.py', 'exec'), old.__dict__)

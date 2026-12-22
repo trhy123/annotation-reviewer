@@ -121,6 +121,29 @@ class ConfigTests(unittest.TestCase):
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_reader_retries_eof_after_prolonged_backpressure(self):
+        class DelayedEOF(engine.Queue):
+            attempts = 0
+
+            def put(self, item, **kwargs):
+                if not isinstance(item, tuple):
+                    self.attempts += 1
+                    if self.attempts <= 20:
+                        raise engine.Full
+                return super().put(item, **kwargs)
+
+            def get(self, **kwargs):
+                try:
+                    return super().get(**kwargs)
+                except engine.Empty:
+                    if self.attempts == 20:
+                        raise AssertionError("Reader dropped the end-of-stream marker")
+                    raise
+
+        with patch.object(engine, "Queue", DelayedEOF):
+            _, _, details = run_frames([[detection()], [detection()]])
+        self.assertEqual(sorted(details), [1, 2])
+
     def setUp(self):
         self.a = engine.BeeBehaviorAnalyzer("", {}, load_model=False, postprocess_config=load_config("revised"))
         self.a._configure_temporal_windows(25)

@@ -1371,6 +1371,7 @@ class OperationsEditMixin:
         skip = buttons.addButton(tr('Skip range'),QDialogButtonBox.ButtonRole.ActionRole)
         cancel = buttons.addButton(tr('Cancel change' if change_id else 'Cancel merge'),QDialogButtonBox.ButtonRole.RejectRole)
         cancel.setDefault(True);layout.addWidget(buttons)
+        buttons.setProperty("reviewerChoices", True)
         answer = {'value': QMessageBox.StandardButton.Cancel if change_id else QMessageBox.StandardButton.Ignore}
         goto.clicked.connect(lambda:self.seek_frame(interval[0]))
         set_help(goto, tr('Go to the first frame of this overlap.') if change_id else help_message('operations.merge.goto_overlap'))

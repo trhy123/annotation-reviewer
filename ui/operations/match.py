@@ -1954,6 +1954,7 @@ class OperationsMatchMixin:
         bind_btn = buttons.addButton(tr("Bind"), QDialogButtonBox.ButtonRole.ActionRole)
         reject_btn = buttons.addButton(tr("Reject"), QDialogButtonBox.ButtonRole.ActionRole)
         ignore_btn = buttons.addButton(tr("Ignore"), QDialogButtonBox.ButtonRole.ActionRole)
+        buttons.setProperty("reviewerChoices", True)
 
         def sorted_issues(values: list[Any]) -> list[Any]:
             return sorted(

@@ -109,6 +109,47 @@ Tracking, exact seeking, postprocessing experiments, and similar tasks carry gen
 
 Cancellation usually requests cancellation and ignores late results; a returning button handler does not imply that underlying work has stopped immediately. Preserve existing cleanup order and process-exit handling when closing windows.
 
+### 4.4 Shared operations and local access
+
+Scope `AR_REVIEWER_DISCOVERY` by settings path. Use `QLockFile` and atomic replacement for the user profile. The adapter exposes cached tool definitions, reads the current session on every call and extends revisions with a session identifier to reject stale edits after restart. Isolate discovery files in tests. Explicit `offscreen` and `minimal` launches skip the desktop OpenGL probe. Use the native platform for GPU checks.
+
+`ui/reviewer_bridge.py` serves a local user socket and `scripts/reviewer_mcp.py` adapts it to stdio. `ui/reviewer_ai.py` uses Qt network requests or child processes and the same tool registry. Store read-only, per-action approval or always-allow mode and image permission per provider. Stop on a project change and recheck revisions independently of playback position. Append-only box and gap edits validate the tail UIDs before undo restores the previous index and column types. Access settings and chat are `reviewerPrivate`. Reuse visible `control` verbs and native `canvas` handlers where possible. For structured parameters, validation or intermediate previews, register a typed method in `ReviewerAPI` and test readback, apply and undo.
+
+`ui/reviewer_providers.py` handles HTTP routes, content, model lists and embeddings. `ui/reviewer_codex.py` owns the dock's stdio child. Query capabilities with `model/list` and send effort in `turn/start`. Persistent threads use a built-in provider so desktop clients can resume them. Closing, switching projects, cancellation and idle cleanup affect only the process owned by that dock. In-app threads disable external MCP servers. The external bridge checks access on each call and checks revisions on writes. Disabling access retires the token. Run `tests/test_reviewer_api.py` and `tests/test_reviewer_automation.py` with the isolated fixtures and local mock services.
+
+Test `AssistantDock` with an isolated settings file and the offscreen platform. Verify the **AI** button immediately precedes **Open Boutlist**, check both docking and floating, and confirm that `discover` excludes the dock and its credentials even when floating. For conditional controls, initialise the project, draft, worker or preview state first. Exercise unavailable actions as rejection checks. A signal-blocked dispatch only verifies routing. Test actual changes separately on a copy, then undo and compare. The export backend mirrors the preview. Batch and queue controls are available for Auto and OpenGL.
+
+`ReviewerAPI.tools` derives MCP schemas from the shared registry. Tests compare all ten reads and fifteen actions by name. The in-process `snapshot` stays local. Set `reviewerChoices` only on reviewed workflow button boxes. Keep permissions, passwords, native file pickers and generic confirmations private. For `image(layer="source")` check the decoded frame and use an explicit space when moving anchors. In headless tests isolate settings, drain save threads and deferred messages, close the window, then remove temporary files. Use `python -B -m pytest tests` to include function tests. Keep Git history and `docs/build` scripts available.
+
+Use `window.reviewer_api.capabilities()` to inspect in-process operations. Call `api.call` on the GUI thread. From a worker, use `api.submit` and wait for its Future off the GUI thread. Python and MCP use the registry in `ui/reviewer_api.py`. The method signatures determine the tool schemas. The `snapshot` object is available only to in-process Python and Script.
+
+```python
+api = window.reviewer_api
+state = api.call("state")
+page = api.call("annotations", start=10, end=20, limit=500, offset=0)
+view = api.call("image")  # png bytes and separate requested/overlay frame numbers
+project = api.call("project")
+snapshot = api.call("snapshot", history=True)
+api.call("seek", frame=15, allow_actions=True)
+```
+
+During a seek, the canvas may still show an earlier picture. Measure from the rows. A snapshot includes applied unsaved changes. Run `snapshot.export(new_folder, mode="history")` on a worker without Qt calls. See [chapter 16](16_Python_API_and_MCP.md) for external calls, controls and revision checks.
+
+`scripts/reviewer_mcp.py` uses stdio with the client and a per-session local socket with the GUI. The GUI checks permission and runs handlers on its own thread. There is no TCP listener or arbitrary Python evaluator. Add new widget types in `ui/reviewer_controls.py` and register semantic operations in `ReviewerAPI`. Keep Qt out of exported scripts.
+
+For saved results, run from the project root with the source environment
+
+```python
+from core.script_bundle import export_sqlite
+export_sqlite("reviewed.sqlite", "new_folder", mode="history",
+              ranges=[(10, 50)], track_ids=[1, 2],
+              outputs=["trajectories", "paths", "summary", "distances"])
+```
+
+`core/script_bundle.py` writes isolated snapshots. For `mode="history"`, `core/script_history.py` groups rows by track, preserves row order and interpolation neighbours, and applies the editor to affected tracks. Global commands use the full table. The undo archive stores a rule outside the command constructor payload for compatibility. Set `interpolation="auto"`, `"legacy"` or `"current"` at export time.
+
+For `mode="saves"`, `core/script_journal.py` checks the snapshot revision inside a read transaction and reconstructs the earliest consistent save by reversing row changes. It exports forward box deltas restricted on both sides of a change. No database paths, raw undo objects or row UIDs are needed for replay. `examples/analysis_example/reproduce.py` runs both during export and as a standalone script. Package the matching utils files and licence texts with the GUI. Preserve the saved geometry contract and avoid applying camera or scale twice. Run `python -m unittest discover -s tests -p test_script_export.py -v` after changes.
+
 ## 5. Data States and Transactions
 
 ### 5.1 Session Data
@@ -318,6 +359,51 @@ python inference/inference_worker.py --probe-device --device cpu
 `--smoke-test` validates entry-point imports; it does not open a real video and complete every operation. Use `QT_QPA_PLATFORM=offscreen` in a headless environment, but do not claim that this validates OpenGL/mpv drivers.
 
 Some historical comparison tests depend on reference commits in the current Git repository. Tests on a copied temporary source tree require read-only Git context or an explicit report that those tests cannot run. Real model/video regression requires suitable assets and explicit execution conditions; report skips rather than counting them as passes.
+
+#### 13.1.1 Headless testing and font rendering
+
+Choose the least expensive path for each check.
+
+- **Offline data and replay.** Use `core.script_bundle.export_sqlite` or run `python reproduce.py --verify` in an exported package with reference results. No Qt window, video or screenshot is needed.
+- **Controls and state.** From the source root run `python -B -m unittest discover -s tests -p "test_reviewer_*.py" -v`. The tests default to `offscreen` and use isolated settings and in-memory annotations. Assert against `state`, `annotations`, controls, history and permissions directly. Request a PNG only when testing image output. The official client round trip skips when the optional MCP SDK is unavailable. Install `mcp>=1.20,<2` in an isolated development environment to run it. GUI tests need the Qt event loop and do not require desktop captures or pointer movement.
+- **Canvas and text.** On the tested Windows installation, Qt `offscreen` initially reported zero font families in `QFontDatabase.families()`. Letters, numbers and Chinese characters all appeared as boxes. A family name alone cannot supply missing glyphs. Set the platform in a fresh process and load fonts after creating `QApplication` but before constructing widgets. This example uses installed fonts only. On other systems substitute readable files and family names with appropriate language coverage.
+
+```python
+from pathlib import Path
+import os
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics
+from PySide6.QtWidgets import QApplication
+
+app = QApplication.instance() or QApplication([])
+fonts = Path(os.environ["WINDIR"]) / "Fonts"
+for filename in ("msyh.ttc", "arial.ttf", "consola.ttf"):
+    if QFontDatabase.addApplicationFont(str(fonts / filename)) < 0:
+        raise RuntimeError(filename)
+app.setFont(QFont("Microsoft YaHei UI", 10))
+assert all(QFontMetrics(app.font()).inFont(c) for c in "Frame8449蜜蜂")
+```
+
+Continue in the same process. For real projects use temporary settings and a database copy. Load annotations with `window.load_annotation(copy_path, metadata_override={}, auto_open_video=False)`. To verify an overlay against video, supply the matching decoded frame with `window.show_frame(frame_id, frame_override=bgr)`. Skip video for state and row checks. Do not save test edits to the working project.
+
+```python
+from PySide6.QtCore import Qt
+from ui.window import MainWindow
+
+window = MainWindow(raster_only=True)
+window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+window.resize(1440, 925)
+window.show()
+app.processEvents()
+api = window.reviewer_api
+assert "script_btn" in api.call("controls")
+assert "revision" in api.call("state")
+window.close()
+app.processEvents()
+```
+
+For pixel checks call `api.call("image")` before closing to obtain a canvas PNG, or call `grab()` on a specific panel. Check both frame and overlay frame. For asynchronous tasks process events until a condition holds or a deadline expires. To check native Windows font and widget metrics, run a separate process in a desktop session with `windows` as the platform, retain `WA_DontShowOnScreen` and use the system fonts. That path hides the window. Use `offscreen` for a desktop-free test. Neither raster path verifies OpenGL, mpv or GPU drivers.
 
 ### 13.2 Checks by Change Type
 

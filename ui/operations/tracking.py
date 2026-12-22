@@ -780,6 +780,7 @@ class OperationsTrackingMixin:
         note.setWordWrap(True)
         grid.addWidget(note, 5, 0, 1, 3)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.setProperty("reviewerChoices", True)
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr('Start'))
         set_help(buttons.button(QDialogButtonBox.StandardButton.Ok), help_message('tracking.setup_start'))
         set_help(buttons.button(QDialogButtonBox.StandardButton.Cancel), help_message('tracking.setup_cancel'))

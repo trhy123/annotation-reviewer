@@ -9,6 +9,11 @@ from app import launch, startup_guard
 
 
 class StartupGuardTests(unittest.TestCase):
+    def test_headless_window_skips_gl_probe_without_changing_desktop_mode(self):
+        for platform in ("offscreen", "offscreen:configfile=test.json", "minimal", "windows", "xcb", ""):
+            with self.subTest(platform=platform), patch.dict(os.environ, QT_QPA_PLATFORM=platform):
+                self.assertEqual(launch._headless_platform(), platform.startswith(("offscreen", "minimal")))
+
     def test_windows_gui_fault_log_does_not_walk_background_threads(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(sys, "argv", ["reviewer", startup_guard.CHILD_FLAG, tmp, ""]), \

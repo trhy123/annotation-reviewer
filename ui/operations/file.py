@@ -148,13 +148,23 @@ class OperationsFileMixin:
         self.file_demo_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.export_btn = QPushButton(tr("Export"))
         self.export_btn.clicked.connect(self.open_export_settings_dialog)
-        self.export_settings_btn = QPushButton(tr("Settings"))
-        self.export_settings_btn.clicked.connect(self.open_export_settings_dialog)
+        from ui.reviewer_api import ReviewerAPI
+        from ui.script_dialog import show_script_dialog
+        from ui.reviewer_bridge import show_mcp_dialog, set_mcp_enabled
+        self.reviewer_api = ReviewerAPI(self)
+        self.mcp_dialog = self.ai_dialog = None
+        self.mcp_btn.clicked.connect(lambda: show_mcp_dialog(self))
+        self.mcp_enable_check.toggled.connect(lambda enabled: set_mcp_enabled(self, enabled))
+        set_mcp_enabled(self, self.mcp_enable_check.isChecked())
+
+        self.script_dialog = None
+        self.script_btn = QPushButton(tr("Script"))
+        self.script_btn.clicked.connect(lambda: show_script_dialog(self))
         self.file_demo_info_label = FileDetailsLabel(QWidget(panel))
         layout.addWidget(QLabel(tr("Demonstrate:")), 6, 0)
         layout.addWidget(self.file_demo_edit, 6, 1)
         layout.addWidget(self.export_btn, 6, 2)
-        layout.addWidget(self.export_settings_btn, 6, 3)
+        layout.addWidget(self.script_btn, 6, 3)
         layout.addWidget(self.file_demo_info_label.parentWidget(), 7, 1, 1, 3)
         layout.addWidget(self.unit_name_label, 8, 0)
         layout.addWidget(self.unit_name_edit, 8, 1)
@@ -668,7 +678,10 @@ class OperationsFileMixin:
                 return
             if hasattr(self, "default_boutlist_edit"):
                 self.default_boutlist_edit.setText(self.display_file_path(path))
-        self.remember_dir("paths/last_boutlist_dir", path)
+        self.show_boutlist_path(path)
+
+    def show_boutlist_path(self, path):
+        self.remember_dir("paths/last_boutlist_dir", str(path))
         try:
             path = Path(path).resolve()
             editor = self._boutlist_editors.get(path)
@@ -2535,7 +2548,7 @@ class OperationsFileMixin:
             except (OSError, ValueError, sqlite3.Error) as exc:
                 problem = str(exc)
 
-    def _save_annotations(self, *, save_as: bool) -> None:
+    def _save_annotations(self, *, save_as: bool, destination: Path | None = None) -> None:
         if getattr(self, '_processing_depth', 0) or getattr(self,'_active_document_load',None) is not None:
             return
         from ui.preview_editing import editor
@@ -2615,7 +2628,11 @@ class OperationsFileMixin:
         if provisional:
             default_path = default_path.with_stem(default_path.stem + '_estimated')
         selected_filter = ""
-        if not save_as and not target_only and previous and Path(previous).suffix.lower() in {'.sqlite', '.sqlite3', '.db'}:
+        if destination is not None:
+            if not save_as or destination.exists() or destination.is_symlink():
+                raise ValueError('Save As requires a new destination.')
+            out_path = str(destination)
+        elif not save_as and not target_only and previous and Path(previous).suffix.lower() in {'.sqlite', '.sqlite3', '.db'}:
             out_path = str(previous)
         else:
             filters = "SQLite result (*.sqlite)"
@@ -2819,7 +2836,10 @@ class OperationsFileMixin:
             if not isValid(self) or getattr(self, '_closing', False):
                 return
             self.set_background_progress(progress_key)
-            QMessageBox.information(self, tr(title), tr(message))
+            if destination is None:
+                QMessageBox.information(self, tr(title), tr(message))
+            else:
+                self.statusBar().showMessage(message, 8000)
 
         def show_post_save_dialogs() -> None:
             if not isValid(self) or getattr(self, '_closing', False):
@@ -2865,6 +2885,9 @@ class OperationsFileMixin:
                 show_saved("Saved", msg)
                 return
 
+            if destination is not None and not self.selected_boutlist_row_snapshot:
+                show_saved("Saved", msg)
+                return
             prompts: list[Callable[[], None]] = [
                 lambda: self.prompt_update_boutlist_fields(
                     {"annotation_file": str(Path(csv_out).resolve())},

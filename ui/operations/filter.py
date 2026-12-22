@@ -590,6 +590,7 @@ class OperationsFilterMixin:
         set_help(include,help_message('filter.include'))
         layout.addWidget(include,3,0,1,2)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel)
+        buttons.setProperty("reviewerChoices", True)
         def accept():
             try:
                 value = int(window.text().strip())

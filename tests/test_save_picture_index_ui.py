@@ -26,7 +26,9 @@ class SavePictureIndexUiTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.path = Path(self.temp.name) / 'gap.mkv'
         self.path.write_bytes(b'test')
-        self.window = MainWindow()
+        settings = Path(self.temp.name) / 'settings.ini'
+        with patch('ui.window.SETTINGS_INI_PATH', settings), patch('app.config.SETTINGS_INI_PATH', settings):
+            self.window = MainWindow()
         self.window._recovery_enabled = False
         self.window.session.set_video_info(self.path, fps=25, total_frames=79, width=100, height=100)
         self.future = Future()
@@ -91,7 +93,7 @@ class SavePictureIndexUiTests(unittest.TestCase):
             self.assertEqual(w.session.working_df.frame.tolist(), [41])
 
     def test_predicted_copy_keeps_live_edits_pending(self):
-        from PySide6.QtTest import QTest
+        from PySide6.QtCore import QEventLoop, QTimer
         w = self.window
         w.video_pts_future = self.future
         w.current_frame = 60
@@ -103,10 +105,14 @@ class SavePictureIndexUiTests(unittest.TestCase):
              patch('ui.operations.file.QMessageBox.information'), \
              patch('ui.operations.file.QMessageBox.critical') as error:
             w.save_current_annotations()
-            for _ in range(300):
-                if w.annotation_save_thread is None:
-                    break
-                QTest.qWait(25)
+            if w.annotation_save_thread is not None:
+                loop = QEventLoop()
+                w.annotation_save_thread.finished.connect(loop.quit)
+                QTimer.singleShot(20000, loop, loop.quit)
+                loop.exec()
+            # The saved notification is queued after thread cleanup.
+            self.app.processEvents()
+            self.assertIsNone(w.annotation_save_thread)
             error.assert_not_called()
         self.assertTrue(out.exists())
         rows, meta = load_annotations(out)[:2]

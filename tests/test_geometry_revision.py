@@ -546,7 +546,7 @@ class DocumentationTests(unittest.TestCase):
         for chapter, keys in [('09', ['Ruler 1D', 'Ruler-based 2D', 'Local field', 'Review Scale']),
                               ('10', ['Camera review settings', 'bounded_hold', 'source_fallback', 'PTS']),
                               ('11', ['${origin}', 'direction_px']),
-                              ('16', ['metric_quality', 'registered_origin', 'cm_along_ruler', 'geometry_time_us'])]:
+                              ('17', ['metric_quality', 'registered_origin', 'cm_along_ruler', 'geometry_time_us'])]:
             for lang in ('en', 'zh'):
                 text = next((root / 'docs' / lang).glob(chapter + '*.md')).read_text('utf8')
                 for key in keys:

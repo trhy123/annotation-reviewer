@@ -97,6 +97,12 @@ def _probe_opengl():
     return 0
 
 
+def _headless_platform():
+    """The minimal and offscreen platform plugins cannot host the video QOpenGLWidget."""
+    platform = os.environ.get("QT_QPA_PLATFORM", "").split(":", 1)[0].lower()
+    return platform in ("offscreen", "minimal")
+
+
 def _run_window(folder, previous_failure):
     from app import native_logging as _native_logging
     from PySide6.QtCore import QSettings
@@ -115,7 +121,7 @@ def _run_window(folder, previous_failure):
     mode = str(config.value("decoder/opengl_mode", "auto")).lower()
     stage = folder / "stage"
     stage.write_text("Probing OpenGL", encoding="utf-8")
-    raster_only = mode == "qt raster"
+    raster_only = mode == "qt raster" or _headless_platform()
     if not previous_failure and not raster_only:
         options = opengl_environment(mode)
         problem = startup_guard.check_opengl(folder, options=options)

@@ -230,6 +230,7 @@ class BoutSelectDialog(QDialog):
         self.edit_button.toggled.connect(self.toggle_edit)
         row.addStretch()
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Open)
+        self.buttons.setProperty("reviewerChoices", True)
         for button in self.buttons.buttons():
             button.setAutoDefault(False)
             set_help(button, help_message('boutlist.open'))
@@ -374,6 +375,7 @@ class BoutSelectDialog(QDialog):
             return
         seed = self.editor.value(source_row, source_column)
         menu = QMenu(self)
+        menu.setProperty('reviewerChoices', True)
         copy = menu.addAction(help_message('boutlist.fill_copy'))
         series = menu.addAction(help_message('boutlist.fill_series'))
         action = menu.exec(self.table.viewport().mapToGlobal(self.table.visualRect(self.table.model().index(to_row, to_column)).bottomRight()))

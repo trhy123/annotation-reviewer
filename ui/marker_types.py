@@ -55,6 +55,7 @@ class MarkerStyleDialog(QDialog):
             for edit in self.fields.values():
                 edit.setPlaceholderText(tr('Inherit'))
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.setProperty("reviewerChoices", True)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)

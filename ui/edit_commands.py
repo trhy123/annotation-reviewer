@@ -95,7 +95,8 @@ class Edit_CommandsMixin:
                     or getattr(self, 'annotation_save_snapshot_pending', False))
 
     def confirm_and_apply(self, command: EditCommand, *, confirm: bool = True,
-                          preview_override: str | None = None, sync_boutlist: bool = True) -> bool:
+                          preview_override: str | None = None, sync_boutlist: bool = True,
+                          use_ui_scope: bool = True) -> bool:
         if self.annotation_commit_busy() or not self.require_video_index():
             return False
         if getattr(self,'_preview_native_edit',False):
@@ -109,7 +110,8 @@ class Edit_CommandsMixin:
         if lab is not None and lab.active():
             self.statusBar().showMessage(tr('This review-only operation requires Load result. Box and ID edits can use the preview layer.'), 4000)
             return False
-        self.mark_command_scope(command)
+        if use_ui_scope:
+            self.mark_command_scope(command)
         if confirm:
             try:
                 preview = preview_override if preview_override is not None else self.session.preview_command(command,translate=tr)
@@ -133,6 +135,7 @@ class Edit_CommandsMixin:
                 command.describe(),
                 selection_remap=self.edit_selection_remap_for_command(command),
                 command=command,
+                history_ops=None if use_ui_scope else {command.op},
                 previous_capture_frame=previous_capture_frame,
             )
             applied = True

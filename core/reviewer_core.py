@@ -471,6 +471,7 @@ class EditCommand:
     created_at: str = field(default_factory=timestamp)
     note: str = ""
     history_order: int = field(default=0, repr=False, compare=False)
+    interpolation_rule: str | None = field(default='current', repr=False, compare=False)
 
     def describe(self) -> str:
         if 'filter_query' in self.params:
@@ -2063,10 +2064,10 @@ class AnnotationSession:
                 out[column] = pd.to_numeric(out[column], errors="coerce").astype(float)
         tid_mask = pd.to_numeric(out["track_id"], errors="coerce").eq(track_id)
         existing = out.loc[tid_mask].copy()
-        visible_existing = existing.loc[bool_keep_mask(existing)].copy()
-        first_frame = min(anchor_map)
-        last_frame = max(anchor_map)
-        in_span = visible_existing[pd.to_numeric(visible_existing["frame"], errors="coerce").between(first_frame, last_frame, inclusive="both")]
+        # Build an index only for frames that interpolation can visit. Keep the
+        # full track for the original template even when both anchors are new.
+        frame_values = pd.to_numeric(existing["frame"], errors="coerce")
+        span = existing.loc[frame_values.between(min(anchor_map), max(anchor_map))]
 
         points: dict[int, dict[str, float]] = dict(anchor_map)
         ordered_frames = sorted(points)
@@ -2075,8 +2076,9 @@ class AnnotationSession:
 
         template = existing.iloc[0].to_dict() if not existing.empty else (out.iloc[0].to_dict() if not out.empty else {col: "" for col in self.original_columns})
         added_rows: list[dict[str, Any]] = []
-        existing_by_frame = {int(frame):group.index for frame,group in existing.groupby("frame",sort=False)}
-        kept_frames = set(pd.to_numeric(visible_existing["frame"],errors="coerce").dropna().astype(int))
+        span_frames = frame_values.loc[span.index].astype(int)
+        existing_by_frame = span.groupby(span_frames, sort=False).groups
+        kept_frames = set(span_frames.loc[bool_keep_mask(span)])
         changed_indexes = []
 
         def requested_frames(first: int, stop: int):
@@ -2104,7 +2106,7 @@ class AnnotationSession:
                 idx = existing_by_frame.get(frame)
                 if idx is not None and len(idx):
                     if not override_existing:
-                        if frame in kept_frames:
+                        if frame in kept_frames or getattr(self, "_replay_preserve_inactive", False):
                             continue
                         # A deleted row is a gap, not an existing annotation.
                         # Reuse one row/UID without reviving deleted duplicates.
@@ -2671,6 +2673,13 @@ _UNDO_METADATA_FIELDS = {
 }
 
 
+@dataclass
+class _AppendUndo:
+    index: pd.Index
+    dtypes: pd.Series
+    uids: tuple[str, ...]
+
+
 class IndexedAnnotationSession(AnnotationSession):
     """AnnotationSession variant optimized for interactive v4 edits.
 
@@ -3042,11 +3051,39 @@ class IndexedAnnotationSession(AnnotationSession):
             self._remember_undo_rows(command, touched)
         return pieces
 
+    def _index_after_append(self, command, previous, *, appended_only=True):
+        # concat renumbers even a sparse index. Restore its labels on undo so that
+        # earlier row patches (e.g. deletion before gap filling) remain usable.
+        count = len(self.working_df) - len(previous)
+        capture = (appended_only and getattr(self, '_capture_undo_for', None) is command
+                   and 0 < count <= 10000 and '_review_uid' in self.working_df)
+        self.rebuild_indexes(keep_undo=capture)
+        if capture:
+            uids = tuple(self.working_df['_review_uid'].iloc[-count:])
+            self._remember_undo_patch(command, _AppendUndo(previous.index, previous.dtypes, uids))
+
     def _restore_undo_patch(self, command: EditCommand) -> bool:
         patch = getattr(self, '_undo_patches', {}).pop(id(command), None)
         if patch is None or patch[0] is not command:
             return False
         before = patch[1]
+        if isinstance(before, _AppendUndo):
+            df = self.working_df
+            n = len(before.index)
+            if len(df) != n + len(before.uids) or tuple(df['_review_uid'].iloc[n:]) != before.uids:
+                return False
+            added = df.index[n:]
+            frames, tracks = self._frames_from_index(added), self._tracks_from_index(added)
+            restored = df.iloc[:n].loc[:, before.dtypes.index].copy()
+            restored.index = before.index
+            for column, dtype in before.dtypes.items():
+                if restored[column].dtype != dtype:
+                    restored[column] = restored[column].astype(dtype)
+            self.working_df = restored
+            self._record_deleted_uids(before.uids)
+            self.rebuild_indexes(keep_undo=True)
+            self._recompute_partial(affected_frames=frames, affected_tracks=tracks)
+            return True
         if isinstance(before, dict):
             for name, value in before.items():
                 setattr(self, name, value)
@@ -3448,8 +3485,9 @@ class IndexedAnnotationSession(AnnotationSession):
                 self._index_for_frames(affected_frames)
             )
             previous_uids = self._uids_at(before_idx)
-            self.working_df = self._apply_interpolate(self.working_df, command).reset_index(drop=True)
-            self.rebuild_indexes()
+            previous = self.working_df
+            self.working_df = self._apply_interpolate(previous, command).reset_index(drop=True)
+            self._index_after_append(command, previous, appended_only=before_idx.empty)
             changed_idx = self._index_for_track(track_id).intersection(
                 self._index_for_frames(affected_frames)
             )
@@ -3613,7 +3651,11 @@ class IndexedAnnotationSession(AnnotationSession):
                 df[column] = values.reindex(df.index)
             elif not current[column].equals(values):
                 dtype = df[column].dtype
-                if pd.api.types.is_integer_dtype(dtype) and pd.api.types.is_float_dtype(values.dtype):
+                # A small tracking patch can contain only nulls in a text column.
+                # Preserve the original string dtype instead of promoting the whole column.
+                if isinstance(dtype, pd.StringDtype) and values.isna().all():
+                    values = values.astype(dtype)
+                elif pd.api.types.is_integer_dtype(dtype) and pd.api.types.is_float_dtype(values.dtype):
                     df[column] = df[column].astype(float)
                 elif dtype != values.dtype and not pd.api.types.is_object_dtype(dtype):
                     df[column] = df[column].astype(object)
@@ -3652,8 +3694,9 @@ class IndexedAnnotationSession(AnnotationSession):
         if track_id is None:
             track_id = self.next_available_track_id()
         affected_tracks = {int(track_id)}
-        self.working_df = self._apply_add(self.working_df, command)
-        self.rebuild_indexes()
+        previous = self.working_df
+        self.working_df = self._apply_add(previous, command)
+        self._index_after_append(command, previous)
         affected_frames = self._frames_from_ranges(ranges)
         changed_idx = self._index_for_track(track_id).intersection(self._index_for_frames(affected_frames))
         self._recompute_partial(affected_frames=affected_frames, affected_tracks=affected_tracks, changed_idx=changed_idx)

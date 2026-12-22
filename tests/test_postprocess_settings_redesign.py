@@ -60,7 +60,8 @@ class SettingsRedesignTests(unittest.TestCase):
         self.assertEqual(self.controller.effective_config(), dialog.scheme)
 
     def test_two_tabs_and_yolo_persistence(self):
-        self.assertEqual([self.main.inference_tabs.tabText(i) for i in range(2)], ['Control', 'Inference'])
+        tabs = self.main.inference_tabs
+        self.assertEqual([tabs.tabText(i) for i in range(tabs.count())], ['Control', 'Model'])
         for key, value in [('conf', .23), ('iou', .67), ('imgsz', 960), ('max_det', 750)]:
             getattr(self.main, 'inference_yolo_' + key).setValue(value)
             self.assertEqual(float(self.main.settings.value('inference/yolo_' + key)), value)

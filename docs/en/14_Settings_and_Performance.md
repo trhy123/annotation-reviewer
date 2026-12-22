@@ -16,6 +16,8 @@ Hover over a window label for a setting explanation, or over a field/drop-down f
 
 For Box, Axis, Metric grid, and Trail appearance, see [Interface and segment-by-segment review](02_Interface_and_Segment-by-Segment_Review.md); for Recovery, see [Undo and recovery](12_Undo_and_Recovery.md); for field mappings, see [Boutlist](13_Creating_and_Using_a_Boutlist.md).
 
+**MCP** is above Save in Others. Only `ui/mcp_enabled` is saved. The session secret and action permission never enter the INI. New installations start read only. Change access immediately in **Details** with Disabled, Read only or Read and write. See [chapter 16](16_Python_API_and_MCP.md).
+
 ## 14.2 Playback and decoding
 
 ### 14.2.1 Video presentation and decoding backends

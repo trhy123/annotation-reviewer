@@ -169,7 +169,9 @@ class LargeProjectCoreTests(unittest.TestCase):
         session.rebuild_indexes()
         self.assertEqual(session.frame_index[2].tolist(), [4, 9])
         self.assertEqual(session.frame_index[4].tolist(), [20, 31])
-        self.assertEqual(session.track_index[10].tolist(), [4, 9])
+        # Frame positions round, but a fractional identity must not alias ID 10.
+        self.assertEqual(session.track_index[10].tolist(), [4])
+        self.assertEqual(set(session.track_index), {10, 20})
         self.assertEqual(session.track_index[20].tolist(), [13, 31])
         self.assertEqual(session.uid_index, {'a': 4, 'dup': 31})
         self.assertEqual(session.max_numeric_track_id, 20)
@@ -203,6 +205,11 @@ class LargeProjectCoreTests(unittest.TestCase):
             path = Path(folder)/'source.sqlite'
             with ResultStore(path) as store:
                 store.save(rows())
+            data, meta = load_annotations(path)
+            self.assertNotIn('info_events', meta)
+            self.assertNotIn('info_events', data)
+            with ResultStore(path) as store:
+                store.save(rows(), metadata_values={'info_events': []})
             data, meta = load_annotations(path)
             self.assertEqual(meta['info_events'], [])
             self.assertEqual(data.info_events.iloc[0], '[]')
@@ -340,9 +347,15 @@ class LargeProjectUiTests(unittest.TestCase):
     def test_raster_renderer_does_not_compile_unused_retained_layers(self):
         w = self.w
         with patch.object(w,'opengl_overlay_requested',return_value=False), \
+             patch.object(w,'trail_overlay_requested',return_value=False), \
              patch.object(w.overlay_snapshot_executor,'submit') as submit:
             w.schedule_overlay_snapshot_rebuild('raster test',force=True)
         submit.assert_not_called()
+        with patch.object(w,'opengl_overlay_requested',return_value=False), \
+             patch.object(w,'trail_overlay_requested',return_value=True), \
+             patch.object(w.overlay_snapshot_executor,'submit') as submit:
+            w.schedule_overlay_snapshot_rebuild('raster trails',force=True,layers=['trail'])
+            submit.assert_called_once()
         with patch.object(w,'opengl_overlay_requested',return_value=True), \
              patch.object(w.overlay_snapshot_executor,'submit') as submit:
             w.schedule_overlay_snapshot_rebuild('OpenGL test',force=True,layers=['auto'])

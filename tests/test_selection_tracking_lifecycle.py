@@ -184,7 +184,9 @@ class SelectionTrackingLifecycleTests(unittest.TestCase):
         w.inference_ui.raw_cache = path
         w.update_file_panel()
         self.assertEqual(w.file_annotation_stack.currentIndex(), 0)
-        self.assertEqual(Path(w.file_annotation_edit.text()).resolve(), path.resolve())
+        from app.config import resolve_config_path
+        self.assertTrue(w.file_annotation_edit.text())
+        self.assertEqual(resolve_config_path(w.file_annotation_edit.text(), Path.cwd()).resolve(), path.resolve())
         self.assertEqual(w.file_annotation_combo.count(), 1)
         other = path.parent/'append.csv'
         rows.iloc[:1].to_csv(other, index=False)

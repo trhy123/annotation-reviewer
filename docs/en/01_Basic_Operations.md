@@ -304,7 +304,7 @@ Finish in Tracking, Apply in Trajectory, and Apply in Scale commit the current o
 2. Check keyframes, both trajectory ends, identity transitions, and metadata.
 3. For a full-project save, click **Save** (Ctrl + S) to write back to the current SQLite file using its existing filename. When formally saving an old CSV for the first time, select a SQLite destination; the default filename contains no date and time.
 4. Use Save as (Ctrl + Shift + S) to retain an intermediate version or export a legacy format. The default filename has a `YYYYMMDD_HHMMSS` suffix. Choose SQLite result, Legacy CSV or Registered metric CSV. In Display → Others → Save, enable `Target only` to save final annotations within the analysis intervals defined in Markers. Either save command asks for a separate destination with this option enabled. A segment copy leaves the active project and its Boutlist entry in place. Clear the option to save the complete working annotations. This option is independent of the save verification switch.
-5. When save verification is enabled, record the actual verification status of each item in the window; only questions enabled in Display → Boutlist fields are shown. Incomplete items may remain unchecked; do not falsely claim verification merely to save. After Confirm, wait for the background success message; Back cancels saving. See 1.5.6 for legacy CSV interchange and Chapter 16 for registered CSV analysis.
+5. When save verification is enabled, record the actual verification status of each item in the window; only questions enabled in Display → Boutlist fields are shown. Incomplete items may remain unchecked; do not falsely claim verification merely to save. After Confirm, wait for the background success message; Back cancels saving. See 1.5.6 for legacy CSV interchange and Chapter 17 for registered CSV analysis.
 6. If prompted to write back to Boutlist, check the record and fields before choosing; this is separate from writing the annotation SQLite file.
 7. Reopen the output and spot-check keyframes and metadata.
 
@@ -374,6 +374,24 @@ Legacy CSV in Save as outputs a UTF-8 BOM frame-by-frame result table with annot
 
 CSV is a compact interchange format for results. Use SQLite to keep raw detections, audit records, and cross-session Undo/Redo. Exporting preserves the current working file path and unsaved state. CSV reimport reads complex objects in unknown extra columns as JSON text, and type inference may change leading zeros or null values.
 
+### 1.5.7 Export a reproducible analysis
+
+Finish the current edit and open **File → Script**. Click **Export** to use the displayed ranges, all IDs and classes, the current Scale, Camera and timing, and a new folder beside the project. Edits already applied in the editor are included even if unsaved. Uncommitted tool previews are excluded. Wait for picture indexing to finish if the editor cannot yet map the edited pictures to source frames.
+
+- **New folder** must be unused. **Browse** chooses its parent. Export leaves the open project and its save state unchanged.
+- **Source frames** are one-based and inclusive. Check the prefilled analysis ranges or enter, for example, `100-180,220-300`. **Use selection** fills in the selected track IDs. A blank ID or class field includes all values. Separate values with commas.
+- **Reviewed annotations** runs the analysis from the current snapshot. All three modes use this same snapshot.
+- **Replay edit commands** additionally checks the available changes in order. Leave **Interpolation** on **Automatic** unless you know which rule the editor used. Legacy keeps inactive rows. Current can fill an inactive gap when overwriting is off.
+- **Replay saved changes** checks changes between SQLite saves. Save first to include recent edits in the journal. Otherwise they appear only in the reviewed snapshot. Both replay modes may include earlier positions. Use a reviewed-only package when these must stay private.
+- The default outputs are the trajectory table, individual summary, trajectory plot and event intervals. Pairwise distances can be large. Select the speed plot only when experimental time is verified. Enable extrapolation only if appropriate for the calibration.
+- Keep **Generate reference results for verification** selected for a self-checking package. Cancelling a running export discards the temporary files once the worker stops.
+
+See [section 17.7](17_Output_Data_Analysis_Guide.md#177-run-and-verify-a-script) for a complete example and the meaning of the replay report.
+
+### 1.5.8 Local Python and MCP access
+
+Click **AI** to the left of **Open Boutlist** in the bottom toolbar to open the chat dock. Expand **Settings** to choose a provider. For external Python or MCP clients use **Display → Others → MCP**. See [chapter 16](16_Python_API_and_MCP.md) for permissions and examples. **File → Script** exports a standalone analysis without a model.
+
 ## 1.6 Exporting Annotated Video
 
 ### 1.6.1 Parameters
@@ -401,7 +419,7 @@ See §1.6.3 for timing and speed; source timing is not a constant-frame-rate con
 With an annotation file alone, Export uses a black background and draws the selected boxes, trails, and HUD. It uses the stored resolution or the annotation canvas size, with the stored frame rate or 25 fps as the basis for Speed. Frame ranges and cropping are available.
 
 1. Save working annotations and configure the boxes, IDs, trail, Axis, Scale/grid, and Camera compensation to display.
-2. In **File**, **Export** and **Settings** open the same nonmodal **Export settings** window. Check the time range, picture range and encoding. On File, use the wheel over a description below a field to scroll horizontally. Select text and press Ctrl+C to copy it.
+2. In **File**, click **Export** to open the nonmodal **Export settings** window. Check the time range, picture range and encoding. On File, use the wheel over a description below a field to scroll horizontally. Select text and press Ctrl+C to copy it.
 3. For cropping, click Select area and drag on the image to create a selection; drag edge or corner handles to resize, or drag inside the selection to move it. Click Select area again to finish. The File page shows a selection preview, and a red band below the progress bar marks the export time range. After confirming Export, select an output file and view completion or failure information in the separate progress window.
 4. Check output resolution, source-picture identity, PTS, duration, field order, audio, colors, trail direction, text and compensated canvas.
 5. Export the complete range only after confirmation.
@@ -428,7 +446,7 @@ An export configured for NVENC tests hardware encoding before rendering. Windows
 
 Keep source fields requires compatible field order, encoder and crop. Current constraints include libx264, no expanded canvas, even crop top and crop height divisible by four. For an interlaced source identified in File → Video, Export settings checks these options before starting the job. Choose Progressive or adjust the encoder and crop if the check fails. The exporter checks the actual field order in the selected ranges.
 
-**Verify:** first export a short section with movement, keyframes and audio if available. Check source-picture IDs against boxes, tracks and manual points, and inspect output timestamps, duration and `.timing.json`. Check VFR intervals, not just average FPS; separately test audio synchronization, the last picture duration and joining disjoint ranges. Historical annotation-only timebases may be unreliable; see [Chapter 16](16_Output_Data_Analysis_Guide.md). Preview speed is not the scientific timebase.
+**Verify:** first export a short section with movement, keyframes and audio if available. Check source-picture IDs against boxes, tracks and manual points, and inspect output timestamps, duration and `.timing.json`. Check VFR intervals, not just average FPS; separately test audio synchronization, the last picture duration and joining disjoint ranges. Historical annotation-only timebases may be unreliable; see [Chapter 17](17_Output_Data_Analysis_Guide.md). Preview speed is not the scientific timebase.
 
 ## 1.7 Check Order for Common Problems
 

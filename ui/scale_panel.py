@@ -306,6 +306,7 @@ class ScalePanelMixin:
         bars, constraints, excluded = self.scale_panel_evidence()
         bars = [bar for bar in bars if bar['id'] not in excluded]
         menu = QMenu(self.scale_guide_btn)
+        menu.setProperty('reviewerChoices', True)
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         corrections = correction_rows(result.diagnostics) if result else []
         if corrections:
@@ -542,6 +543,8 @@ class ScalePanelMixin:
         self.scale_enable_btn.setEnabled(active and any(bars[i]['id'] in excluded for i in selection))
         self.scale_disable_btn.setEnabled(active and any(bars[i]['id'] not in excluded for i in selection))
         self.scale_constraint_combo.setEnabled(self.scale_constraint_combo.count() > 1)
+        # Headless menu actions need the same availability as a freshly opened menu.
+        self.update_snap_actions()
         self.set_scale_source_fields([bars[i] for i in selection] or bars, point)
         self.select_scale_constraint()
 

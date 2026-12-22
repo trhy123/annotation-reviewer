@@ -180,8 +180,23 @@ class PipelineUiTests(unittest.TestCase):
         w.current_frame=1;w.last_cap_frame=0
         with patch.object(w,'native_playback_enabled',return_value=False),patch.object(w,'mpv_gl_playback_enabled',return_value=False),patch.object(w.exact_paused_decoder,'request') as request,patch.object(w,'native_seek_frame'):
             w.step_frame(1);w.step_frame(1);w.step_frame(10)
+            # The step timer collects the burst before allowing one decode at a time.
+            self.assertEqual(w.mpv_gl_queued_frame,13)
+            self.assertTrue(w.mpv_gl_step_timer.isActive())
+            request.assert_not_called()
+            w.mpv_gl_step_timer.stop()
+            w.flush_mpv_gl_step()
+            self.assertEqual(w.exact_paused_pending_frame,11)
+            self.assertEqual(w.mpv_gl_queued_frame,13)
+            w.flush_mpv_gl_step()
+            request.assert_called_once()
+            w.handle_exact_paused_frame_ready(w.exact_paused_generation,11,np.zeros((140,180,3),np.uint8),'')
+            self.assertEqual(w.current_frame,11)
+            self.assertTrue(w.mpv_gl_step_timer.isActive())
+            w.mpv_gl_step_timer.stop()
+            w.flush_mpv_gl_step()
         self.assertEqual(w.exact_paused_pending_frame,13)
-        self.assertEqual([call.args[2] for call in request.call_args_list],[2,3,13])
+        self.assertEqual([call.args[2] for call in request.call_args_list],[11,13])
         w.cap.read.assert_not_called()
 
     def test_slow_verified_seek_does_not_fall_back_to_nominal_pts(self):

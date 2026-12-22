@@ -18,6 +18,8 @@ A cross-platform Qt application for reviewing video annotations, with a separate
 - Loading Ultralytics YOLO `.pt` models through the independent `InferenceWorker`
 - CPU, NVIDIA CUDA, and Apple Silicon MPS inference
 - Annotated-video export through FFmpeg
+- **File → Script** exports selected annotations and a standalone Python analysis with optional replay of edit commands or saved changes. See [running and verifying a script](docs/en/17_Output_Data_Analysis_Guide.md#177-run-and-verify-a-script).
+- **AI** to the left of **Open Boutlist** opens a dockable assistant with model and reasoning effort selection, optional chat retrieval, native and compatible APIs, local models and CLI clients. **Display → Others → MCP** manages local access. See [connections, permissions and examples](docs/en/16_Python_API_and_MCP.md).
 
 ## Application Layout
 

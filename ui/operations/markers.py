@@ -651,6 +651,7 @@ class OperationsMarkersMixin:
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
+        buttons.setProperty("reviewerChoices", True)
         clear = QPushButton(tr('Clear'), buttons)
         buttons.addButton(clear, QDialogButtonBox.ButtonRole.DestructiveRole)
         clear.clicked.connect(editor.clear)

@@ -18,6 +18,8 @@
 - 调用独立 `InferenceWorker` 加载 Ultralytics YOLO `.pt` 模型
 - CPU、NVIDIA CUDA 和 Apple Silicon MPS 推理
 - FFmpeg 导出带标注视频
+- **File → Script（文件 → 脚本）** 导出指定标注和可独立运行的 Python 分析，可选择重放编辑命令或各次保存间的变化。详见[运行与核验脚本](docs/zh/17_输出数据分析指南.md#177-运行与核验脚本)。
+- 底栏 **Open Boutlist** 左侧的 **AI** 打开可停靠助手，支持多种聊天接口、本地模型和命令行客户端，可选择模型和思考强度，按需检索历史对话。**显示设置 → 其他 → MCP** 提供本机访问。详见[连接、权限和调用示例](docs/zh/16_Python接口与MCP.md)。
 
 ## 程序结构
 

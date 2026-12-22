@@ -13,6 +13,7 @@ from ui.help_text import help_message, set_help
 class FieldSettingsDialog(QDialog):
     def __init__(self, window, group):
         super().__init__(window, Qt.WindowType.Window)
+        self.setProperty('reviewerChoices', True)
         self.reviewer, self.group = window, group
         sync = group == 'boutlist_sync'
         self.setWindowTitle(tr('Boutlist sync fields' if sync else 'Review fields'))

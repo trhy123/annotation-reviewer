@@ -133,7 +133,7 @@ Projects with different raw sources cannot be appended directly into one databas
 
 CSV export is compact. First-row JSON and `.metadata.json` carry metadata. Complex objects export as JSON text, and CSV type inference may change leading zeros or empty strings. Use SQLite for exact types and working history. [Saving annotations](01_Basic_Operations.md#15-saving-annotations-and-exporting-data-tables)
 
-Before calculating metrics from saved annotations, verify the time basis, coordinate space, analysis window, and valid observations. See the [Output Data Analysis Guide](16_Output_Data_Analysis_Guide.md) for preprocessing and a worked example.
+Before calculating metrics from saved annotations, verify the time basis, coordinate space, analysis window, and valid observations. See the [Output Data Analysis Guide](17_Output_Data_Analysis_Guide.md) for preprocessing and a worked example.
 
 ### 15.3.6 Geometry, time and support
 

@@ -176,11 +176,13 @@ class SidebarRefreshTests(unittest.TestCase):
         window.sync_camera_motion_columns_for_save()
         window.update_track_table()
         window.session.working_hive_x_px = 42
+        window.session.working_hive_y_px = 19
         window.sync_compact_session_metadata_for_save()
         window.update_track_table()
         table = window.track_table
         column = self.column(table, REVIEWER_METADATA_COLUMN)
         self.assertIn('"hive_x_px":42', table.item(self.items_at(1)[0].row(), column).text())
+        self.assertIn('"hive_y_px":19', table.item(self.items_at(1)[0].row(), column).text())
         with patch.object(window, "camera_save_payload", return_value={"keyframes_text": "camera changed"}):
             window.sync_camera_motion_columns_for_save()
         window.update_track_table()

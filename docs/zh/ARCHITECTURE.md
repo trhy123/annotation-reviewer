@@ -109,6 +109,47 @@ Tracking、精确 seek、后处理试验等任务带有世代、帧或会话身�
 
 取消通常是请求取消及忽略迟到结果；不能假设按钮返回时底层工作已立即停止。关闭窗口应保留原有清理顺序和进程退出处理。
 
+### 4.4 统一操作与本机访问
+
+Codex 的 `AR_REVIEWER_DISCOVERY` 按设置路径区分，连接文件由 `QLockFile` 协调并原子替换。适配器缓存工具定义，每次请求重新读取本次会话，修订号附加会话标识以防跨重启误写。测试须隔离连接文件。启动时显式指定 `offscreen` 或 `minimal` 会绕过桌面 OpenGL 探测。验证 GPU 时使用原生平台。
+
+`ui/reviewer_bridge.py` 提供当前用户的本机套接字，`scripts/reviewer_mcp.py` 负责标准输入输出适配。`ui/reviewer_ai.py` 通过 Qt 网络请求或子进程主动询问模型，直接复用工具登记表。每个服务分别保存只读、逐项确认或始终允许，以及画面权限。项目改变后停止旧请求，修订号改变后重新核验，显式范围操作不依赖播放帧。对仅追加新行的加框和插值，撤销时校验尾部 UID，再恢复原索引和列类型。会话设置和对话窗口都标为 `reviewerPrivate`。新增能力时，优先复用 `control` 的可见控件和 `canvas` 的原生事件处理。需要结构化参数、校验或中间预览时，在 `ReviewerAPI` 登记有类型注解的操作并测试读取、应用及撤销。
+
+`ui/reviewer_providers.py` 负责 HTTP 端点、消息、模型目录和向量格式，`ui/reviewer_codex.py` 管理本窗口的 stdio 进程。Codex 的模型目录通过 `model/list` 读取，强度随 `turn/start` 发送。持久线程使用内置提供商，避免桌面端无法识别临时配置。关闭、换项目、取消和空闲退出只清理当前窗口创建的进程。内置线程禁用外部 MCP 工具。外部桥每次请求都检查会话令牌和权限，写入时检查修订号。禁用后旧配置失效。运行 `tests/test_reviewer_api.py` 和 `tests/test_reviewer_automation.py`，使用本机模拟服务和独立项目。
+
+在隔离配置和离屏平台上测试 `AssistantDock`。核对 **AI** 位于 **Open Boutlist** 左侧，验证浮动、停靠及收起设置。浮动时 `discover` 也应排除助手和凭证。测试有条件控件时先准备项目、草稿、工作进程或预览状态。不可用的控件应测试操作被拒绝。阻断信号的派发只验证调用路径，另在副本上执行真实修改、撤销并比对。导出后端跟随预览，Auto 和 OpenGL 可调批量和队列。
+
+`ReviewerAPI.tools` 从同一注册表生成 MCP 参数。10 项只读和 15 项可写操作在测试中按名称比对，进程内 `snapshot` 不跨进程。新增对话框仅对已核实用途的按钮组设置 `reviewerChoices`。授权、密码、原生文件对话框及通用确认保持隔离。检查 `image(layer="source")` 时先核对解码帧，移动锚点时明确坐标系。无头测试用临时配置，等待保存线程和延迟通知处理完成后再关闭窗口，最后删除临时文件。运行完整测试时用 `python -B -m pytest tests` 兼顾函数式用例，保留 Git 历史及 `docs/build` 脚本。
+
+用 `window.reviewer_api.capabilities()` 列出进程内操作。Qt 主线程直接用 `api.call`。其他线程用 `api.submit`，在主线程以外等待返回的 Future。Python 和 MCP 共用 `ui/reviewer_api.py` 中的操作登记表。方法签名决定工具参数说明。内存快照 `snapshot` 仅供进程内 Python 和 Script 使用。
+
+```python
+api = window.reviewer_api
+state = api.call("state")
+page = api.call("annotations", start=10, end=20, limit=500, offset=0)
+view = api.call("image")  # PNG 字节、请求帧号和叠加层帧号
+project = api.call("project")
+snapshot = api.call("snapshot", history=True)
+api.call("seek", frame=15, allow_actions=True)
+```
+
+异步跳帧期间画布可能仍显示上一帧，测量以标注行为准。快照包含已应用但未保存的修改。在工作线程执行 `snapshot.export(new_folder, mode="history")`，无需访问 Qt 控件。外部调用、控件动作和修订号要求见[第 16 章](16_Python接口与MCP.md)。
+
+`scripts/reviewer_mcp.py` 通过标准输入输出与客户端通信，通过单次会话专用的本机套接字与 GUI 通信。GUI 负责权限检查并在主线程执行。接口不开启 TCP 端口，也不解释任意 Python 代码。新增通用控件类型时更新 `ui/reviewer_controls.py`，新增业务操作时在 `ReviewerAPI` 登记。导出脚本保持独立于 Qt。
+
+对已保存的项目，在源码根目录的开发环境中运行
+
+```python
+from core.script_bundle import export_sqlite
+export_sqlite("reviewed.sqlite", "new_folder", mode="history",
+              ranges=[(10, 50)], track_ids=[1, 2],
+              outputs=["trajectories", "paths", "summary", "distances"])
+```
+
+`core/script_bundle.py` 写出独立快照。在 `mode="history"` 下，`core/script_history.py` 按轨迹分组，保留行序及插值邻点，在受影响的轨迹上调用编辑引擎。涉及全局的命令仍使用整表。为兼容既有读取器，撤销存档将规则标记放在命令构造参数之外。导出时可设 `interpolation="auto"`、`"legacy"` 或 `"current"`。
+
+在 `mode="saves"` 下，`core/script_journal.py` 在只读事务中核对快照版本，逆向读取逐行变化，恢复能连续核对的最早保存状态。导出时分别按修改前后的值筛选，写入正向变化。重放无需数据库路径、原始撤销对象或行 UID。`examples/analysis_example/reproduce.py` 同时用于导出时计算和收件人独立运行。桌面端打包时需包含配套的 utils 文件和许可文本。沿用已有几何约定，不重复补偿相机运动或应用标尺。修改后运行 `python -m unittest discover -s tests -p test_script_export.py -v`。
+
 ## 5. 数据状态与事务
 
 ### 5.1 会话数据
@@ -318,6 +359,51 @@ python inference/inference_worker.py --probe-device --device cpu
 `--smoke-test` 验证入口导入，不等于打开真实视频完成全部操作。无显示环境可使用 `QT_QPA_PLATFORM=offscreen`；不要据此声称验证了 OpenGL/mpv 驱动。
 
 部分历史对照测试依赖当前 Git 仓库中的参考提交；复制源树到临时目录测试时，需提供只读 Git 上下文或明确报告其不可执行。真实模型/视频回归需要相应素材与显式运行条件；跳过必须报告，不能算作通过。
+
+#### 13.1.1 无头测试和文字显示
+
+按测试目标选择开销最小的路径。
+
+- **离线数值与复现。** 直接使用 `core.script_bundle.export_sqlite` 或在导出的包内运行 `python reproduce.py --verify`（包内需有参考结果）。无需创建 Qt 窗口、加载视频或截图。
+- **操作与状态。** 在源码根目录执行 `python -B -m unittest discover -s tests -p "test_reviewer_*.py" -v`。测试默认使用 `offscreen`，使用隔离设置和内存标注，直接对 `state`、`annotations`、控件、历史和权限做断言。仅测试图像接口时获取 PNG。未安装可选的 MCP SDK 时，官方客户端往返测试会跳过。可以在独立的开发环境中安装 `mcp>=1.20,<2` 后重试。GUI 测试需要 Qt 事件循环，无需桌面截图或移动系统指针。
+- **画布与字体。** 本机 Windows 的 Qt `offscreen` 平台曾返回空的 `QFontDatabase.families()`。此时英文、数字和汉字都会画成方框，设置字体名称本身无法补齐字形。在新测试进程中先选择平台，创建 `QApplication` 后、创建控件之前加载字体。下面的代码仅使用本机字体，不随项目分发。其他平台换用可读且覆盖目标语言的字体文件和对应字体族。
+
+```python
+from pathlib import Path
+import os
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics
+from PySide6.QtWidgets import QApplication
+
+app = QApplication.instance() or QApplication([])
+fonts = Path(os.environ["WINDIR"]) / "Fonts"
+for filename in ("msyh.ttc", "arial.ttf", "consola.ttf"):
+    if QFontDatabase.addApplicationFont(str(fonts / filename)) < 0:
+        raise RuntimeError(filename)
+app.setFont(QFont("Microsoft YaHei UI", 10))
+assert all(QFontMetrics(app.font()).inFont(c) for c in "Frame8449蜜蜂")
+```
+
+在同一进程内接着运行以下示例。用临时设置和项目副本做真实项目测试。通过 `window.load_annotation(copy_path, metadata_override={}, auto_open_video=False)` 载入标注，若需核对某帧叠加，可用 `window.show_frame(frame_id, frame_override=bgr)` 注入已解码的同一帧。仅验证标注和控件时省略视频。避免在测试中保存至工作项目。
+
+```python
+from PySide6.QtCore import Qt
+from ui.window import MainWindow
+
+window = MainWindow(raster_only=True)
+window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+window.resize(1440, 925)
+window.show()
+app.processEvents()
+api = window.reviewer_api
+assert "script_btn" in api.call("controls")
+assert "revision" in api.call("state")
+window.close()
+app.processEvents()
+```
+
+核对像素时，在关闭前调用 `api.call("image")` 直接取画布 PNG，或者对特定面板调用 `grab()`。检查帧号和叠加帧号。异步任务用有超时的事件循环等待条件满足，避免固定延迟。若需核对 Windows 字体和原生控件度量，在另一个有桌面会话的进程把平台改成 `windows`，沿用 `WA_DontShowOnScreen`，由系统提供字体。该模式隐藏窗口，真正的无桌面环境使用 `offscreen`。两者都不能证明 OpenGL、mpv 或显卡驱动工作正常。
 
 ### 13.2 按变更选择检查
 

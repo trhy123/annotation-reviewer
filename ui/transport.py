@@ -142,6 +142,13 @@ class TransportMixin:
         right_row.addWidget(self.zoom_reset_btn)
         right_row.addStretch(1)
 
+        from ui.reviewer_ai import show_assistant
+        self.ai_btn = QPushButton("AI")
+        self.ai_btn.setProperty("reviewerPrivate", True)
+        self.ai_btn.setFixedWidth(self.ai_btn.fontMetrics().horizontalAdvance("AI") + 14)
+        self.ai_btn.clicked.connect(lambda: show_assistant(self))
+        right_row.addWidget(self.ai_btn)
+
         self.open_files_btn = QToolButton()
         self.open_files_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self.open_files_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)

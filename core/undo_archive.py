@@ -161,7 +161,13 @@ class UndoCodec:
         for kind, cls in (('edit_command', EditCommand), ('manual_alignment', ManualAlignment),
                           ('manual_bundle', ManualTrackBundle)):
             if isinstance(value, cls):
-                return {'$type': kind, 'state': command_value(vars(value), extra=self.encode_extra)}
+                state = vars(value).copy()
+                # Keep the constructor payload readable by previous archive readers.
+                wire = {'$type': kind}
+                if kind == 'edit_command':
+                    wire['interpolation_rule'] = state.pop('interpolation_rule', None)
+                wire['state'] = command_value(state, extra=self.encode_extra)
+                return wire
         return None
 
     def decode_extra(self, kind, value):
@@ -171,7 +177,10 @@ class UndoCodec:
             from core.reviewer_core import EditCommand
             from matching.manual_track_matching import ManualAlignment, ManualTrackBundle
             cls = {'edit_command': EditCommand, 'manual_alignment': ManualAlignment, 'manual_bundle': ManualTrackBundle}[kind]
-            return cls(**restore_command_value(value['state'], extra=self.decode_extra))
+            state = restore_command_value(value['state'], extra=self.decode_extra)
+            if kind == 'edit_command':
+                state['interpolation_rule'] = value.get('interpolation_rule')
+            return cls(**state)
         return None
 
 

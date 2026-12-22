@@ -70,11 +70,23 @@ class ManualMergeTests(unittest.TestCase):
                         headings = re.findall(r'^#{1,6} (.+)$', text, re.M)
                         self.assertIn(fragment, [builder.github_slug(heading) for heading in headings])
 
+    def test_python_api_chapter_examples_match_in_both_languages(self):
+        examples = []
+        for language in ('en', 'zh'):
+            path = next((ROOT/'docs'/language).glob('16_*.md'))
+            text = path.read_text(encoding='utf-8')
+            blocks = re.findall(r'```python\n(.*?)```', text, re.S)
+            self.assertTrue(blocks)
+            for block in blocks:
+                compile(block, str(path), 'exec')
+            examples.append(blocks)
+        self.assertEqual(*examples)
+
     def test_pixel_example_honors_explicit_exclusion_in_both_formats(self):
-        chapters = [next((ROOT/'docs'/language).glob('16_*.md')) for language in ('en', 'zh')]
+        chapters = [next((ROOT/'docs'/language).glob('17_*.md')) for language in ('en', 'zh')]
         for file in chapters:
             chapter = file.read_text(encoding='utf-8')
-            section = chapter.split('### 16.2.2 ', 1)[1].split('### 16.2.3 ', 1)[0]
+            section = chapter.split('### 17.2.2 ', 1)[1].split('### 17.2.3 ', 1)[0]
             code = section.split('```python\n', 1)[1].split('\nrows, metadata = read_annotations(', 1)[0]
             namespace = {}
             exec(compile(code, str(file), 'exec'), namespace)

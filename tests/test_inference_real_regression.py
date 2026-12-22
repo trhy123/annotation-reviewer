@@ -41,21 +41,24 @@ def canonical(value):
 
 class RecordingModel:
     def __init__(self, model, engine):
-        self.model, self.engine = model, engine
+        self.wrapped, self.engine = model, engine
         self.payloads, self.frame_hashes = [], []
-        self.names = model.names
+
+    def __getattr__(self, name):
+        # Expose YOLO's real model hierarchy for detection-head inspection.
+        return getattr(self.wrapped, name)
 
     @property
     def predictor(self):
-        return self.model.predictor
+        return self.wrapped.predictor
 
     @predictor.setter
     def predictor(self, value):
-        self.model.predictor = value
+        self.wrapped.predictor = value
 
     def track(self, source, **kwargs):
         frames = source if isinstance(source, list) else [source]
-        results = self.model.track(source, **kwargs)
+        results = self.wrapped.track(source, **kwargs)
         if len(results) != len(frames):
             raise AssertionError("YOLO result/frame count mismatch")
         self.frame_hashes.extend(hashlib.sha256(f.tobytes()).hexdigest() for f in frames)

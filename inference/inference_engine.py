@@ -917,13 +917,14 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                     except Exception as exc:
                         reader_errors.append(exc)
                     finally:
-                        for _ in range(20):
+                        # A cold model can leave the queue full for seconds.
+                        # The consumer needs EOF unless it has already stopped.
+                        while not stop_reader.is_set():
                             try:
                                 frame_queue.put(sentinel, timeout=0.05)
                                 break
-                            except Exception:
-                                if stop_reader.is_set() and frame_queue.empty():
-                                    break
+                            except Full:
+                                continue
 
                 reader = threading.Thread(target=reader_loop, name="inference-frame-reader", daemon=True)
                 reader.start()

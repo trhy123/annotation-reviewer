@@ -2,7 +2,7 @@
 
 [Quick start](README.md) · [中文](ANALYSIS_GUIDE_zh.md)
 
-Follow the quick start to generate the fixtures. Chapter 16 of the Reviewer manual covers metric definitions, assumptions and statistical design. This guide covers integration with your own scripts.
+Follow the quick start to generate the fixtures. Chapter 17 of the Reviewer manual covers metric definitions, assumptions and statistical design. This guide covers integration with your own scripts.
 
 ## Read one sample
 

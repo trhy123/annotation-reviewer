@@ -323,7 +323,7 @@ Use Save as to store the reviewed calibration in a separate SQLite file. Retain 
 
 ### 9.8.3 Batch checks
 
-Run a read-only preflight. Check model choice, independent validation, domain, Camera support and timing separately. Supply missing ticks and interval lengths. Resolve model disagreement and shared uncertainty budgets using experimental evidence. Produce separate copies for inputs that pass the checks. Chapter 16 gives the commands and verification procedure.
+Run a read-only preflight. Check model choice, independent validation, domain, Camera support and timing separately. Supply missing ticks and interval lengths. Resolve model disagreement and shared uncertainty budgets using experimental evidence. Produce separate copies for inputs that pass the checks. Chapter 17 gives the commands and verification procedure.
 
 ## 9.9 Final checks and troubleshooting
 

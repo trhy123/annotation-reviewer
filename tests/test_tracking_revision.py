@@ -2,6 +2,8 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from types import SimpleNamespace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -12,7 +14,7 @@ from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication, QMessageBox, QLineEdit, QSpinBox, QDoubleSpinBox, QGroupBox
 from PySide6.QtTest import QTest
 
-from ui.window import MainWindow
+import test_settings_roundtrip
 from tracking.tracking_engine import TrackingEngine
 from tracking.tracking_geometry import drag_box
 from tracking.tracking_models import TrackingSettings
@@ -26,7 +28,8 @@ class TrackingRevisionTests(unittest.TestCase):
     def setUp(self):
         from tracking_test_support import accept_tracking_setup
         accept_tracking_setup(self)
-        self.window = MainWindow()
+        folder = self.enterContext(TemporaryDirectory())
+        self.window = self.enterContext(test_settings_roundtrip.SettingsRoundtripTests.window(self, Path(folder) / 'settings.ini'))
         self.window._recovery_enabled = False
         self.window.session.set_video_info("test.avi", fps=25, total_frames=100, width=180, height=140)
         self.ctrl = self.window.tracking_controller
@@ -41,11 +44,8 @@ class TrackingRevisionTests(unittest.TestCase):
         self.window.idle_layer_cache_check.blockSignals(True)
         self.window.idle_layer_cache_check.setChecked(False)
         self.ctrl.cancel()
-        self.window.session.dirty = False
         self.window.recovery_timer.stop()
         self.window.recovery_debounce_timer.stop()
-        self.window.close()
-        self.app.processEvents()
 
     def existing_track(self):
         self.window.session.base_df = pd.DataFrame([dict(frame=1, track_id=100123,
@@ -214,7 +214,10 @@ class TrackingRevisionTests(unittest.TestCase):
         self.window.before_end_width_spin.setValue(2)
         trails = self.window.tracking_trails()
         self.assertTrue(trails)
-        self.assertTrue(all(t["alpha"] == 123 and t["thickness"] == 2 for t in trails))
+        for t in trails:
+            for suffix in ("", "_end"):
+                self.assertAlmostEqual(t["alpha" + suffix], 123, delta=1e-5)
+                self.assertEqual(t["thickness" + suffix], 2)
         self.assertTrue(all(t["points"][-1][0] >= 24 for t in trails))
         track_id = self.ctrl.buffer.track_id
         self.assertNotIn(track_id, self.window.trail_ids_for_mode("before"))

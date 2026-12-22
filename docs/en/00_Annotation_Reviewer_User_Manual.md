@@ -25,7 +25,8 @@ This manual describes the inputs, operating procedures, practical effects, algor
 | 13 | [Boutlist creation, field mapping, and synchronization](13_Creating_and_Using_a_Boutlist.md) |
 | 14 | [Settings, decoding, rendering, performance, and Profiler](14_Settings_and_Performance.md) |
 | 15 | [Terminology, shortcuts, and data conventions](15_Terminology_Shortcuts_and_Data_Conventions.md) |
-| 16 | [Output data analysis guide](16_Output_Data_Analysis_Guide.md) |
+| 16 | [Python API, MCP and AI assistant](16_Python_API_and_MCP.md) |
+| 17 | [Output data analysis guide](17_Output_Data_Analysis_Guide.md) |
 
 ## 0.3 Standard Workflow
 
@@ -37,7 +38,7 @@ This manual describes the inputs, operating procedures, practical effects, algor
 6. Set Origin and other reference markers, events and verification using [Markers and Events, Chapter 11](11_Markers_and_Events_Operations.md). Check geometry alignment.
 7. Check History, transitions at segment boundaries, and source fields, and save the results; reopen the file for spot checks.
 8. Treat annotated video as a separate output. Verify display and encoding with a short clip before exporting the full video.
-9. For analysis, verify timing, coordinates, identity, and missing observations in the saved annotations before computing and summarizing metrics. See the [Output Data Analysis Guide](16_Output_Data_Analysis_Guide.md).
+9. For analysis, verify timing, coordinates, identity, and missing observations in the saved annotations before computing and summarizing metrics. See the [Output Data Analysis Guide](17_Output_Data_Analysis_Guide.md).
 
 ## 0.4 Shared Conventions
 
@@ -66,4 +67,6 @@ This manual describes the inputs, operating procedures, practical effects, algor
 | Unexpected exit, operating errors, or comparison of alternatives | 12 |
 | Quickly open multiple bouts and write back changes | 13 |
 | Playback, tracking, or export performance | 14 |
-| Preprocess trajectories, calculate motion and spatial metrics, or structure an analysis project | [16](16_Output_Data_Analysis_Guide.md) |
+| Export a Script package, replay commands or saves, or verify results | 1.5.7, 17.7 |
+| Use the assistant or an external MCP client to inspect the canvas and unsaved changes and operate Reviewer | [16](16_Python_API_and_MCP.md) |
+| Preprocess trajectories, calculate motion and spatial metrics, or structure an analysis project | [17](17_Output_Data_Analysis_Guide.md) |

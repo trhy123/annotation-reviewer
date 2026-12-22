@@ -189,6 +189,14 @@ def pyinstaller_gui(py: Path, build_root: Path) -> Path:
         "--exclude-module", "PySide6.QtQml", "--exclude-module", "PySide6.QtQuick",
         f"--icon={APP_ICON.resolve()}",
     ]
+    args.extend(["--add-data", f"{ROOT / 'scripts' / 'reviewer_mcp.py'}{os.pathsep}scripts"])
+    example = ROOT / "examples" / "analysis_example"
+    backend = json.loads((example / "utils" / "_release.json").read_text(encoding="utf-8"))
+    args.extend(["--collect-submodules", "examples.analysis_example.utils"])
+    for name in ["reproduce.py", "requirements.txt", "LICENSE", "LICENSES/CC-BY-4.0.txt",
+                 "THIRD_PARTY_NOTICES.md", "utils/_release.json", *("utils/" + f for f in backend["files"])]:
+        path = example / name
+        args.extend(["--add-data", f"{path}{os.pathsep}{path.parent.relative_to(ROOT).as_posix()}"])
     for module_name in GUI_INTERNAL_MODULES:
         args.extend(["--hidden-import", module_name])
     args.append(ROOT / "app" / "launch.py")

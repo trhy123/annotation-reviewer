@@ -75,7 +75,7 @@ class DataHistoryMixin(PendingChangesMixin):
 
     def command_history_ids(self, command: EditCommand) -> str:
         ids: list[int] = []
-        for key in ["track_id", "target_id", "source_id", "new_id"]:
+        for key in ["track_id", "target_id", "source_id", "new_id", "id_a", "id_b"]:
             value = safe_int(command.params.get(key), None)
             if value is not None:
                 ids.append(int(value))
@@ -109,7 +109,7 @@ class DataHistoryMixin(PendingChangesMixin):
         return ", ".join(display_track_id(value) for value in unique)
 
     def command_history_frames(self, command: EditCommand) -> str:
-        ranges = command.params.get("ranges")
+        ranges = command.params.get("ranges") or command.params.get("gap_ranges")
         if ranges:
             try:
                 text = ranges_to_text(ranges)

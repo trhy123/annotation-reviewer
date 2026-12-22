@@ -292,6 +292,7 @@ class OperationsScaleMixin(ScalePanelMixin, ScaleDraftMixin):
             inputs[key] = widget
             form.addRow(tr(label), widget)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, parent=dialog)
+        buttons.setProperty("reviewerChoices", True)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)

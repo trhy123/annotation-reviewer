@@ -967,6 +967,11 @@ class MainWindow(
             self.update_info_event_focus(center=True, force_center=True)
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        script = getattr(self, 'script_dialog', None)
+        if script is not None and script.worker is not None:
+            script.reject()
+            event.ignore()
+            return
         if getattr(self, '_processing_depth', 0) or getattr(self, 'annotation_save_snapshot_pending', False):
             event.ignore()
             return
@@ -1026,6 +1031,12 @@ class MainWindow(
         if self.boutlist_dialog is not None and not self.boutlist_dialog.flush_editor():
             event.ignore()
             return
+        if self.ai_dialog is not None:
+            self.ai_dialog.close()
+        if self.mcp_dialog is not None:
+            self.mcp_dialog.bridge.stop()
+            self.mcp_dialog.refresh()
+            self.mcp_dialog.close()
         if self.boutlist_dialog is not None:
             self.boutlist_dialog.close()
             self.boutlist_dialog.deleteLater()

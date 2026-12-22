@@ -366,7 +366,11 @@ WINDOW_HELP = {
     'file_manual_edit': 'Imported manual trajectory source path.',
     'file_demo_edit': 'Preview/demo video source path when configured.',
     'export_btn': 'Confirm time range, picture range and encoding in a non-modal Export settings window, then select the output video file.',
-    'export_settings_btn': 'Open Export settings. Save keeps the defaults. Export uses the current values once.',
+    'hud_items_button': 'Choose which overlays appear in Display and edit their text templates.',
+    'ai_btn': 'Ask a model about the current project. Review proposed actions before applying them.',
+    'mcp_enable_check': 'Start local access. Save Others to remember the setting. Use Details to start a temporary session.',
+    'mcp_btn': 'Manage access for local Python and MCP clients. Sessions start read-only by default.',
+    'script_btn': 'Export a standalone Python analysis and the selected annotations, with optional edit replay.',
     'profiler_clear_btn': 'Clear accumulated runtime profiling samples.',
     'profiler_copy_btn': 'Copy the profiling report to the clipboard.',
     'slider': 'Click or drag the upper track to seek by decoded-picture number. Below it, click a visible band or marker; distant blank space does not seek. Snapping expands for isolated targets and shrinks near competing targets. Hover shows the target and, when enabled, a video-only thumbnail. Alt+Left/Right browses previous/next positions; Shift+Left/Right steps 5 seconds. Browse positions with Backspace or mouse Back/Forward; add Ctrl to restore selections and their frame.',
@@ -497,6 +501,17 @@ def install_window_help(window):
 
 
 DIALOG_HELP = {
+    'ScriptDialog': {
+        'destination': 'A new folder for the script, selected annotations and optional reference results.',
+        'mode': 'All modes analyse the current snapshot. Audit edit commands or changes between saves separately.',
+        'interpolation': 'Automatic infers the interpolation rule from edit dates. Select a rule explicitly if the editor version is known.',
+        'ranges': 'Inclusive source frames, counted from 1. Separate ranges with commas.',
+        'ids': 'Use a comma-separated list of track IDs. Leave blank for all IDs.',
+        'classes': 'Use exact class names separated by commas. Leave blank for all classes.',
+        'reference': 'Run the script during export and save reference files for later verification.',
+        'extrapolated': 'Allow positions outside the measured scale domain where the calibration supports extrapolation.',
+        'export_btn': 'Create a separate folder without saving or changing the open annotation file.',
+    },
     'ManualTrackMetadataDialog': {
         'trk_capture_frame': 'Calibration frame in the Tracker source timeline.',
         'trk_video_reference': 'Enter a video frame number or a Frame marker reference such as ${capture_frame}.',

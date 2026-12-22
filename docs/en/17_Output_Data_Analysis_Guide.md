@@ -1,10 +1,10 @@
-# 16 Output Data Analysis Guide
+# 17 Output Data Analysis Guide
 
 [Back to the chapter index](00_Annotation_Reviewer_User_Manual.md)
 
 This chapter explains how to turn saved annotations into analysis results that can be checked and compared. Start with the question and unit of observation, then verify timing and coordinates. Resolve identity errors, gaps, and measurement noise before choosing metrics. The accompanying example uses synthetic trajectories and can serve as a starting point for an analysis project.
 
-## 16.1 Define the question and unit of comparison
+## 17.1 Define the question and unit of comparison
 
 A trajectory can describe activity, changes in movement state, use of space, or when individuals approach one another. Write down what you will compare, how you will align observations, which time window you will use, and what counts as adequate observation. For example, a more active group may move more often or move faster when active. Use time spent moving and speed while moving to distinguish these possibilities, and interpret both in light of observation coverage.
 
@@ -12,9 +12,9 @@ Decide whether the statistical unit is the animal, trial, enclosure, or another 
 
 Keep the original records, reviewed annotations, analysis configuration, and outputs from each run. Validate the method on a small set of samples before running a batch. Record why observations are unavailable, excluded, or too short, so that incomplete data can be distinguished from an observed absence of behavior.
 
-## 16.2 Verify inputs and analysis conventions
+## 17.2 Verify inputs and analysis conventions
 
-### 16.2.1 Data stored in annotation files
+### 17.2.1 Data stored in annotation files
 
 Use reviewed SQLite annotations when available. Manually tracked annotations and reviewed model outputs use the same structure. A row represents one annotation in one image. Use `frame` to locate the image and `track_id` to group positions. One image can contain multiple objects or duplicate rows for the same ID that require review. In analyses spanning multiple videos, assign each segment a sample identifier in the manifest. See [Data Fields](15_Terminology_Shortcuts_and_Data_Conventions.md#153-data-fields) for field meanings and provenance.
 
@@ -34,9 +34,9 @@ SQLite and CSV use one pipeline that reads final geometry results. Click uncerta
 
 Inspect `metric_coordinate_contract` for Scale and Camera fingerprints, reference frames, assumptions, domains and timing. Apply and save a complete calibration in Reviewer before computing centimetre metrics.
 
-### 16.2.2 Read and analyze the data in Python
+### 17.2.2 Read and analyze the data in Python
 
-This Python standard-library example reads an annotation file and computes path length in pixels, observed duration, and mean speed for each trajectory. Choose a reviewed file and confirm the analysis window and timing. It uses box centers and accumulates intervals only between consecutive frames with valid positions at both ends. Review duplicate frame numbers before choosing a record to include. The example reads one file, so that file identifies the project. This introductory example is for raw pixels in a fixed-camera clip with verified original speed and constant frame rate. It respects explicit `analysis_keep` exclusions. For registered geometry, identity/repair constraints, or VFR, use the shared Reader in §16.5 instead of extending this minimal reader.
+This Python standard-library example reads an annotation file and computes path length in pixels, observed duration, and mean speed for each trajectory. Choose a reviewed file and confirm the analysis window and timing. It uses box centers and accumulates intervals only between consecutive frames with valid positions at both ends. Review duplicate frame numbers before choosing a record to include. The example reads one file, so that file identifies the project. This introductory example is for raw pixels in a fixed-camera clip with verified original speed and constant frame rate. It respects explicit `analysis_keep` exclusions. For registered geometry, identity/repair constraints, or VFR, use the shared Reader in §17.5 instead of extending this minimal reader.
 
 ```python
 import csv
@@ -164,17 +164,17 @@ for result in summarize_motion(rows, confirmed_fps=10, first_frame=1, last_frame
 
 For track `1` in the example, the observed duration is 0.5 s, the path length is 20 px, and the mean speed is 40 px/s. Use `inputs/demo_pause.csv` to check the CSV reader. In your own program, take a candidate window from `info_points` and verify it against your records. For variable-frame-rate material, obtain time differences from the timestamps of the corresponding images. Preserve the original ID text when grouping. When combining sources, check whether forms such as `1` and `1.0` refer to the same identity. For a large file, select only the columns and frame range you need in SQL, or read batches. In a batched calculation, carry the previous frame, time, and position status for each track across batch boundaries.
 
-### 16.2.3 Time and analysis windows
+### 17.2.3 Time and analysis windows
 
 Read saved timing evidence first. Consult the video or synchronization record when evidence is missing or editing, speed changes or subsampling need review.
 
 Record the planned observation window and valid observations separately. A sequence of $N$ positions has $N-1$ intervals between the first and last position. If the method includes the final frame's exposure, define the time supported by that frame consistently. Retain frame numbers and the original time basis. Derive relative times for plots or event alignment so the source frames remain easy to locate.
 
-### 16.2.4 Coordinates and reference systems
+### 17.2.4 Coordinates and reference systems
 
 Establish whether a position represents the box centre or a body landmark. Distinguish raw source pixels, Camera-registered pixels, Origin-relative pixels and centimetres. Camera may be disabled for a fixed camera; use fixed scene features to verify registration when it moves. See [Scale](09_Scale_Operations.md), [Camera](10_Camera_Operations.md) and [Markers](11_Markers_and_Events_Operations.md). Match axes, units, origins and measurement domains before comparing results.
 
-#### 16.2.4.1 Read data and check the contract
+#### 17.2.4.1 Read data and check the contract
 
 Read SQLite through the shared backend. To exchange registered coordinates, select Registered metric CSV (*.csv) in Save as and retain the matching `.metadata.json`. The reader verifies the snapshot, contract ID and Camera, Scale and Marker evidence. The `registered_origin` coordinates are relative to Origin. Compare markers, axes, reference frames, domains and fingerprints before merging.
 
@@ -182,7 +182,7 @@ Ruler-based 2D calibrations can store a reference-image axis definition in `scal
 
 Raw x/y are source box centres. `registered_x_px/registered_y_px` are stable image positions; `origin_relative_x_px/origin_relative_y_px` use Origin as zero. Metric coordinates follow the same Camera→Scale→Origin chain. Model quality and mathematical validity are distinct.
 
-#### 16.2.4.2 Saved calibration and analysis boundaries
+#### 17.2.4.2 Saved calibration and analysis boundaries
 
 Analysis uses saved parameters. Verify the domain and assumptions for Uniform, Affine, Homography and Local field. For one-dimensional analysis, select Ruler 1D and save the `1d_only` intent. If the calibration is unavailable, check and save it in Reviewer before analyzing that sample.
 
@@ -200,7 +200,7 @@ An enabled Camera with a missing, corrupt or stale saved solution cannot silentl
 
 Changing a Camera model does not necessarily invalidate Scale: when the calibration is explicitly defined in one fixed source picture, that picture's pixel-to-cm map is unchanged; Camera changes how other pictures are registered to it. Record the binding basis. Multi-picture or ambiguous evidence still needs re-registration and review. No invalid Camera frame becomes valid through this exception.
 
-#### 16.2.4.3 Determine which metrics are supported
+#### 17.2.4.3 Determine which metrics are supported
 
 Check `coordinate_dimension`, `coordinate_unit`, `metric_status` and `metric_quality`:
 
@@ -212,9 +212,9 @@ Check `coordinate_dimension`, `coordinate_unit`, `metric_status` and `metric_qua
 
 `ruler_datum` identifies whether the ruler zero is Origin's projection or the first tick. Group 1-D tracks by class and ID. A reversal compares two consecutive admitted along-ruler steps. `reversal_pairs` counts these opportunities; leave `reversals` missing when none exist, not zero. Mean speed is the sum of valid steps with reliable time divided by their total duration; leave it missing if there are no valid steps. `metric_status=valid` is valid within the declared domain; `extrapolated` is calculable outside that domain; do not treat `camera_unregistered`, `scale_invalid` or similar states as valid metric coordinates. `metric_quality`, e.g. `conditional_plane`, `exploratory_local_field`, describes assumptions/evidence, not a blanket exclusion rule.
 
-#### 16.2.4.4 Compare strict and extrapolated analysis
+#### 17.2.4.4 Compare strict and extrapolated analysis
 
-The SQLite reader follows the saved area policy. Expanded canvas automatically includes registered annotations and reference points where the mapping remains valid, using the fitted parameters as saved. Video coverage, Current view and Custom area keep their selected bounds. Registration failures, projection singularities and folds in a Local field still limit the usable area. Ruler 1D provides along-ruler positions only. The default includes valid points in the effective domain. Set `include_extrapolated=True` to compare results with additional calculable points still marked `extrapolated`. Follow §16.5.1 to install the example and generate the samples. Run this code in the example directory.
+The SQLite reader follows the saved area policy. Expanded canvas automatically includes registered annotations and reference points where the mapping remains valid, using the fitted parameters as saved. Video coverage, Current view and Custom area keep their selected bounds. Registration failures, projection singularities and folds in a Local field still limit the usable area. Ruler 1D provides along-ruler positions only. The default includes valid points in the effective domain. Set `include_extrapolated=True` to compare results with additional calculable points still marked `extrapolated`. Follow §17.5.1 to install the example and generate the samples. Run this code in the example directory.
 
 ~~~python
 from pathlib import Path
@@ -238,53 +238,53 @@ Record original/effective fingerprints, assumption source, extrapolation counts 
 
 The public Reader respects explicit `analysis_keep=0/false` in both 2-D and 1-D records. It retains stored coordinates but labels the rows `excluded_analysis_keep`, excluding them from `point_valid` and the admitted denominator.
 
-#### 16.2.4.5 Reference markers, FOV and time-dependent metrics
+#### 17.2.4.5 Reference markers, FOV and time-dependent metrics
 
 Targets and reference markers use the single Origin. `target_global - reference_global` gives a relative vector; its norm is distance. Bearing may use global +X or an optional reference direction, which does not establish another coordinate system. Project actual visible image boundaries through the same Camera, Scale and Origin mapping as tracks; report visible footprint and the part inside the measurement domain separately. Local field areas describe their fitted coordinate charts. If boundary, interior or inverse checks fail, mark affected footprint metrics missing. Use the same footprint for boundary distance and clipped Voronoi cells, including holes and disconnected components.
 
-When the source video has a verified picture index, Save and Save as record the decoded-picture PTS or equivalent exact cadence and a source fingerprint even with Camera off. Use the saved clock in `geometry_time_us` and check `timeline.timestamp_source`. The reader reports conflicts between exact indexes or their source fingerprints. For a registered CSV, a verified clock can update timestamps independently of the coordinate definition. `fps_derived` is based on nominal FPS, not necessarily reliable real time: 50i fields/s are not decoded pictures/s, and average VFR rate does not replace PTS. Verify the source timebase before interpreting thresholds in physical seconds. Camera unregistered/source-fallback frames retain raw pixels but no registered centimetres. Split continuous distance and speed at invalid intervals; label any explicit interpolation. See §16.2.3 and §16.3 for windows and denominators.
+When the source video has a verified picture index, Save and Save as record the decoded-picture PTS or equivalent exact cadence and a source fingerprint even with Camera off. Use the saved clock in `geometry_time_us` and check `timeline.timestamp_source`. The reader reports conflicts between exact indexes or their source fingerprints. For a registered CSV, a verified clock can update timestamps independently of the coordinate definition. `fps_derived` is based on nominal FPS, not necessarily reliable real time: 50i fields/s are not decoded pictures/s, and average VFR rate does not replace PTS. Verify the source timebase before interpreting thresholds in physical seconds. Camera unregistered/source-fallback frames retain raw pixels but no registered centimetres. Split continuous distance and speed at invalid intervals; label any explicit interpolation. See §17.2.3 and §17.3 for windows and denominators.
 
 Follow the timing checks in the analysis example below. Changing timing evidence does not refit Camera motion.
 
-## 16.3 Preprocess and identify valid observations
+## 17.3 Preprocess and identify valid observations
 
-### 16.3.1 Resolve identity errors and position jumps
+### 17.3.1 Resolve identity errors and position jumps
 
 Sort by sample, ID, and frame. Check for multiple positions in the same frame of a track, out-of-order times, invalid coordinates, large box jumps, and identity swaps where objects cross. Review the images before picking a duplicate record. Correct identity switches in the Reviewer before calculating displacements.
 
 To flag a candidate isolated jump, check the steps into and out of the position as well as the connection between the flanking points. A point is worth reviewing if both steps imply unusually high speeds while the endpoints can be connected at a typical speed. Check fast motion and sharp turns against the images, neighboring trajectories, and localization precision. Keep the flagged reason and original position. Once exclusion is confirmed, mark the position missing and apply the gap rules.
 
-### 16.3.2 Repair short gaps and split long interruptions
+### 17.3.2 Repair short gaps and split long interruptions
 
 Set the maximum number of skipped frames, the maximum time between endpoints, and a plausibility criterion for the displacement. Choose thresholds using frame rate, target speed, and nearby behavior. At 25 fps, a single missing frame leaves about 0.08 s between endpoints. If the target can cross an entire region of interest in that time, verify region entries and proximity events even for a one-frame gap.
 
 Interpolate only internal gaps with valid endpoints, continuous identity, and plausible motion. Linear interpolation approximates the path by connecting the endpoints. Record interpolated positions and any estimated times. Leave long interruptions, unobserved starts or ends, and uncertain identities missing. Treat observations on either side as separate continuous segments. Accumulate distance, classify states, and compute turns within those segments. Each valid segment can still contribute to the result.
 
-### 16.3.3 Handle localization jitter according to the question
+### 17.3.3 Handle localization jitter according to the question
 
 Estimate localization noise from manually verified stationary segments. Check the effect of smoothing on genuine fast movements. Distance and speed are sensitive to short-step jitter, so use a modest time window within continuous segments when appropriate. Exact turn and region crossing times can shift with smoothing. Check them against original and repaired positions. Choose the input version appropriate to each metric and record the version and parameters.
 
 Keep original, repaired, and smoothed coordinates. Record duplicates, jumps, interpolated positions, segment counts, and valid durations per sample. Recompute key metrics across a reasonable range of gap, smoothing, and stationary thresholds. If small parameter changes affect the conclusions, report the sensitivity and revisit the relevant clips.
 
-## 16.4 Choose metrics for the analysis question
+## 17.4 Choose metrics for the analysis question
 
-Construct intervals between consecutive valid positions within each continuous segment. Define $\Delta t=t_1-t_0$, $\Delta x=x_1-x_0$, $\Delta y=y_1-y_0$, and $\Delta s=\sqrt{(\Delta x)^2+(\Delta y)^2}$. An eligible interval needs reliable positions, a continuous identity, a positive time difference, and compliance with the gap rules in 16.3. Index $i$ in each sum runs over the relevant eligible intervals. Observed duration is $T_{\mathrm{obs}}=\sum_i\Delta t_i$, and window coverage is $T_{\mathrm{obs}}/T_{\mathrm{window}}$. Compute the planned duration from the window boundaries. Ratios with zero denominators are missing. Preserve the distinction between measured zeros and unavailable values.
+Construct intervals between consecutive valid positions within each continuous segment. Define $\Delta t=t_1-t_0$, $\Delta x=x_1-x_0$, $\Delta y=y_1-y_0$, and $\Delta s=\sqrt{(\Delta x)^2+(\Delta y)^2}$. An eligible interval needs reliable positions, a continuous identity, a positive time difference, and compliance with the gap rules in 17.3. Index $i$ in each sum runs over the relevant eligible intervals. Observed duration is $T_{\mathrm{obs}}=\sum_i\Delta t_i$, and window coverage is $T_{\mathrm{obs}}/T_{\mathrm{window}}$. Compute the planned duration from the window boundaries. Ratios with zero denominators are missing. Preserve the distinction between measured zeros and unavailable values.
 
-### 16.4.1 Activity and movement intensity
+### 17.4.1 Activity and movement intensity
 
 | Question | Metric and calculation |
 | --- | --- |
 | How far did it travel? | Path length $L=\sum_i\Delta s_i$. Longer observations usually accumulate more distance. Report both the planned window and observed duration. |
 | How far did it move from the start? | Net displacement is the Euclidean distance between the first and last points of one continuous segment. A complete return trip can have a long path and little net displacement. |
 | How fast was it on average? | Mean speed $L/T_{\mathrm{obs}}$ includes valid stationary intervals. Step speed is $v=\Delta s/\Delta t$. Weight by $\Delta t$ when intervals differ in duration. |
-| How fast did it move while active? | Divide the distance accumulated in moving intervals by their total duration. Interpret it alongside the fraction of time spent moving in 16.4.2. |
+| How fast did it move while active? | Divide the distance accumulated in moving intervals by their total duration. Interpret it alongside the fraction of time spent moving in 17.4.2. |
 | How quickly did speed change? | Divide the difference between neighboring interval speeds by the time between their midpoints. Choose a time scale for the question and report whether quantiles are weighted by interval count or duration. |
 
 Speed peaks and acceleration are especially sensitive to noise, short intervals, and timing errors. Keep step speeds at the original scale and local averages over a wider time window when helpful. Spot-check peaks against reviewed footage.
 
 For example, consider positions 0, 3, and 3 cm spaced one second apart. With both intervals valid, the path length is 3 cm and mean speed is 1.5 cm/s. If the first interval is moving and the second stationary, the moving fraction is 50% and speed while moving is 3 cm/s. If a long gap occurs, recompute from the valid continuous segments and report missing time.
 
-### 16.4.2 Stationarity, movement, and state transitions
+### 17.4.2 Stationarity, movement, and state transitions
 
 For a question about staying in one place, define a candidate dwell as a minimum period during which positions stay within a radius of a center. Fix the center on confirmation and end the dwell once the target crosses the exit radius. A slightly larger exit radius reduces boundary chatter. A center that continually moves with the target can classify slow drift as a long dwell. If the question is about speed below a threshold, use a speed cutoff and minimum duration and explain how those criteria differ from spatial dwell.
 
@@ -296,7 +296,7 @@ Merge consecutive intervals of the same state into bouts. Choose durations, coun
 | How often did the state change? | Count supported transitions $N_{\mathrm{switch}}$ and divide by classifiable time. Include observed duration for a state already present at the start of a window, and record an onset only when entry into the state was observed. |
 | How long did individual bouts last? | Sum $\Delta t$ within each bout. Report a distribution summary such as the median, and flag whether each endpoint was observed. Use consistent thresholds and missing-data rules across groups. |
 
-### 16.4.3 Space use, entry, and dwell
+### 17.4.3 Space use, entry, and dwell
 
 Decide whether you want to measure where a target visited or where it spent its time. For a time distribution, divide time in each region by valid observation time and include stationary time in the region. When consecutive points straddle a boundary, approximate time on each side by movement along a straight line at constant speed. Use a spatial buffer for entry and exit or a minimum dwell duration to avoid repeated entries caused by jitter. Record an initial position inside a region as an initial state, and an appearance inside after a long gap as an entry of unknown timing.
 
@@ -309,7 +309,7 @@ Decide whether you want to measure where a target visited or where it spent its 
 
 Use the same cell size, coordinate space, accessible area, and observation window for group comparisons of coverage, heat maps, or entropy. Distinguish unobserved areas from cells with short visits. Count a visited cell once for area coverage and add the duration of every visit for dwell time.
 
-### 16.4.4 Direction, turning, and path shape
+### 17.4.4 Direction, turning, and path shape
 
 Displacement vectors estimate movement direction. Body orientation requires tracking body parts that establish an orientation. When displacement is comparable to localization error, successive angle measurements can vary widely. Use a minimum usable step length or sample each segment at fixed arc-length increments. Compute turning with circular differences. For example, the shortest turn from 179° to −179° is 2°. Document the axis orientation and signed-angle convention.
 
@@ -321,7 +321,7 @@ Displacement vectors estimate movement direction. Body orientation requires trac
 
 Report the sampling or resampling scale for angles and path geometry. Leave these metrics missing for tracks without enough movement or usable positions. Review images near the largest shifts in angle, speed, or path shape.
 
-### 16.4.5 Proximity and joint observation
+### 17.4.5 Proximity and joint observation
 
 Calculate distance between individuals when both have reliable positions at the same time and in the same coordinate system. Synchronize different sources and define an acceptable tolerance for time matching. Use time when both are visible for proximity fractions and rates. Retain that joint time and the pairing rule so that occlusions can be accounted for when comparing event counts.
 
@@ -333,7 +333,7 @@ Define a proximity bout using a distance threshold and minimum duration. Base th
 | How much time did they spend close together? | During joint observation time $T_{\mathrm{joint}}$, accumulate time satisfying the proximity definition as $T_{\mathrm{near}}$. Report $T_{\mathrm{near}}/T_{\mathrm{joint}}$ and specify how borderline intervals count toward the minimum-duration rule. |
 | How often did they approach? | Divide confirmed proximity onsets by $T_{\mathrm{joint}}$. If they are already close when first observed together, record the initial state and the unknown onset. |
 
-### 16.4.6 Event alignment and phase comparisons
+### 17.4.6 Event alignment and phase comparisons
 
 To determine whether movement changes around an event, define the reference event and time origin, then set equal-duration windows or apply a predefined window rule to each trial. Align frames or intervals using [Markers and Events](11_Markers_and_Events_Operations.md). Keep the original frame numbers and calculate relative time on a common basis. When event windows overlap, specify whether one interval can contribute to more than one window.
 
@@ -345,9 +345,9 @@ A latency to first entry or first action requires a defined start condition and 
 | How long until the first action? | Measure elapsed time from the reference start to the first confirmed action. If no event occurred by the end of observation, record the cutoff time and right censoring. If an event may have occurred during a gap, record timing uncertainty or interval censoring. |
 | When did the response occur? | Use common relative-time bins. Compute metrics within each bin using the available observation time and report the number of valid trials or animals. Identify independent statistical units before aggregating repeated events. |
 
-## 16.5 Start an analysis project from the example
+## 17.5 Start an analysis project from the example
 
-### 16.5.1 Example analysis and statistics project
+### 17.5.1 Example analysis and statistics project
 
 Download `AnnotationReviewer-analysis-example.zip` from the matching Reviewer release and open the extracted `analysis_example` directory. You can also use `examples/analysis_example` from that release's tag in the main repository. Keep the complete example, including `utils/`, together. Use Python 3.11 or later. [Annotation Reviewer releases](https://github.com/trhy123/annotation-reviewer/releases)
 
@@ -391,7 +391,7 @@ Each analysis prints a new `output/run_*/` directory. Statistics uses the latest
 
 The geometry verifier also checks the independently specified beacon distances, full reference-frame image footprint (384 cm²) and its intersection with the measurement domain (168 cm²). The tests disable Scale and Camera fit entry points during readback and compare both file formats with the independent truth file. The generator builds synthetic annotations and a synthetic picture clock, so the exercise does not require a source video.
 
-### 16.5.2 Reuse the reader and choose eligible metrics
+### 17.5.2 Reuse the reader and choose eligible metrics
 
 Copy the entire `utils/` directory and install the dependencies in `requirements.txt`. Keep study-specific analysis and statistics outside this directory. Replace it as a unit on update, check for changed dependencies and record the module fingerprint for each run.
 
@@ -424,7 +424,7 @@ For an explicit ruler, use `ruler_s_cm` and the along-ruler step columns. For un
 
 Review `point_valid` and the admission counts before computing metrics. Explicit exclusions, unregistered or unsupported geometry and duplicate identities split links. The pixel gap repair uses available time, a frame bound and a duration bound. Registered rows need individually verified geometry and the example retains their gaps. Set thresholds for each coordinate unit in `analysis_config.json` under `by_unit`.
 
-### 16.5.3 Run batches and trace results
+### 17.5.3 Run batches and trace results
 
 Copy the example to a fresh directory for your data and keep the original inputs. In `boutlist.csv`, give each sample a unique `sample_id` and its `annotation_file` relative to the manifest, or use an absolute path. Optional `metadata_file` names its matching sidecar. `first_frame` and `last_frame` are inclusive source-picture numbers. Choose a different manifest, configuration or destination with `--manifest`, `--config` and `--output`.
 
@@ -440,8 +440,38 @@ Choose workers from measured peak memory and available cores. The example uses s
 | `quality_control.csv`, `movement_bouts.csv`, `zone_occupancy.csv` | Quality and movement reports for 2-D or pixel inputs. Zone durations require configured zones and available time. |
 | `statistics/` | Track summaries, equal-weight sample means and descriptive metrics by dimension and unit. Check `__n_tracks`, `count`, `samples_total` and `samples_missing`. Blank numeric cells indicate missing values. |
 
-## 16.6 Validate and document the method
+## 17.6 Validate and document the method
 
 1. **Check trajectories by hand.** Verify formulas and boundary cases with straight motion, stationary positions, a return trip, missing frames, and a boundary crossing. After filling one internal missing frame in `demo_gap`, the observed duration is 0.7 s, the path length is 28 px, and mean speed is 40 px/s. An isolated position at the end helps locate the target and contributes no duration without an adjacent valid interval.
 2. **Verify with real clips.** Check that SQLite and CSV exports of the same annotations yield consistent frames, IDs, and coordinates. Include manual tracks, missing metadata, camera motion, and occlusions. Review clips near decision thresholds against the calculated classifications.
 3. **Reproduce the results.** Record input versions and exclusions, the actual timing basis and coordinate space, valid observations, repair and smoothing rules, metric denominators, statistical units, and code version. Rerun a representative sample from its manifest and configuration and compare the main results.
+
+## 17.7 Run and verify a script
+
+Open a reviewed annotation with two tracks visible together. In **File → Script**, enter their IDs in **Track IDs**, keep a range where both are present and select **Pairwise distances**. Keep reference results enabled and click **Export**. Copy the entire new folder to the analysis computer. The original video, detector and desktop application are unnecessary. Inspect scripts from others before running them.
+
+In a fresh Python 3.11 or later environment, open a terminal in the folder and run
+
+```text
+python -m pip install -r requirements.txt
+python reproduce.py --verify
+```
+
+Each run writes a new `results` or numbered results folder. Verification checks the recorded input and reference hashes, then compares regenerated files. Numerical analysis tables allow relative and absolute tolerances of 1e-9 and 1e-10. Replay tables are checked exactly. When reference files are absent, run `python reproduce.py` without verification. The manifest lists the NumPy and pandas versions used. A successful check establishes reproducibility for this snapshot, without validating human judgements.
+
+1. Read `quality.json` for units, valid positions, timing evidence and omitted plots. The trajectory table uses source frame numbers. Compare a simultaneous pair in `pairwise_distances.csv` with the two positions. Planar distance uses both axes. A one-dimensional ruler gives absolute separation along the ruler. Uncalibrated positions use pixels.
+2. Paths and summary distances use consecutive valid observations of the same class and ID. Duplicate identities in one frame, excluded positions, missing frames and explicit breaks interrupt the path. Mean speed divides the total linked distance by the corresponding duration. Unverified time leaves duration and speed blank. Event types are clipped to each frame interval and apply to the whole scene.
+3. In either replay mode, `inputs/history.json` holds the starting boxes and ordered changes within scope. The exporter applies editor commands or reconstructs saves. The standalone script applies the recorded changes. It uses the reviewed SQLite and final calibration for analysis, even when history is missing.
+4. Read `replay_report.json` separately from the reference check. `coverage` describes the records available. Check `failed_steps`, `skip_reasons` and `prior_history`. A step outside the requested scope or with no visible change is not a failure. Camera settings, markers and events use final values. A compact save can remove both histories.
+5. `matches_reviewed` compares frame, class, track ID, box centre, width, height and `analysis_keep`, including duplicate rows and without rounding coordinates. True means these fields agree. False means there are differences. Null means replay was unavailable. See `replayed_boxes.csv` and `replay_differences.csv`. The latter lists reviewed-only and replay-only values with counts. The last known step for the frame and ID is a clue, not necessarily the cause.
+
+**Edit commands.** The command archive may contain summaries before the first replayable edit. The exporter keeps complete tracks for interpolation and follows ID changes across the selected scope. Automatic interpolation uses a stored rule if present. For unversioned commands it infers the legacy rule before 14 November 2026 and the current rule from that day onwards or if the date is unknown. Dates cannot identify a build reliably. Select a rule explicitly when needed. The report records the basis in `interpolation_rules`.
+
+**Saved changes.** The exporter reconstructs the earliest consistent state by reversing the SQLite journal. The script then applies the changes forward. `matches_saved` checks the last save, which may differ from unsaved work. To inspect the second saved state when available, run
+
+```sh
+python reproduce.py --verify --save-step 2
+```
+
+Open `save_2.csv` in the new results folder. Save numbers start at one. A broken chain limits replay to a consistent suffix. Check `first_save`, `transactions` and `journal_gap`. A row hash may change without a stored field change. Differences between the number of changed hashes and logged updates appear in `update_count_differences`. Compare against an independent original or earlier save when available. A match alone cannot prove that every intermediate change was recorded.
+To try different output choices, edit `analysis_config.json` in a copy and run without verification. Re-export to change the data subset or restore omitted events. Share the folder only after checking marker labels, event types, calibration, timing evidence and any earlier positions. Source video and model weights are excluded.

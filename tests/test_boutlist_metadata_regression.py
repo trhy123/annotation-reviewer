@@ -545,6 +545,7 @@ class BoutlistMetadataTests(unittest.TestCase):
             resolve_video_from_boutlist=lambda *_args: None, resolve_annotation_from_boutlist=lambda *_args: None,
             read_mapped_boutlist=lambda p: read_boutlist(p, field_mapping=validate_mapping({'camera_motion':'camera_motion_enable'})),
             locate_current_boutlist_row=lambda table, **_kwargs: None)
+        fake.show_boutlist_path = lambda p: OperationsFileMixin.show_boutlist_path(fake, p)
         fake.open_selected_bout = lambda d: OperationsFileMixin.open_selected_bout(fake, d)
         fake.boutlist_cell_saved = lambda *_args: None
         with patch('ui.operations.file.BoutSelectDialog') as factory, patch('ui.operations.file.QMessageBox.critical') as failed, \
@@ -942,7 +943,14 @@ class BoutlistMetadataTests(unittest.TestCase):
             exported = json.loads(export.with_suffix('.metadata.json').read_text(encoding='utf-8-sig'))
             self.assertIsNone(exported['trk_capture_frame'])
             self.assertEqual(exported['info_events'], new_events)
-            self.assertEqual(exported['camera_anchor_keyframes'], values['camera_anchor_keyframes'])
+            # The CSV sidecar carries the current HUD preference, even when
+            # the SQLite save omitted display styles. Compare all motion data.
+            camera = exported['camera_anchor_keyframes'].copy()
+            self.assertEqual(camera.pop('hud_scale'), w.camera_motion_hud_scale())
+            saved = values['camera_anchor_keyframes'].copy()
+            if 'hud_scale' in saved:
+                self.assertEqual(saved.pop('hud_scale'), w.camera_motion_hud_scale())
+            self.assertEqual(camera, saved)
 
     def test_open_row_stays_selected_after_external_reorder_and_main_window_sync(self):
         path=self.root/'bouts.csv'

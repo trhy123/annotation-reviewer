@@ -1111,25 +1111,35 @@ class DataDisplayMixin:
         others.addWidget(self.seek_preview_check, 6, 1, 1, 2)
         others.addWidget(self.seek_preview_width_label, 6, 3, alignment=Qt.AlignRight)
         others.addWidget(self.seek_preview_width, 6, 4)
-        others.addWidget(QLabel(tr("Save:")), 7, 0)
-        others.addWidget(self.compact_save_check, 7, 1, 1, 2)
-        others.addWidget(self.save_target_only_check, 7, 3)
-        others.addWidget(self.verify_review_btn, 7, 4)
-        others.addWidget(self.idle_layer_cache_check, 8, 0)
-        others.addWidget(self.overlay_cache_dir_edit, 8, 1, 1, 3)
-        others.addWidget(self.overlay_cache_dir_browse_btn, 8, 4)
-        others.addWidget(QLabel(tr("Idle frames:")), 9, 0)
-        others.addWidget(self.idle_layer_cache_frames_spin, 9, 1)
-        others.addWidget(QLabel(tr("Cache MB:")), 9, 2, alignment=Qt.AlignRight)
-        others.addWidget(self.idle_layer_cache_mb_spin, 9, 3)
-        others.addWidget(self.clear_layer_cache_btn, 9, 4)
-        others.addWidget(self.recovery_enabled_check, 10, 0)
-        others.addWidget(self.recovery_dir_edit, 10, 1, 1, 2)
-        others.addWidget(self.recovery_dir_browse_btn, 10, 3)
-        others.addWidget(self.recovery_snapshot_btn, 10, 4)
-        others.addWidget(QLabel(tr("Manual snapshot:")), 11, 1, 1, 2, alignment=Qt.AlignRight)
-        others.addWidget(self.recovery_save_as_btn, 11, 3)
-        others.addWidget(self.recovery_open_btn, 11, 4)
+        self.mcp_enable_check = QCheckBox(tr("Enable"))
+        self.mcp_enable_check.setChecked(self.setting_bool("ui/mcp_enabled", True))
+        self.mcp_status = QLabel(tr("Disconnected"))
+        self.mcp_btn = QPushButton(tr("Details"))
+        for widget in (self.mcp_enable_check, self.mcp_status, self.mcp_btn):
+            widget.setProperty("reviewerPrivate", True)
+        others.addWidget(QLabel("MCP:"), 7, 0)
+        others.addWidget(self.mcp_enable_check, 7, 1)
+        others.addWidget(self.mcp_status, 7, 2, 1, 2)
+        others.addWidget(self.mcp_btn, 7, 4)
+        others.addWidget(QLabel(tr("Save:")), 8, 0)
+        others.addWidget(self.compact_save_check, 8, 1, 1, 2)
+        others.addWidget(self.save_target_only_check, 8, 3)
+        others.addWidget(self.verify_review_btn, 8, 4)
+        others.addWidget(self.idle_layer_cache_check, 9, 0)
+        others.addWidget(self.overlay_cache_dir_edit, 9, 1, 1, 3)
+        others.addWidget(self.overlay_cache_dir_browse_btn, 9, 4)
+        others.addWidget(QLabel(tr("Idle frames:")), 10, 0)
+        others.addWidget(self.idle_layer_cache_frames_spin, 10, 1)
+        others.addWidget(QLabel(tr("Cache MB:")), 10, 2, alignment=Qt.AlignRight)
+        others.addWidget(self.idle_layer_cache_mb_spin, 10, 3)
+        others.addWidget(self.clear_layer_cache_btn, 10, 4)
+        others.addWidget(self.recovery_enabled_check, 11, 0)
+        others.addWidget(self.recovery_dir_edit, 11, 1, 1, 2)
+        others.addWidget(self.recovery_dir_browse_btn, 11, 3)
+        others.addWidget(self.recovery_snapshot_btn, 11, 4)
+        others.addWidget(QLabel(tr("Manual snapshot:")), 12, 1, 1, 2, alignment=Qt.AlignRight)
+        others.addWidget(self.recovery_save_as_btn, 12, 3)
+        others.addWidget(self.recovery_open_btn, 12, 4)
         outer.addWidget(others_group)
         save_row = QHBoxLayout()
         self.unsaved_settings_label = QLabel(tr('Unsaved: None'))
@@ -1621,7 +1631,7 @@ class DataDisplayMixin:
             self.gpu_canvas_warp_check.setEnabled(use_gpu)
         if hasattr(self, "gpu_tf32_check"):
             self.gpu_tf32_check.setEnabled(use_gpu)
-        for name in ["overlay_preview_batch_spin", "overlay_export_batch_spin", "overlay_export_decode_queue_spin", "overlay_prefetch_frames_spin", "trail_color_bucket_spin"]:
+        for name in ["overlay_preview_batch_spin", "overlay_prefetch_frames_spin", "trail_color_bucket_spin"]:
             if hasattr(self, name):
                 getattr(self, name).setEnabled(use_gpu)
         self.apply_gpu_runtime_settings()
@@ -2040,12 +2050,17 @@ class DataDisplayMixin:
             self._load_display_styles(s.value)
             bool_items = [
                 (self.auto_open_video_check, "paths/auto_open_video", True),
+                (self.mcp_enable_check, "ui/mcp_enabled", True),
                 (self.seek_preview_check,"display/seek_preview_enabled",True),
                 (self.idle_layer_cache_check, "display/idle_layer_cache", True),
                 (self.recovery_enabled_check, "recovery/enabled", True),
             ]
+            mcp_was_enabled = self.mcp_enable_check.isChecked()
             for widget, key, default in bool_items:
                 self.set_widget_value_quietly(widget, self.setting_bool(key, default))
+            if hasattr(self, "reviewer_api") and mcp_was_enabled != self.mcp_enable_check.isChecked():
+                from ui.reviewer_bridge import set_mcp_enabled
+                set_mcp_enabled(self, self.mcp_enable_check.isChecked())
             playback_policy = str(s.value("playback/frame_policy", "speed")).strip().lower()
             no_drop = playback_policy in {"complete", "no_drop", "no-frame-drop"}
             self.set_widget_value_quietly(self.playback_no_drop_check, no_drop)
@@ -2358,6 +2373,7 @@ class DataDisplayMixin:
             "ui/theme":self.theme_combo.currentData(),
             "paths/auto_open_video": int(self.auto_open_video_check.isChecked()),
             "paths/relative_paths": self.use_relative_path_check.checkState().value,
+            "ui/mcp_enabled": int(self.mcp_enable_check.isChecked()),
             "display/seek_preview_enabled": int(self.seek_preview_check.isChecked()),
             "display/seek_preview_width": self.seek_preview_width.value(),
             "display/compact_save": self.compact_save_check.checkState().value,
@@ -2575,7 +2591,8 @@ class DataDisplayMixin:
         with tempfile.TemporaryDirectory(prefix='ar-settings-') as folder:
             restored = QSettings(str(Path(folder)/'settings.ini'), QSettings.Format.IniFormat)
             for key in original.allKeys():
-                restored.setValue(key, original.value(key))
+                if not key.startswith('ai/'):
+                    restored.setValue(key, original.value(key))
             for group in ('event_types', 'verify_types', 'boutlist_sync'):
                 restored.remove(group)
             for key, value in values.items():
@@ -2935,6 +2952,9 @@ class DataDisplayMixin:
         preview_legacy = self.preview_overlay_backend() == "cpu"
         self.set_widget_value_quietly(self.overlay_export_backend_combo,
             {'cpu': 'Qt raster', 'opengl': 'OpenGL'}.get(self.preview_overlay_backend(), 'Auto'))
+        # The OpenGL export path still reads both settings even without legacy CUDA.
+        for control in (self.overlay_export_batch_spin, self.overlay_export_decode_queue_spin):
+            control.setEnabled(not preview_legacy)
         legacy_controls_enabled = preview_legacy
         overlay_gpu_enabled = bool(
             legacy_controls_enabled
