@@ -80,6 +80,24 @@ def read_metadata(path):
         connection.close()
 
 
+def _replay_metadata(connection, raw):
+    if metadata_table(connection) != 'raw_metadata':
+        return raw
+    rows = connection.execute("SELECT key,value FROM metadata WHERE key IN ('pose_profiles','inference_roi')")
+    return dict(raw, **{key: json.loads(value) for key, value in rows if value != 'null'})
+
+
+def read_replay_metadata(path):
+    """Read original model settings and current project overrides from the same snapshot."""
+    connection = _connect_read(path)
+    try:
+        connection.execute('BEGIN')
+        raw = _metadata(connection)
+        return raw, _replay_metadata(connection, raw)
+    finally:
+        connection.close()
+
+
 def preview_frame(path, frame):
     """Read one committed frame without loading the complete cache or running YOLO."""
     connection = _connect_read(path)
@@ -211,6 +229,7 @@ class RawCacheReader:
         self.connection = _connect_read(path)
         self.connection.execute("BEGIN")
         self.metadata = _metadata(self.connection)
+        self.replay_metadata = _replay_metadata(self.connection, self.metadata)
         self.has_attributes = self.connection.execute(
             "SELECT 1 FROM sqlite_master WHERE name='raw_edit_attributes'").fetchone()
         if int(self.metadata.get("first_frame", 0)) != 1:

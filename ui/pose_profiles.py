@@ -1,5 +1,6 @@
 """Per-model point meanings. Read-only identifiers always address the original SQLite nodes."""
 import json
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHeaderView, QHBoxLayout, QTableWidgetItem, QVBoxLayout
@@ -15,12 +16,19 @@ def model_id(metadata):
     return raw.get('pose_model_id') or model.get('pose_model_id') or model.get('sha256')
 
 
+def separate_projects(project, metadata):
+    # Save As can retain a common source fingerprint. Windows short paths may alias the same project.
+    current, source = project.get('raw_cache'), metadata.get('raw_cache')
+    return bool(current and source and current != source and Path(current).resolve() != Path(source).resolve())
+
+
 def profiles_for(window, metadata):
     """Prefer the current project's assignments when replaying its own cache."""
     project = getattr(getattr(window, 'session', None), 'metadata', {})
     raw = project.get('raw_metadata') or {}
     if (raw.get('created_at') and raw.get('created_at') == metadata.get('created_at') and
-            raw.get('video_fingerprint') == metadata.get('video_fingerprint') and model_id(raw) == model_id(metadata)):
+            raw.get('video_fingerprint') == metadata.get('video_fingerprint') and model_id(raw) == model_id(metadata)
+            and not separate_projects(project, metadata)):
         metadata = project
     if metadata.get('pose_profiles') is not None:
         return metadata['pose_profiles']

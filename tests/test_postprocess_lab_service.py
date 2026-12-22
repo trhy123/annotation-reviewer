@@ -61,6 +61,30 @@ class LabServiceTests(unittest.TestCase):
             metadata = json.loads(db.execute("SELECT value FROM meta WHERE key='result'").fetchone()[0])
         self.assertEqual(metadata, result)
 
+    def test_replay_uses_saved_point_roles_and_filter_without_overwriting_raw(self):
+        from ui.inference_controller import cache_metadata
+        from core.annotation_store import metadata
+        profiles = {'["0","1"]': dict(roles=['thorax','head'], labels=['胸','头'])}
+        roi = dict(schema='annotation-reviewer.roi', version=1, enabled=True,
+                   video=dict(width=160, height=120),
+                   shapes=[dict(type='circle', op='include', center=[70,65], radius=14)])
+        first = self.service.run(dict(self.request, pose_profiles=profiles, inference_roi=roi))
+        path = first['result_path']
+        raw = read_metadata(path)
+        self.assertFalse(raw.get('pose_profiles'))
+        self.assertFalse(raw.get('inference_roi'))
+        self.assertEqual(cache_metadata(path)['pose_profiles'], profiles)
+        second = self.service.run(dict(self.request, raw_cache=path))
+        self.assertEqual(metadata(second['result'])['pose_profiles'], profiles)
+        self.assertEqual(second['inference_roi'], roi)
+        self.assertEqual(read_metadata(second['result']), raw)
+        pd.testing.assert_frame_equal(self.read_result(first), self.read_result(second), check_exact=True)
+        reset = self.service.run(dict(self.request, raw_cache=path, pose_profiles={},
+                                      inference_roi=dict(roi, enabled=False)))
+        self.assertEqual(reset['pose_profiles'], {})
+        self.assertGreater(reset['row_count'], first['row_count'])
+        self.assertEqual(read_metadata(path), raw)
+
     def test_warm_repeat_reuses_inputs_not_identity_state(self):
         first = self.service.run(self.request)
         inputs = self.service.inputs

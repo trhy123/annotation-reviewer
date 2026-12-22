@@ -353,7 +353,7 @@ class PostprocessLabController(QObject):
             self.changed.emit()
             return
         try:
-            from ui.inference_controller import cache_metadata
+            from ui.inference_controller import cache_metadata, replay_roi
             self.metadata = cache_metadata(self.inference.raw_cache)
             self.last = int(self.metadata['last_frame'])
             self.start = max(1, min(self.start, self.last))
@@ -362,8 +362,7 @@ class PostprocessLabController(QObject):
             if not value:
                 raise ValueError('Choose an output directory first.')
             config = copy.deepcopy(self.source.readers[reprocess[2]].result['config']) if reprocess else self.preview_config()
-            panel = getattr(self.main,'region_panel',None)
-            roi = panel.for_video(self.main.session.video_path) if panel is not None else None
+            roi = replay_roi(self.main, self.main.session.video_path, self.metadata)
             from ui.pose_profiles import profiles_for
             profiles = profiles_for(self.main, self.metadata)
             cache = Path(self.inference.raw_cache)

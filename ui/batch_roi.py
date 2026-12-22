@@ -74,13 +74,14 @@ def resolve(dialog, job):
                 raise ValueError('Enable a template in Calibrate → ROI first.')
             roi['video'].update(name=video.name, video_sample_sha256=source_video_fingerprint(video))
             origin = 'Template'
+        elif job.get('raw_cache'):
+            from ui.inference_controller import cache_metadata, replay_roi
+            metadata = cache_metadata(job['raw_cache'])
+            roi = replay_roi(dialog.main, video, metadata)
+            origin = 'Cache' if roi is metadata.get('inference_roi') else 'Auto'
         else:
             roi = panel.for_video(video) if panel is not None else None
             origin = 'Auto'
-            if roi is None and job.get('raw_cache'):
-                from inference.raw_inference_cache import read_metadata
-                roi = read_metadata(job['raw_cache']).get('inference_roi')
-                origin = 'Cache'
         if roi is not None:
             job.update(roi=roi, roi_source=origin)
     except (OSError, ValueError, TypeError, KeyError, IndexError, sqlite3.Error) as exc:

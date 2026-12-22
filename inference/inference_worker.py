@@ -244,21 +244,21 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     # stack only when inference actually starts.
     from inference.inference_engine import BeeBehaviorAnalyzer, CSV_COLUMN_ORDER, _csv_dataframe
     from inference.inference_config import load_config
-    from inference.raw_inference_cache import RawCacheWriter, read_metadata
+    from inference.raw_inference_cache import RawCacheWriter, read_replay_metadata
 
     from core.annotation_store import ResultStore
 
     mode = getattr(args, "mode", "raw-postprocess")
     raw_only = mode == "raw-only"
     replay = mode == "replay"
-    source_metadata = read_metadata(args.raw_cache) if replay else {}
+    source_metadata, defaults = read_replay_metadata(args.raw_cache) if replay else ({}, {})
     overrides = None
     if getattr(args, "postprocess_config", None):
         overrides = json.loads(Path(args.postprocess_config).read_text(encoding="utf-8-sig"))
     from core.pose import validate_profiles
     expected_model = (overrides or {}).pop('pose_model_id', None)
-    profiles = validate_profiles((overrides or {}).pop('pose_profiles', source_metadata.get('pose_profiles') or {}))
-    roi = (overrides or {}).pop('inference_roi', source_metadata.get('inference_roi'))
+    profiles = validate_profiles((overrides or {}).pop('pose_profiles', defaults.get('pose_profiles') or {}))
+    roi = (overrides or {}).pop('inference_roi', defaults.get('inference_roi'))
     if getattr(args, 'batch_roi', None):
         import cv2
         from media.analysis_clock import source_video_fingerprint

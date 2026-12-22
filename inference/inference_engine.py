@@ -636,10 +636,11 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                 recorded = replay_reader.metadata
                 self.model_task = recorded.get('model_task')
                 self.pose_names = recorded.get('pose_names', {})
+                defaults = getattr(replay_reader, 'replay_metadata', recorded)
                 if self.pose_profiles is None:
-                    self.pose_profiles = recorded.get('pose_profiles')
+                    self.pose_profiles = defaults.get('pose_profiles')
                 if self.inference_roi is None:
-                    self.inference_roi = recorded.get('inference_roi')
+                    self.inference_roi = defaults.get('inference_roi')
                 from core.inference_roi import input_mask
                 if input_mask(self.inference_roi) != input_mask(recorded.get('inference_roi')):
                     raise ValueError('Changing the input mask requires running model inference again.')

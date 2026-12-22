@@ -98,6 +98,47 @@ class BatchQueueTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exactly one'):
             load_roi(path, one)
 
+    def test_same_video_batch_replays_keep_separate_roles_and_roi(self):
+        import json
+        from core.annotation_store import ResultStore
+        from inference.raw_inference_cache import RawCacheWriter, read_metadata
+        from ui.batch_roi import resolve
+        video = self.main.session.video_path
+        video.touch()
+        raw = self.root / 'common.sqlite'
+        writer = RawCacheWriter(raw, dict(video_path=str(video), video_fingerprint={'size': 0},
+                                          pose_profiles={}, total_frames=1))
+        writer.add_frame(1, dict(xywh=[], cls=[], conf=[], id=None))
+        writer.finish()
+        writer.close()
+        roles = lambda label: {'["0","1"]': dict(roles=['thorax','head'], labels=['胸',label])}
+        roi = lambda x: dict(schema='annotation-reviewer.roi', version=1, enabled=True,
+                             video=dict(width=100, height=80),
+                             shapes=[dict(op='include', type='circle', center=[x,40], radius=20)])
+        projects = [self.root / name for name in ('a.sqlite', 'b.sqlite')]
+        for path, label, x in zip(projects, ('旧头', '头B'), (25,75)):
+            with ResultStore(path) as store:
+                store.raw_source(raw)
+                store.set_metadata(dict(pose_profiles=roles(label), inference_roi=roi(x)))
+                store.db.commit()
+        self.main.session.metadata = dict(raw_cache=str(projects[0]), raw_metadata=read_metadata(raw),
+                                          pose_profiles=roles('头A'), inference_roi=roi(30))
+        panel = self.main.region_panel = Mock()
+        panel.for_video.return_value = roi(30)
+        self.batch.run_mode = 'replay'
+        self.batch.jobs = [dict(raw_cache=str(path), video=str(video)) for path in projects]
+        for i, (label, x) in enumerate([('头A', 30), ('头B', 75)]):
+            self.batch.current_index = i
+            job = self.batch.jobs[i]
+            resolve(self.batch, job)
+            self.assertEqual(job['roi'], roi(x))
+            _, _, args, _ = self.main.inference_ui.prepare_launch(video, self.root, self.batch)
+            cfg = Path(args[args.index('--postprocess-config')+1])
+            self.addCleanup(cfg.unlink, missing_ok=True)
+            settings = json.loads(cfg.read_text(encoding='utf-8'))
+            self.assertEqual(settings['pose_profiles'], roles(label))
+            self.assertEqual(settings['inference_roi'], roi(x))
+
     def test_priority_delay_and_parallel_limit(self):
         self.assertFalse(self.batch.clear_btn.isEnabled())
         self.select(0, 1)

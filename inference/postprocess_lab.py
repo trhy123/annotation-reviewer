@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 
 from inference.inference_config import load_config
-from inference.raw_inference_cache import RawCacheReader, read_metadata
+from inference.raw_inference_cache import RawCacheReader, read_replay_metadata
 from media.video_frame_reader import OrdinalVideoCapture
 
 
@@ -286,7 +286,7 @@ class ReplayService:
         cache = Path(request['raw_cache']).resolve()
         root = Path(request['output_root']).resolve()
         root.mkdir(parents=True, exist_ok=True)
-        metadata = read_metadata(cache)
+        _, metadata = read_replay_metadata(cache)
         if int(metadata['last_frame']) < 1:
             raise ValueError('No committed frames are available in this raw cache.')
         key = (str(cache), cache.stat().st_mtime_ns, metadata.get('edit_revision', 0), metadata['last_frame'], request.get('video'), str(root))
@@ -345,7 +345,7 @@ class ReplayService:
             class_names=inputs.metadata.get('class_names'),
             bee_class_id=inputs.metadata.get('bee_class_id'), hornet_class_id=inputs.metadata.get('hornet_class_id'))
         try:
-            analyzer.inference_roi = request.get('inference_roi')
+            analyzer.inference_roi = request.get('inference_roi') or metadata.get('inference_roi')
             from core.pose import validate_profiles
             analyzer.pose_profiles = validate_profiles(request.get('pose_profiles', metadata.get('pose_profiles') or {}))
             progress_db = sqlite3.connect(progress_path)

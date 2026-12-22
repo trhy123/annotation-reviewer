@@ -380,6 +380,21 @@ class InferenceWorkerTests(unittest.TestCase):
         self.assertEqual(self.metadata()["source_metadata"], before)
         self.assertEqual(list(self.args.output_dir.glob("*.raw.sqlite")), [])
 
+    def test_replay_prefers_project_mappings_but_keeps_raw_provenance(self):
+        from core.annotation_store import ResultStore
+        cache = self.run_worker()
+        raw = read_metadata(cache)
+        profiles = {'["0","1"]': dict(roles=['head','thorax'], labels=['头','胸'])}
+        with ResultStore(cache) as store:
+            store.set_metadata(dict(pose_profiles=profiles))
+            store.db.commit()
+        self.args.mode, self.args.raw_cache = 'replay', cache
+        result = self.run_worker()
+        self.assertEqual(self.instances[-1].pose_profiles, profiles)
+        self.assertEqual(result_metadata(result)['pose_profiles'], profiles)
+        self.assertEqual(read_metadata(result), raw)
+        self.assertEqual(result_metadata(result)['source_metadata'], raw)
+
     def test_cli_replay_skips_model_and_device_validation(self):
         cache = self.root / "input.sqlite"
         writer = RawCacheWriter(cache, {"total_frames": 2})

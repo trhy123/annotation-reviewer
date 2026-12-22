@@ -3,7 +3,7 @@ from __future__ import annotations
 from app.i18n import tr
 from ui.file_picker import get_open_file_name
 from ui.help_text import help_message, set_help
-from ui.pose_profiles import profiles_for
+from ui.pose_profiles import profiles_for, separate_projects
 
 import copy
 import json
@@ -110,9 +110,9 @@ def mode_combo(parent=None, mode="raw-postprocess"):
 
 
 def cache_metadata(path):
-    from inference.raw_inference_cache import read_metadata
+    from inference.raw_inference_cache import read_replay_metadata
 
-    metadata = read_metadata(path)
+    _, metadata = read_replay_metadata(path)
     if not metadata.get("video_path"):
         raise ValueError("The raw cache has no video_path metadata.")
     video = Path(metadata["video_path"])
@@ -120,10 +120,20 @@ def cache_metadata(path):
         video = Path(path).resolve().parent / video
     if not video.is_file():
         raise ValueError(f"The cache's metadata video is missing: {video}")
-    metadata = dict(metadata, video_path=str(video.resolve()))
+    metadata = dict(metadata, video_path=str(video.resolve()), raw_cache=str(Path(path).resolve()))
     if int(metadata.get("last_frame", 0)) < 1:
         raise ValueError("No committed frames are available in this raw cache yet.")
     return metadata
+
+
+def replay_roi(window, video, metadata):
+    """A separate project for the same movie may have its own saved region."""
+    panel = getattr(window, 'region_panel', None)
+    project = getattr(window.session, 'metadata', {})
+    saved = metadata.get('inference_roi')
+    if saved is not None and (not project.get('inference_roi') or separate_projects(project, metadata)):
+        return saved
+    return (panel.for_video(video) if panel is not None else None) or saved
 
 
 class InferenceUIController(QObject):
@@ -466,6 +476,8 @@ class InferenceUIController(QObject):
             job = batch.jobs[batch.current_index] if batch is not None else {}
             if 'roi' in job:
                 roi = job['roi']
+            elif mode == 'replay':
+                roi = replay_roi(self.main, video, metadata)
             else:
                 roi = panel.for_video(video) if panel is not None else None
             if roi is not None:
@@ -511,11 +523,9 @@ class InferenceUIController(QObject):
             output = resolve_config_path(self.main.inference_output_edit.text(), INFERENCE_RESULTS_DIR)
             output.mkdir(parents=True, exist_ok=True)
             run_dir = create_run_directory(output, video)
-            panel = getattr(self.main, 'region_panel', None)
-            if panel is not None:
-                roi = panel.for_video(video)
-                if roi is not None:
-                    config = dict(config, inference_roi=roi)
+            roi = replay_roi(self.main, video, metadata)
+            if roi is not None:
+                config = dict(config, inference_roi=roi)
             profiles = profiles_for(self.main, metadata)
             if profiles or metadata.get('pose_profiles'):
                 config = dict(config, pose_profiles=profiles)
