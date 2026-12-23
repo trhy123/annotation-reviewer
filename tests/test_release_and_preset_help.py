@@ -59,6 +59,24 @@ class ReleaseTests(unittest.TestCase):
                     self.assertFalse(any('translations' in str(command[i+1]) for i, arg in enumerate(command) if arg == '--add-data'))
                     self.assertTrue((ROOT/f'settings.{target}.ini').is_file())
 
+    def test_default_bundles_exclude_tensorrt_but_worker_keeps_onnx(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for build in (builder.pyinstaller_gui, builder.pyinstaller_worker):
+                def create_bundle(args, **kwargs):
+                    dist = Path(args[args.index('--distpath') + 1])
+                    (dist / args[args.index('--name') + 1]).mkdir()
+                with self.subTest(build=build.__name__), patch.object(builder, 'host_os', return_value='linux'), \
+                        patch.object(builder, 'run', side_effect=create_bundle) as run:
+                    build(Path(sys.executable), Path(folder))
+                    args = run.call_args.args[0]
+                    excluded = {args[i+1] for i, arg in enumerate(args) if arg == '--exclude-module'}
+                    self.assertLessEqual({'tensorrt', 'tensorrt_bindings', 'tensorrt_libs'}, excluded)
+                    if build is builder.pyinstaller_worker:
+                        self.assertFalse({'torch', 'onnx', 'onnxruntime'} & excluded)
+        requirements = (ROOT/'packaging/requirements-worker.txt').read_text(encoding='utf-8')
+        self.assertNotRegex(requirements, r'(?im)^\s*tensorrt')
+        self.assertRegex(requirements, r'(?m)^onnxruntime\b')
+
     def test_suite_validation_checks_real_imports_worker_json_and_clean_linux_env(self):
         with tempfile.TemporaryDirectory() as folder:
             suite = Path(folder).resolve()

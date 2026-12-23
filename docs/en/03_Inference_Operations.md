@@ -11,7 +11,7 @@ Inference uses a model to generate frame-by-frame candidates, then saves origina
 Inference has two subtabs:
 
 - **Control**: Output directory, mode, Settings, Batch, Choose raw, Start/Pause/Stop, Load, progress, device, half, batch size, pipeline, wait time, Workers, and Follow progress.
-- **Model**: Contains model information and YOLO parameters. Below Model are the model family, training size, and Training info button. Reading occurs in a separate process without inference. Load only trusted .pt files; other formats or missing metadata are shown as unavailable rather than fabricated.
+- **Model**: Contains model information and YOLO parameters. Below Model are the model family, training size, and Training info button. Reading occurs in a separate process without inference. Only open trusted, supported models. Common choices include YOLO .pt files and compatible SLEAP .ckpt or .arpose files. Default builds exclude TensorRT. An .engine file requires a matching runtime.
 
 Metadata is reread after switching models. The reader process uses only CPU and does not occupy the CUDA device used for actual inference. Reading failures or timeouts exceeding 45 seconds show unavailable; hover to see the reason and reselect the model to retry. Older read results do not overwrite a new model selection.
 
@@ -122,6 +122,20 @@ Postprocessing replay uses the class mapping and species-role numbers recorded i
 6. When tuning postprocessing, replay the same raw input to isolate upstream changes; see the postprocessing test instructions.
 
 Actual GPU use is determined by worker device detection and runtime information. half is limited by device, model, and runtime support; batch size and pipelines affect throughput and memory, and larger values are not guaranteed to be faster. CPU Workers are not multiple independent GPUs. Cache replay does not rerun the model; changing model parameters does not recalculate existing raw data.
+
+### 3.7.1 Three-point bumblebee review in two circular arenas
+
+Use this preset for two vertically stacked arenas with one bumblebee per arena. These starting values were checked with a three-point YOLO26l Pose model on an RTX 5090. Try a short clip first.
+
+1. **Open the video.** In File, select the source video. Check orientation, frame count and frame rate. In Calibrate → ROI, clear Enable ROI for the first run so a saved region cannot hide a bee.
+2. **Select the model.** In Inference → Model, browse to a trusted bumblebee Pose checkpoint. Confirm that the task is Pose. In Keypoint setup, check the roles `head`, `thorax` and `abdomen`. You can change their display names independently.
+3. **Apply the preset.** Open Inference → Control → Settings. Select Circular bumblebee, click Use reference, then Apply / Close. The dropdown alone shows comparison values. Leave pose interpolation off for the first pass.
+4. **Check the inputs.** Return to Model and set Image size to 1280, Conf floor to 0.25 and NMS to Auto. The preset uses 0.70 for postprocessing NMS. In Control, choose the output folder, `cuda`, half precision, a batch size of 8, `process_integrator`, 2 workers and Raw + Postprocess.
+5. **Run and keep a baseline.** Click Start. Watch GPU and memory use in Monitor. When the job finishes, click Load if needed. Verify the video and annotation paths in File. Use `Ctrl+Shift+S` to save a separate SQLite project for review.
+6. **Review poses.** In the Pose section of Display, show keypoints, skeleton and direction. Set the direction to `thorax` → `head` in the connections dialog. Pause, open Edit → Pose and click Next flag. Select an instance and a point. Enable Edit points to drag a point or click to place it. Use Swap points for reversed labels. Check the surrounding frames for actual rolls.
+7. **Save and export.** Save with `Ctrl+S`. Reopen the reviewed database and verify a correction. To create a demonstration MP4, use Export on the File page and check the frame range and picture range.
+
+A completely missed bee has no instance to select. Inspect raw candidates first. If a candidate exists, adjust the filters and replay. If the upstream model returned none, try a lower confidence floor and rerun inference. Save manual edits before replaying into a new result.
 
 ## 3.8 Batch
 

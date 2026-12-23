@@ -27,6 +27,13 @@ DEFAULT_TORCHVISION_VERSION = "0.26.0"
 DEFAULT_CUDA_INDEX = "https://download.pytorch.org/whl/cu130"
 DEFAULT_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
 
+# A reused build environment may contain TensorRT for local .engine inference.
+TENSORRT_EXCLUDES = (
+    "--exclude-module", "tensorrt",
+    "--exclude-module", "tensorrt_bindings",
+    "--exclude-module", "tensorrt_libs",
+)
+
 PACKAGING_ROOT = Path(__file__).resolve().parent
 ROOT = PACKAGING_ROOT.parent
 APP_ICON = PACKAGING_ROOT / "AnnotationReviewerIcon.ico"
@@ -181,6 +188,7 @@ def pyinstaller_gui(py: Path, build_root: Path) -> Path:
         "--add-data", f"{ROOT / ('settings.'+host_os()+'.ini')}{os.pathsep}.",
         "--collect-submodules", "inference",
         "--hidden-import", "PySide6.QtOpenGL", "--hidden-import", "PySide6.QtOpenGLWidgets",
+        *TENSORRT_EXCLUDES,
         "--exclude-module", "torch", "--exclude-module", "torchvision",
         "--exclude-module", "ultralytics", "--exclude-module", "skimage",
         "--hidden-import", "scipy.interpolate", "--hidden-import", "scipy.signal", "--hidden-import", "scipy.ndimage", "--exclude-module", "matplotlib",
@@ -238,6 +246,7 @@ def pyinstaller_worker(py: Path, build_root: Path) -> Path:
         "--hidden-import", "skimage.metrics", "--hidden-import", "scipy.optimize",
         "--hidden-import", "matplotlib.backends.backend_agg",
         "--hidden-import", "ultralytics.trackers", "--hidden-import", "ultralytics.models.yolo",
+        *TENSORRT_EXCLUDES,
         "--exclude-module", "PySide6", "--exclude-module", "tkinter",
         "--exclude-module", "matplotlib.backends.backend_qt",
         "--exclude-module", "matplotlib.backends.backend_qtagg",
