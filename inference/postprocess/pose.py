@@ -79,12 +79,14 @@ def finalize_poses(engine, frames):
                     item[0].setdefault('pose_review','turn')
         if not flags['pose_interpolation']:
             continue
-        limit = min(int(cfg['POSE_GAP_FRAMES']),int(engine.current_fps*.1+1e-6))
+        fps = float(engine.current_fps or 0)
+        if not math.isfinite(fps) or fps <= 0:
+            continue
         # Partial observations can sit inside a gap. Never fill across competing identities.
         times = sorted(f for f,item in unique.items()
                        if all(point(item[1],k,threshold) for k in item[1]['nodes']))
         for start,end in zip(times,times[1:]):
-            if not 1 <= end-start-1 <= limit:
+            if end <= start+1 or (end-start-1)*1000/fps > cfg['POSE_GAP_MS'] + 1e-6:
                 continue
             anchors = [unique.get(i) for i in (start-1,start,end,end+1)]
             if any(not a or a[4] is None or a[3]<cfg['POSE_MIN_FRONT_PX']

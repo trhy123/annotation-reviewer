@@ -576,7 +576,7 @@ class ReviewerAPI(QObject, WorkflowActions):
     def _edit(self, kind: str, revision: list, uid: str = None, frame: int = None,
               track_id: int = None, label: str = None, box: dict = None,
               node: str = None, action: str = None, x: float = None, y: float = None,
-              other_node: str = None):
+              other_node: str = None, pose_mode: str = 'auto'):
         """One row. add(frame,track_id,label,box), delete(uid), class(uid,label), set_id(uid,track_id), update_box(uid,box) or pose(uid,node,action). Pose actions place and move (translate instance) use x,y in decoded source pixels. Other actions are remove, occlude, restore, lock (toggle) and swap (requires other_node, a different named keypoint on this instance)."""
         w = self.parent()
         params = {}
@@ -614,6 +614,9 @@ class ReviewerAPI(QObject, WorkflowActions):
             params['class'] = label.strip()
         if kind in {'add', 'update_box'}:
             params['box'] = self._box(box)
+        if kind=='update_box':
+            from core.pose_edit import transform
+            params.update(transform(row,params['box'],pose_mode,w.session.width,w.session.height))
         return self._apply_explicit(EditCommand(kind, params))
 
     def _apply_explicit(self, command):
@@ -635,6 +638,19 @@ class ReviewerAPI(QObject, WorkflowActions):
             raise ValueError('Finish tracking or the curve preview first.')
         if kind == 'interpolate':
             anchors, gaps = w.session.interpolation_gap_plan(track_id, start, end)
+            if 'pose_json' in w.session.working_df:
+                from core.pose import decode
+                rows = w.session.track_rows(track_id,kept_only=True)
+                if any(decode(x) for x in rows.pose_json):
+                    if rows.frame.duplicated().any():
+                        raise ValueError('Resolve duplicate IDs before interpolating.')
+                    ordered = rows.sort_values('frame')
+                    before,after = ordered[ordered.frame<start],ordered[ordered.frame>end]
+                    lo = int(before.frame.max()) if len(before) else start
+                    hi = int(after.frame.min()) if len(after) else end
+                    anchors = ordered[ordered.frame.between(lo,hi)][['frame','x','y','w','h']].to_dict('records')
+                    if len(anchors)>=2:
+                        gaps = [(start,end)]
             if not gaps:
                 raise ValueError('No bounded gaps in this range.')
             params = dict(track_id=track_id, anchors=anchors,
@@ -666,6 +682,14 @@ class ReviewerAPI(QObject, WorkflowActions):
             params['new_id'] = new_id
         elif kind == 'update_box':
             params['box'] = self._box(box)
+            if 'pose_json' in rows:
+                from core.pose_edit import transform
+                children = []
+                for row in in_range.loc[in_range.track_id==track_id].to_dict('records'):
+                    payload = transform(row,params['box'],'auto',w.session.width,w.session.height)
+                    children.append(dict(op='update_box',params=dict(params,target_uids=[str(row['_review_uid'])],
+                                                                     **payload)))
+                return EditCommand('change_position',dict(commands=children,ranges=params['ranges'],track_ids=[track_id]))
         elif kind == 'class':
             if label not in w.class_names:
                 raise ValueError('Choose a class from state.classes.')

@@ -83,6 +83,7 @@ def discover(window):
                         ('roi.shape', getattr(getattr(window, 'region_panel', None), 'shape_dialog', None)),
                         ('pose', getattr(window, 'pose_panel', None)),
                         ('pose.style', getattr(getattr(window,'pose_panel',None),'style_dialog',None)),
+                        ('pose.options', getattr(getattr(window,'pose_panel',None),'edit_options',None)),
                         ('pose.pair', getattr(getattr(window,'pose_panel',None),'swap_dialog',None)),
                         ('pose.links', getattr(getattr(window,'pose_panel',None),'links_dialog',None)),
                         ('pose.setup', getattr(getattr(window,'pose_panel',None),'names_dialog',None)),

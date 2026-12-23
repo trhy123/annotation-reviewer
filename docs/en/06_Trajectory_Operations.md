@@ -6,6 +6,8 @@
 
 ### 6.1.1 Access and modes
 
+In Trajectory → Target choose the box center or any named keypoint. Move instance translates the box and all positioned points by the reference displacement in each frame, preserving orientation and shape across all five tools. Selected point edits only that node. Box only requires Box center. Apply or discard the preview before changing targets. Missing references leave gaps. Check identity before using Fill gaps. Smoothing and redistribution can change speed and stillness measurements.
+
 Open `Edit → Trajectory`, between the Swap and Scale subtabs. Modes appear in this order: `Edit`, `Draw`, `Smooth`, `Redistribute`, `Transform`.
 
 | Mode | Changes | Typical use |

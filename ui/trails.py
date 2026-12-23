@@ -67,6 +67,7 @@ class TrailsMixin:
             self._continuous_trail_updates = {'auto': {}, 'manual': {}}
         changes = {'auto': {}, 'manual': {}}
         def centers(rows):
+            rows = self.pose_trail_rows(rows)
             return {(int(r['track_id']), int(r['frame'])): (float(r['x']),float(r['y']))
                     for r in rows.to_dict('records') if safe_int(r.get('analysis_keep'),1) == 1}
         old, new = centers(before['rows']), centers(after['rows'])
@@ -98,9 +99,21 @@ class TrailsMixin:
         self.tracking_input.set_hover(None)
         self.canvas.update()
 
+    def pose_trail_rows(self, rows):
+        reference = getattr(getattr(self,'pose_panel',None),'reference',None)
+        if not reference or 'pose_json' not in rows:
+            return rows
+        from core.pose import decode, point
+        poses = [decode(value) for value in rows.pose_json]
+        if not any(poses):
+            return rows
+        result = rows.copy()
+        result[['x','y']] = [point(p,reference) or (float('nan'),float('nan')) for p in poses]
+        return result.dropna(subset=['x','y'])
+
     def continuous_trail_points(self, kind, entity):
         if kind == 'auto':
-            rows = self.session.track_rows(int(entity),kept_only=True)
+            rows = self.pose_trail_rows(self.session.track_rows(int(entity),kept_only=True))
             points = rows[['frame', 'x', 'y']].dropna().to_numpy(float)
             gap = 1
         else:
@@ -614,6 +627,7 @@ class TrailsMixin:
         return (
             tuple(sorted(int(tid) for tid in all_ids)),
             tuple(sorted(str(name) for name in all_manual_names)),
+            getattr(getattr(self,'pose_panel',None),'reference',None),
             id(self.session.working_df),
             int(len(self.session.working_df)),
             int(len(getattr(self.session, "commands", []))),
@@ -639,7 +653,7 @@ class TrailsMixin:
         auto_smoothed_frames: dict[int, list[list[float]]] = {}
         auto_segment_tables: dict[int, dict[str, np.ndarray]] = {}
         for tid in sorted(all_ids):
-            rows = self.session.track_rows(tid, kept_only=True)
+            rows = self.pose_trail_rows(self.session.track_rows(tid, kept_only=True))
             if rows.empty:
                 auto_points[int(tid)] = []
                 auto_groups[int(tid)] = []

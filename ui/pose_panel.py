@@ -16,10 +16,14 @@ from rendering import pose_overlay
 from rendering.marker_symbols import draw_coordinate_marker
 
 
-class PosePanel(QWidget):
+from ui.pose_edit import PoseEditMixin
+
+
+class PosePanel(PoseEditMixin, QWidget):
     def __init__(self, window):
         super().__init__()
         self.w = window
+        self.reset_edit_options()
         self.drag = None
         self.styles = {}
         self.point_roles = {}
@@ -75,6 +79,9 @@ class PosePanel(QWidget):
         self.instance.setPlaceholderText(tr('Instance'))
         self.node.setPlaceholderText(tr('Keypoint'))
         selection = QHBoxLayout()
+        self.add = CompactTextButton(tr('Add / copy…'))
+        self.add.clicked.connect(lambda:self.options('add'))
+        selection.addWidget(self.add)
         selection.addWidget(self.instance, 3)
         selection.addWidget(self.node, 2)
         selection.addWidget(self.edit)
@@ -344,6 +351,15 @@ class PosePanel(QWidget):
         return None
 
     def refresh(self):
+        key = (self.w.session,getattr(self.w,'_document_load_generation',0))
+        if key!=self.edit_session:
+            self.reset_edit_options()
+            self.w.box_pose_btn.setText(tr("Pose…"))
+            self.w.interp_pose_btn.setText(tr("Target…"))
+        is_pose = 'pose_json' in self.w.session.working_df
+        if getattr(self,'_merge_session',None)!=(key,is_pose):
+            self._merge_session = (key,is_pose)
+            self.w.id_interpolate_between_check.setChecked(not is_pose)
         if not self.isVisible():
             return
         self.drag = None
@@ -363,6 +379,8 @@ class PosePanel(QWidget):
         if match < 0 and active is None:
             match = max(0, self.instance.findData(old))
         self.instance.setCurrentIndex(match)
+        if self.advance_points and self.instance.currentData()!=self.placing_uid:
+            self.advance_points = self.advance_frame = False
         self.instance.blockSignals(False)
         self.sync_nodes()
 
@@ -435,6 +453,18 @@ class PosePanel(QWidget):
             self.w.statusBar().showMessage(tr(str(exc)), 5000)
             return
         self.refresh()
+        if self.advance_points and uid==self.placing_uid and action in ('place','remove','occlude'):
+            i = self.node.findData(node)+1
+            if i < self.node.count():
+                self.node.setCurrentIndex(i)
+            else:
+                self.advance_points = False
+                self.edit.setChecked(False)
+                if self.advance_frame:
+                    self.advance_frame = False
+                    self.w.step_continuous_change_frame()
+                    self.w.edit_tabs.setCurrentIndex(0)
+                    self.w.set_change_edit_active(True)
         self.w.canvas.update()
 
     def eventFilter(self,obj,event):
@@ -478,7 +508,26 @@ class PosePanel(QWidget):
         if self.previewing():
             return w.inference_preview_rows(w.current_frame)
         if 'pose_json' in w.session.working_df:
-            return w.session.frame_rows(w.current_frame,drawable_only=True).to_dict('records')
+            rows = w.session.frame_rows(w.current_frame,drawable_only=True).to_dict('records')
+            ctrl = w.tracking_controller
+            preview = ctrl.curve_preview
+            if hasattr(preview,'source_rows') and ctrl.buffer:
+                from core.pose_edit import curve_preview_row
+                try:
+                    item = curve_preview_row(preview,w.current_frame,w.session.width,w.session.height)
+                except ValueError:
+                    item = None
+                if item:
+                    rows = [r for r in rows if r['track_id']!=ctrl.buffer.track_id]+[item]
+            elif w.apply_change_btn.isChecked() and getattr(w.canvas,'pending_box',None):
+                from core.pose_edit import transform
+                for row in rows:
+                    if row['track_id']==w.active_track_id:
+                        try:
+                            row.update(transform(row,w.canvas.pending_box,self.geometry_mode,w.session.width,w.session.height))
+                        except ValueError:
+                            pass
+            return rows
         return ()
 
     def display_options(self, profiles):
@@ -499,6 +548,12 @@ class PosePanel(QWidget):
     def paint(self,painter):
         w = self.w
         options = None
+        if self.ghost:
+            painter.save()
+            painter.setOpacity(.45)
+            pose_overlay.draw_pose(painter,decode(self.ghost['pose_json']),'',lambda x,y:pixel(w.canvas,x,y),
+                                   self.display_options(self.profiles()))
+            painter.restore()
         for row in self.display_rows():
             pose = decode(row.get('pose_json'))
             if not pose:

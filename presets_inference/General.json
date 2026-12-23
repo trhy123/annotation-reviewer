@@ -148,7 +148,7 @@
     "POSE_MIN_SCORE": "Minimum model point score for checks and interpolation anchors.",
     "POSE_MIN_FRONT_PX": "Minimum projected thorax-to-head length in original pixels.",
     "POSE_TURN_DEG": "Flag a change larger than this angle between consecutive frames.",
-    "POSE_GAP_FRAMES": "Maximum missing frames, also limited to 100 ms.",
+    "POSE_GAP_MS": "Maximum duration of missing observations in milliseconds.",
     "POSE_ENDPOINT_CONF": "Minimum box score at both ends, from 0 to 1.",
     "POSE_GAP_ANGLE": "Largest permitted difference between endpoint headings, in degrees.",
     "POSE_GAP_MOVE": "Maximum thorax displacement in units of geometric mean front length.",

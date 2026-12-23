@@ -1768,12 +1768,46 @@ class AnnotationSession:
     def linear_edit_index(self, index):
         result=pd.Index(index)
         for _left,_right,inside in self._linear_edit_segments(self.working_df,index):result=result.union(inside)
-        return result
+        return result.union(self._dependent_poses(self.working_df,index))
+
+    def _dependent_poses(self, df, index, *, refresh=False):
+        """Point-only gaps may lie on otherwise observed boxes."""
+        if 'pose_json' not in df or not len(index):
+            return df.index[:0]
+        from core.pose import decode, encode
+        from core.pose_edit import update_interpolated_nodes
+        touched = []
+        for tid,group in df.loc[index].groupby('track_id'):
+            ids = (self._index_for_track(tid) if df is getattr(self,'working_df',None)
+                   and hasattr(self,'_index_for_track') else df.index[df.track_id.eq(tid)])
+            rows = df.loc[ids,['frame','pose_json']]
+            frames = set(group.frame)
+            candidates = rows.pose_json.astype('string').str.contains('"anchors"',regex=False,na=False)
+            if not candidates.any():
+                continue
+            lookup = dict(zip(rows.frame,rows.pose_json))
+            for i,frame,value in rows.loc[candidates].itertuples(name=None):
+                pose = decode(value)
+                relevant = {k for n in pose.get('nodes',{}).values() if n.get('origin')=='interpolated'
+                            and frames.intersection(n.get('anchors',())) for k in n['anchors']}
+                if not relevant:
+                    continue
+                touched.append(i)
+                if refresh:
+                    anchors = {f:decode(lookup.get(f)) for f in relevant}
+                    if update_interpolated_nodes(frame,pose,anchors):
+                        df.at[i,'pose_json'] = encode(pose)
+        return pd.Index(touched,dtype=df.index.dtype)
 
     def _refresh_linear_neighbors(self, df, index, command, *, mark_review=True, pieces=None):
+        point_changes = pd.Index(index)
+        if command.params.get("pose_json"):
+            point_changes = point_changes.union(self._dependent_poses(df,index,refresh=True))
+        if command.params.get("points_only") or (command.params.get("pose_json") and not command.params.get("box")):
+            return point_changes
         if pieces is None:
             pieces = self._linear_edit_segments(df, index)
-        changed = pd.Index(index)
+        changed = point_changes
         ranges = command.params.get('curve_ranges')
         for key in ('interpolated','is_interpolated'):
             if key in df:df.loc[index,key]=0
@@ -1795,6 +1829,14 @@ class AnnotationSession:
             for key in ('x','y','w','h'):
                 a,b=safe_float(df.at[left,key],math.nan),safe_float(df.at[right,key],math.nan)
                 if math.isfinite(a) and math.isfinite(b):df.loc[inside,key]=a+(b-a)*ratio
+            if 'pose_json' in df:
+                from core.pose import decode, encode
+                from core.pose_edit import update_interpolated_nodes
+                anchors = {int(df.at[i,'frame']):decode(df.at[i,'pose_json']) for i in (left,right)}
+                for i in inside:
+                    pose = decode(df.at[i,'pose_json'])
+                    if update_interpolated_nodes(int(df.at[i,'frame']),pose,anchors):
+                        df.at[i,'pose_json'] = encode(pose)
             if mark_review:df.loc[inside,columns]=['edited',command.created_at,'interpolate',command.note]
             changed=changed.union(inside)
         return changed
@@ -1977,6 +2019,15 @@ class AnnotationSession:
             raise ValueError("Add command requires numeric x,y,w,h.")
         rows: list[dict[str, Any]] = []
         template = df.iloc[0].to_dict() if not df.empty else {col: "" for col in self.original_columns}
+        # Never borrow another observation's keypoints or flags.
+        for key in ("pose_json","pose_review"):
+            if key in template:
+                template[key] = ""
+        if params.get("pose_json"):
+            from core.pose import decode
+            if not decode(params["pose_json"]) or len(ranges)!=1 or ranges[0][0]!=ranges[0][1]:
+                raise ValueError("Choose one frame for a new pose.")
+            template.update(pose_json=params["pose_json"],pose_review="manual")
         bind_template: dict[str, Any] = {}
         if not df.empty and "_bind_derived" in df.columns:
             same_id = pd.to_numeric(df.get("track_id"), errors="coerce").eq(int(track_id))
@@ -2083,7 +2134,32 @@ class AnnotationSession:
         kept_frames = set(span_frames.loc[bool_keep_mask(span)])
         changed_indexes = []
 
+        from core.pose_edit import interpolate_nodes
+        for key in ("pose_json","pose_review"):
+            if key in template:
+                template[key] = ""
+        pose_mode = params.get("pose_mode","both")
+        values = {}
+        if pose_mode != "box" and "pose_json" in span and not span.empty:
+            from core.pose import decode
+            active = span.loc[bool_keep_mask(span)]
+            if any(decode(value) for value in active.pose_json):
+                intervals = gap_ranges or [(ordered_frames[0]+1,ordered_frames[-1]-1)]
+                intervals = [(max(a,ordered_frames[0]+1),min(b,ordered_frames[-1]-1)) for a,b in intervals]
+                if params.get("pose_action") == "remove":
+                    intervals = gap_ranges
+                values = interpolate_nodes(active[["frame","pose_json"]].to_dict("records"), intervals,
+                                           params.get("pose_keys"), override_existing,
+                                           action=params.get("pose_action","fill"))
+                changed = active.loc[active.frame.isin(values)]
+                if not changed.empty:
+                    out.loc[changed.index,"pose_json"] = changed.frame.map(values)
+                    out.loc[changed.index,"pose_review"] = "manual" if params.get("pose_action") else "interpolated"
+                    self._mark_rows(out,out.index.isin(changed.index),command.created_at,'pose_interpolate',command.note)
+
         def requested_frames(first: int, stop: int):
+            if pose_mode == "points":
+                return
             if not gap_ranges:
                 yield from range(first, stop)
                 return
@@ -2113,6 +2189,9 @@ class AnnotationSession:
                         # A deleted row is a gap, not an existing annotation.
                         # Reuse one row/UID without reviving deleted duplicates.
                         idx = idx[:1]
+                        if "pose_json" in out:
+                            out.loc[idx,"pose_json"] = values.get(frame,"")
+                            out.loc[idx,"pose_review"] = "interpolated" if frame in values else ""
                     for col, value in box.items():
                         out.loc[idx, col] = value
                     if "analysis_keep" in out.columns:
@@ -2145,6 +2224,8 @@ class AnnotationSession:
                     changed_indexes.extend(idx)
                 else:
                     row = dict(template)
+                    if frame in values:
+                        row.update(pose_json=values[frame],pose_review="interpolated")
                     for col in self.original_columns + REVIEW_COLUMNS + INTERNAL_COLUMNS:
                         row.setdefault(col, "")
                     row["frame"] = int(frame)
@@ -3050,6 +3131,8 @@ class IndexedAnnotationSession(AnnotationSession):
         pieces = self._linear_edit_segments(self.working_df, index)
         if getattr(self, '_capture_undo_for', None) is command:
             touched = index.append([inside for _, _, inside in pieces]).unique()
+            if command.params.get("pose_json"):
+                touched = touched.union(self._dependent_poses(self.working_df,index))
             self._remember_undo_rows(command, touched)
         return pieces
 
@@ -3187,6 +3270,10 @@ class IndexedAnnotationSession(AnnotationSession):
                 continue
             self.working_df.loc[idx, column] = float(value)
             changed = True
+        if command.params.get("pose_json"):
+            from core.pose import apply_pose
+            apply_pose(self.working_df,idx,command.params)
+            changed=True
         if changed:
             idx=self._refresh_linear_neighbors(self.working_df,idx,command,mark_review=False)
             self.dirty = True
@@ -3217,6 +3304,10 @@ class IndexedAnnotationSession(AnnotationSession):
                 continue
             self.working_df.loc[idx, column] = float(value)
             changed = True
+        if command and command.params.get("pose_json"):
+            from core.pose import apply_pose
+            apply_pose(self.working_df,idx,command.params)
+            changed=True
         if changed:
             idx=self._refresh_linear_neighbors(self.working_df,idx,command or EditCommand('update_box',{}),mark_review=False)
             self.dirty = True
@@ -3530,6 +3621,8 @@ class IndexedAnnotationSession(AnnotationSession):
             return True
         if op == "update_box":
             if not idx.empty:
+                if params.get('pose_json') and not {'pose_json','pose_review'} <= set(self.working_df.columns):
+                    return False
                 pieces = self._geometry_undo_pieces(command, idx)
                 box = params.get("box", {})
                 for col in ["x", "y", "w", "h"]:

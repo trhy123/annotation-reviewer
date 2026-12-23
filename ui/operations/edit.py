@@ -213,6 +213,14 @@ class OperationsEditMixin:
         self.change_next_frame_check = QCheckBox(tr("Auto next"))
         self.change_next_frame_check.setChecked(False)
         self.change_next_frame_check.setEnabled(False)
+        # Keep both state controls for existing scripts and recovery.
+        self.change_cycle = CyclicTriStateCheckBox(tr("Continuous"))
+        self.change_cycle.setToolTip(tr("Off: single edit. Dash: continuous. Check: continuous and advance."))
+        self.change_cycle.checkStateChanged.connect(self.set_change_cycle)
+        self.change_continuous_check.toggled.connect(self.sync_change_cycle)
+        self.change_next_frame_check.toggled.connect(self.sync_change_cycle)
+        self.box_pose_btn = QPushButton(tr("Pose…"))
+        self.box_pose_btn.clicked.connect(lambda: self.pose_panel.options("box"))
         self.change_confirm_check = CyclicTriStateCheckBox(tr("Confirm"))
         self.change_confirm_check.setCheckState(Qt.CheckState.PartiallyChecked)
         set_help(self.change_confirm_check, help_message('operations.edit.change_confirm_check'))
@@ -255,8 +263,8 @@ class OperationsEditMixin:
         bg.addWidget(QLabel(tr("Change position:")), 1, 0)
         bg.addWidget(self.change_mode_combo, 1, 1)
         bg.addWidget(self.apply_change_btn, 1, 2)
-        bg.addWidget(self.change_continuous_check, 1, 3)
-        bg.addWidget(self.change_next_frame_check, 1, 4)
+        bg.addWidget(self.change_cycle, 1, 3)
+        bg.addWidget(self.box_pose_btn, 1, 4)
         self.clear_class_btn = QPushButton(tr("Change class:"))
         self.clear_class_btn.setFlat(True)
         self.clear_class_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -369,23 +377,28 @@ class OperationsEditMixin:
         self.use_a_btn.clicked.connect(lambda: self.set_anchor("a"))
         self.use_b_btn.clicked.connect(lambda: self.set_anchor("b"))
         self.interpolate_btn.clicked.connect(self.command_interpolate)
+        self.interp_pose_btn = QPushButton(tr("Target…"))
+        self.interp_pose_btn.clicked.connect(lambda: self.pose_panel.options("interpolate"))
+        il.addWidget(self.clear_interpolate_btn, 0, 0)
+        for i, key in enumerate(("Frame no.", "ID", "X", "Y", "W", "H"),1):
+            il.addWidget(QLabel(tr(key)),0,i,alignment=Qt.AlignCenter)
+            il.setColumnStretch(i, 3 if i < 3 else 2)
+        il.addWidget(self.interp_pose_btn,0,7,1,2)
         self.anchor_jump_buttons = {}
         for row, which in enumerate(("a", "b")):
             button = QPushButton(tr('{v0}:', v0=(which.upper())))
             button.clicked.connect(lambda _checked=False,which=which:self.navigate_edit_endpoint('interpolate',which))
             set_help(button,help_message('operations.interpolate.goto'))
             self.anchor_jump_buttons[which] = button
-            il.addWidget(button, row, 0, alignment=Qt.AlignCenter)
-            column = 1
-            for key in ("frame", "id", "x", "y", "w", "h"):
-                il.addWidget(QLabel(tr('{v0}:', v0=(key))), row, column, alignment=Qt.AlignRight)
-                il.addWidget(self.anchor_field_edits[which][key], row, column + 1)
-                column += 2
-        il.addWidget(self.clear_interpolate_btn, 2, 0, 1, 1)
-        il.addWidget(self.use_a_btn, 2, 1, 1, 3)
-        il.addWidget(self.use_b_btn, 2, 4, 1, 3)
-        il.addWidget(self.interpolate_btn, 2, 7, 1, 4)
-        il.addWidget(self.interpolate_delete_btn, 2, 11, 1, 2)
+            button.setFixedWidth(24)
+            il.addWidget(button, row+1, 0)
+            for column,key in enumerate(("frame", "id", "x", "y", "w", "h"),1):
+                il.addWidget(self.anchor_field_edits[which][key], row+1, column)
+        self.interpolate_btn.setText(tr("Interpolate"))
+        il.addWidget(self.use_a_btn, 1, 7)
+        il.addWidget(self.use_b_btn, 2, 7)
+        il.addWidget(self.interpolate_btn, 1, 8)
+        il.addWidget(self.interpolate_delete_btn, 2, 8)
         self.interpolate_tab_widget = interp
         self.edit_tabs.addTab(interp, tr("Interpolate"))
 
@@ -1364,6 +1377,15 @@ class OperationsEditMixin:
         dialog.setWindowTitle(tr('Duplicate ID' if change_id else 'IDs overlap'))
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel(help_message('operations.merge.overlap',index=index,total=total,frames=ranges_to_text([interval]))))
+        if 'pose_json' in self.session.working_df:
+            from core.pose import decode
+            for tid in (first_id,second_id):
+                rows = self.session.track_rows(tid,kept_only=True)
+                poses = [p for value in rows.loc[rows.frame.between(*interval),'pose_json'] if (p:=decode(value))]
+                nodes = [node for p in poses for node in p['nodes'].values()]
+                layout.addWidget(QLabel(tr('{v0} · {v1} poses · {v2} locked points · {v3} manual points',
+                                          v0=tid,v1=len(poses),v2=sum(bool(n.get('locked')) for n in nodes),
+                                          v3=sum(n.get('origin')=='manual' for n in nodes))))
         buttons = QDialogButtonBox()
         goto = buttons.addButton(tr('Goto range'),QDialogButtonBox.ButtonRole.ActionRole)
         first = dialog.keep_first_btn = buttons.addButton(tr('Keep ID {v0}', v0=(display_track_id(first_id))),QDialogButtonBox.ButtonRole.ActionRole)
@@ -1828,6 +1850,12 @@ class OperationsEditMixin:
             commands.append(EditCommand("add", {"track_id": tid, "ranges": contiguous_ranges(missing_frames), "class": self.add_class_combo.currentText(), "box": full_box}))
         if auto_target and not commands:
             commands.append(EditCommand("add", {"track_id": tid, "ranges": ranges, "class": self.add_class_combo.currentText(), "box": full_box}))
+        if commands:
+            try:
+                self.pose_panel.prepare_box(commands[0], tid)
+            except ValueError as exc:
+                self.statusBar().showMessage(tr(str(exc)), 6000)
+                return False
         if preview_override is None:
             parts = []
             if auto_target:
@@ -1953,6 +1981,8 @@ class OperationsEditMixin:
                         stage_index = old_auto_rows.index[
                             old_frames.isin(sorted(command_frames))
                         ]
+                        if 'target_uids' in command.params:
+                            stage_index = stage_index.intersection(self.session.affected_index(command))
                         applied = self.session.stage_position_index(
                             stage_index,
                             command.params.get("box", {}),
@@ -2068,6 +2098,8 @@ class OperationsEditMixin:
                     self._change_added_revision = self._annotation_revision
                     self.update_slider_marks()
                 self.statusBar().showMessage(tr(" | ".join(status_parts)), 8000)
+                if missing_frames and not continuous_batch and commands and commands[0].params.get('pose_json'):
+                    self.pose_panel.start_placing(tid)
                 return True
             self.statusBar().showMessage(tr("No position change: no selected annotation was affected."), 5000)
             return False
@@ -2374,6 +2406,19 @@ class OperationsEditMixin:
         finally:
             self.end_processing()
 
+    def set_change_cycle(self, state):
+        self.change_continuous_check.setChecked(state != Qt.CheckState.Unchecked)
+        self.change_next_frame_check.setChecked(state == Qt.CheckState.Checked)
+
+    def sync_change_cycle(self, *_):
+        state = (Qt.CheckState.Checked if self.change_next_frame_check.isChecked()
+                 else Qt.CheckState.PartiallyChecked if self.change_continuous_check.isChecked()
+                 else Qt.CheckState.Unchecked)
+        self.change_cycle.blockSignals(True)
+        self.change_cycle.setCheckState(state)
+        self.change_cycle.blockSignals(False)
+        self.change_cycle.setText(tr("Auto next") if state == Qt.CheckState.Checked else tr("Continuous"))
+
     def change_continuous_toggled(self, checked: bool) -> None:
         if hasattr(self, "apply_change_btn") and self.apply_change_btn.isChecked():
             self.set_change_edit_active(False)
@@ -2424,6 +2469,14 @@ class OperationsEditMixin:
             return False
         ok = bool(self.command_apply_change())
         if ok and continuous:
+            last = self._continuous_change_commands[-1] if self._continuous_change_commands else None
+            if last and last.op=='add' and last.params.get('pose_json'):
+                tid = last.params['track_id']
+                if self.set_change_edit_active(False) is False:
+                    return False
+                self.pose_panel.start_placing(tid)
+                self.pose_panel.advance_frame = self.change_next_frame_check.isChecked() and trigger_name not in {'apply','enter'}
+                return True
             if (
                 self.change_next_frame_check.isChecked()
                 and trigger_name not in {'apply', 'enter'}

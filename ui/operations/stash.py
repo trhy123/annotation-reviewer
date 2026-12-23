@@ -73,6 +73,12 @@ class OperationInputHistory(QObject):
         if source == 'notes':
             values['notes'] = self.w.session.working_info_points.get('review_notes') or ''
         if source=='swap':values['mid_anchors']=copy.deepcopy(self.w.identity_review.mid_anchors)
+        if hasattr(self.w,'pose_panel') and 'pose_json' in self.w.session.working_df:
+            fields = {'position':('geometry_mode','new_pose','template'),
+                      'interpolate':('interp_mode','interp_keys','replace'),
+                      'trajectory':('reference','curve_scope')}.get(source)
+            if fields:
+                values['pose'] = {k:copy.deepcopy(getattr(self.w.pose_panel,k)) for k in fields}
         if source == 'interpolate' and (scope := self.w.interpolation_range_draft()) is not None:
             values['selection_ranges'] = [list(pair) for pair in scope[1]]
             values['range'] = ranges_to_text(scope[1])
@@ -154,6 +160,12 @@ class OperationInputHistory(QObject):
             elif source in ('position','class'):
                 self.w.command_mode_tabs.setCurrentWidget(self.w.edit_tab_widget);self.w.edit_tabs.setCurrentIndex(0)
             elif source=='tracking':self.w.command_mode_tabs.setCurrentWidget(self.w.tracking_controller.panel)
+            if values.get('pose') and hasattr(self.w,'pose_panel'):
+                panel=self.w.pose_panel
+                for key in ('geometry_mode','new_pose','template','interp_mode','interp_keys','replace','reference','curve_scope'):
+                    if key in values['pose']:
+                        setattr(panel,key,copy.deepcopy(values['pose'][key]))
+                panel.sync_edit_labels()
             for key,value in values.items():
                 field=self.groups[source].get(key)
                 if field is None or key in ('all_ids','all_frames'):continue

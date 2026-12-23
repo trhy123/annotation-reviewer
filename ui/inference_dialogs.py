@@ -739,7 +739,7 @@ _POSTPROCESS_ORDER = {
         'STATIC_MAX_DISPLACEMENT_FACTOR'),
     'Pose': (
         'pose_two_arenas', 'pose_reselect', 'pose_checks', 'POSE_MIN_SCORE', 'POSE_MIN_FRONT_PX',
-        'POSE_TURN_DEG', 'pose_interpolation', 'POSE_GAP_FRAMES', 'POSE_ENDPOINT_CONF', 'POSE_GAP_ANGLE',
+        'POSE_TURN_DEG', 'pose_interpolation', 'POSE_GAP_MS', 'POSE_ENDPOINT_CONF', 'POSE_GAP_ANGLE',
         'POSE_NEIGHBOR_ANGLE', 'POSE_GAP_MOVE', 'POSE_LENGTH_RATIO'),
 }
 

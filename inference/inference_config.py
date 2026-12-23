@@ -166,6 +166,16 @@ def _compose(name, match, overrides, complete=False):
         config['pipeline'] = copy.deepcopy(match[3].get('pipeline', schema['pipeline']))
         for group in ("modules", "parameters"):
             config[group].update(match[3].get(group, {}))
+    def duration(values):
+        if "POSE_GAP_FRAMES" not in values:
+            return values
+        # Legacy presets were tuned at 30 Hz with a hard 100 ms ceiling.
+        values = dict(values)
+        frames = values.pop("POSE_GAP_FRAMES")
+        values.setdefault("POSE_GAP_MS", min(100, round(float(frames)*1000/30)))
+        return values
+
+    config["parameters"] = duration(config["parameters"])
     if overrides is not None:
         if not isinstance(overrides, dict):
             raise ValueError("Config overrides must be a dict")
@@ -184,6 +194,8 @@ def _compose(name, match, overrides, complete=False):
             values = overrides.get(group, {})
             if not isinstance(values, dict):
                 raise ValueError(f"{group} must be a dict")
+            if group == "parameters":
+                values = duration(values)
             unknown = set(values) - set(config[group])
             if unknown:
                 raise ValueError(f"Unknown {group}: {sorted(unknown)}")

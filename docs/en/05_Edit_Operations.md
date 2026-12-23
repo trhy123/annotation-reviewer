@@ -80,7 +80,11 @@ Select ID and Range, then click Change to enter the relevant mode. Check the int
 
 ### 5.3.2 Continuous, Auto next, and exiting
 
-When Continuous is unchecked, editing mode ends after one successful modification; when checked, modifications can continue. Auto next is available only with Continuous enabled and moves to the next frame after an operation is successfully staged, following the overall playback direction. Committing with Apply or Enter retains the current frame without an additional Auto next step.
+Continuous and Auto next share one checkbox. Empty gives one edit, a dash keeps editing active, and a check also advances in the playback direction. Apply and Enter keep the current frame.
+
+**Pose annotations**　Open Pose on the Change position row. Auto translates points with the box center and preserves their spacing during width or height changes. Box only leaves the points fixed. Scale with box also scales the offsets. Locked points or coordinates outside the source image prevent the move.
+
+In Edit → Pose → Add / copy, check the ID and source frame. Empty pose accepts the current point list or comma-separated names. On a missing frame, draw the box and apply it, then place the points in sequence or mark them missing or occluded. An existing box can receive a point set directly. Copy aligns visible points by box center or a shared reference. Missing only preserves observed and manually marked points. Locked points stay fixed. Adjust and undo individual points after copying.
 
 In editing mode, clicking Apply before specifying the required position exits without creating an empty geometry change. ESC exits the interaction. Changing the Continuous checkbox during editing also ends the current editing mode. On exit, check which points have actually been applied; exiting an interaction must not be treated as undoing completed operations.
 
@@ -192,6 +196,10 @@ Find under Duplicate ID checks duplicate rows with the same ID in the same frame
 **Example: the latter half of ID 25 switches to another individual.** Enter the first incorrect-identity frame in Range and click Split with Reverse off, then check its actual identity. If two trajectories exchange identities at the same time, Swap is more direct.
 
 ## 5.5 Interpolate: endpoint geometry and interpolation
+
+A and B share a header. Use Target for Box and pose, Box only, All keypoints or Selected keypoints. Missing only uses the nearest valid observations of each named point independently, including frames with complete boxes and partial poses. Point-only modes keep existing boxes during interpolation and deletion. Review the counts before replacement. Manual A/B edits use the requested interval independently of automatic postprocessing duration limits.
+
+Interpolate between defaults to off in pose projects. When enabled, eligible gaps after an ID merge also use named point interpolation. Review the counts of manual and locked points before choosing which instance to keep.
 
 Linear interpolation segments update when anchors are corrected. After a box in an interpolated segment is modified, that frame becomes a new anchor. Existing interpolated boxes between it and the preceding/following retained anchors have x/y/w/h recalculated, rather than following the old line through the previous position. Repeated corrections progressively divide the path into multiple straight segments. Original detection boxes and other manual anchors stay fixed; no frames are added and no extrapolation crosses missing-frame breaks. This applies to ordinary position changes, Continue previews, and manual Tracking corrections; undo, redo, and editing after saving retain the same rules.
 

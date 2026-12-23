@@ -1343,9 +1343,23 @@ class TrackingController(QObject):
             whole = panel.whole_curve.isChecked()
             if whole and rows:
                 start,end=min(rows),max(rows)
+            options = getattr(self.window,'pose_panel',None)
+            reference = getattr(options,'reference',None)
+            scope = getattr(options,'curve_scope','whole')
+            poses = any(r.get('pose_json') for r in rows.values() if isinstance(r.get('pose_json'),str))
+            if poses:
+                if any(start<=f<=end and len(group)>1 for f,group in self.buffer.original.items()):
+                    raise ValueError('Resolve duplicate IDs before editing the trajectory.')
+                from core.pose_edit import curve_inputs
+                rows,originals,added = curve_inputs(rows,start,end,reference,scope,fill,ranges or [bounds])
             self.curve_preview=CurvePreview(rows,start,end,mode=panel.curve_mode.currentText(),
-                mapping=panel.mapping.currentText(),fill=fill,scope=bounds if whole else None,
+                mapping=panel.mapping.currentText(),fill=fill and not poses,scope=bounds if whole else None,
                 ranges=ranges or None,camera_motion=self.window.trail_camera_motion())
+            if poses:
+                self.curve_preview.source_rows = originals
+                self.curve_preview.reference = reference
+                self.curve_preview.pose_scope = scope
+                self.curve_preview.added.update(added)
         except ValueError as exc:
             if own_buffer:
                 self.clear()
@@ -1551,6 +1565,22 @@ class TrackingController(QObject):
                     self.status(tr("Camera inverse mapping failed; preview unchanged."))
                     return False
                 positions = dict(zip(positions, source))
+            adjusted = {}
+            if hasattr(preview,'source_rows'):
+                from core.pose_edit import curve_result
+                try:
+                    for f,xy in positions.items():
+                        result = curve_result(preview.source_rows[f],xy,preview.reference,preview.pose_scope,
+                                              window.session.width,window.session.height)
+                        if result is not None:
+                            adjusted[f] = result
+                except ValueError as exc:
+                    self.status(tr(str(exc)))
+                    return False
+                positions = {f:positions[f] for f in adjusted}
+                if not positions:
+                    self.status(tr("No unlocked keypoints to move."))
+                    return False
             track_id, class_name, mode = buffer.track_id, buffer.class_name, buffer.mode
             engine, template_box, template_size = self.engine, self.template_box, self.template_size
             search_offset, fixed_center = self.search_offset, self.fixed_search_center
@@ -1570,9 +1600,20 @@ class TrackingController(QObject):
                     window.processing_checkpoint()
                 row = preview.rows[frame]
                 box = dict(x=float(x), y=float(y), w=float(row['w']), h=float(row['h']))
+                if frame in adjusted:
+                    box = adjusted[frame]
+                if getattr(preview,'pose_scope',None)=='point':
+                    pending[frame] = dict(preview.source_rows[frame],**box)
+                    continue
                 pending[frame] = edit.position_row(frame, box, 'curve_fill' if frame in preview.added else 'curve_edit')
+                if frame in adjusted:
+                    if frame in preview.added:
+                        pending[frame].update(pose_json=row.get('pose_json',''),pose_review='interpolated')
+                    pending[frame].update(box)
                 pending[frame]['class'] = row['class']
             command = edit.command(pending)
+            if getattr(preview,'pose_scope',None)=='point':
+                command.params['points_only']=True
             if getattr(preview, 'ranges', None):
                 command.params['curve_ranges'] = preview.ranges
             try:

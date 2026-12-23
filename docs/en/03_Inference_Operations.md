@@ -135,7 +135,7 @@ Use this preset for two vertically stacked arenas with one bumblebee per arena. 
 6. **Review poses.** In the Pose section of Display, show keypoints, skeleton and direction. Set the direction to `thorax` → `head` in the connections dialog. Pause, open Edit → Pose and click Next flag. Select an instance and a point. Enable Edit points to drag a point or click to place it. Use Swap points for reversed labels. Check the surrounding frames for actual rolls.
 7. **Save and export.** Save with `Ctrl+S`. Reopen the reviewed database and verify a correction. To create a demonstration MP4, use Export on the File page and check the frame range and picture range.
 
-A completely missed bee has no instance to select. Inspect raw candidates first. If a candidate exists, adjust the filters and replay. If the upstream model returned none, try a lower confidence floor and rerun inference. Save manual edits before replaying into a new result.
+For a missed bee, enter its ID and use Edit → Pose → Add / copy. Copy a nearby observation and adjust it, or choose Empty pose, draw the box and place the points. Save manual work before replaying raw candidates into a separate result.
 
 ## 3.8 Batch
 

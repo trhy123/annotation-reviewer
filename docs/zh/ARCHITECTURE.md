@@ -303,7 +303,8 @@ Raw 缓存是已完成上游筛选的观测，不是原始网络张量。Conf fl
 - `core/pose.py` 以原始解码像素保存 `pose_json`。同一帧中的框和姿态按候选序号配对。原始缓存复用 `raw_edit_attributes`，校对结果写入 `reviewed_detections` 扩展列。旧 Detection 文件无需补列。
 - `推理 → 模型 → 点位设置` 按模型内容指纹将含义和显示名保存到 `settings.ini` 的 `[pose_profiles]`，用于以后的新推理。`显示 → 姿态 → 点位设置` 只修改当前项目的 `pose_profiles` 元数据。原始点名和顺序保持不变。修改含义后可重放原始缓存，重新计算过滤和后处理。
 - `编辑 → 姿态` 复用公共选择、`control`、`canvas`、单实例 `update_box`、撤销和脚本回放。点位操作只作用于当前帧的一个实例。交换任意两点时保留骨架连接和点名。`[pose_styles]` 按点位含义存储样式，未指定时沿用模型名。`[pose_display]` 存储显示开关、箭头样式及按有序点名和含义区分的连线。允许分支和不连通的骨架。预览和导出共用 `rendering/pose_overlay.py`。导出启动时冻结显示设置，按源点坐标投影后再裁剪。样式编辑复用 `MarkerStyleDialog`。
-- `显示 → 姿态 → 连线设置` 中选两个点，添加骨架边或将左点到右点设为显示方向。默认取 `thorax` → `head`，没有对应点时可自选。`后处理设置` 中的熊蜂方向检查独立使用这两个含义，方向突变只做标记。圆形容器熊蜂预设使用上下两个装置及 0.7 NMS。姿态短缺口插值默认关闭，开启后默认最多 3 帧且不超过 100 ms。
+- `显示 → 姿态 → 连线设置` 中选两个点，添加骨架边或将左点到右点设为显示方向。默认取 `thorax` → `head`，没有对应点时可自选。`后处理设置` 中的熊蜂方向检查独立使用这两个含义，方向突变只做标记。圆形容器熊蜂预设使用上下两个装置及 0.7 NMS。姿态短缺口插值默认关闭，开启后由 `POSE_GAP_MS` 按缺失观测时长控制，默认 100 ms，使用管线帧率换算。
+- Edit 的姿态操作复用 `core/pose_edit.py`。框编辑、点位、补间与轨迹通过原有命令记录位移和点位来源。按名称逐点补间，保留缺失、遮挡及锁定状态。复杂选项复用 `pose.options` 控件发现。
 - 在 `文件 → 导入姿态` 选择分块的首个 `000000.npz`、三点 `predictions.csv` 或单视频 SLP，核对视频后创建独立 SQLite。导入不运行模型。只有上下各一只时才启用上下装置分配 ID。
 - `inference/model_adapters.py` 负责 Ultralytics Detection/Pose 权重及带元数据的 ONNX、TensorRT、TorchScript 导出，另支持指定 Torchvision Faster/Keypoint R-CNN 的 `.pth`。TensorRT 需要匹配的 GPU 和运行库。只打开可信模型。源码 Worker 的可选包目录为 `.worker-packages/`，媒体运行库目录独立。
 - `inference/sleap_bridge.py` 在当前 Worker 内执行 SLEAP-NN 单栈、双线性上采样、无 stem 的 U-Net 置信图模型。支持单实例、单独质心或质心与居中实例配对。两阶段模型使用同级目录 `centroid` 和 `centered_instance` 中同名的 `.ckpt`，各自附 `training_config.yaml`。可在模型详情打包为单个 `.arpose`，后续无需 YAML 和独立的 SLEAP 环境。

@@ -42,7 +42,7 @@ class SettingsRedesignTests(unittest.TestCase):
         selectors = list(dialog.editors)
         self.assertEqual(selectors[0], ('modules', 'dual_confidence'))
         self.assertEqual(selectors[1], ('parameters', 'MAIN_DET_CONF_THRESHOLD'))
-        key = ('parameters', 'POSE_GAP_FRAMES')
+        key = ('parameters', 'POSE_GAP_MS')
         dialog.editors[key][0].setValue(2)
         dialog.reference_editors[key].setValue(4)
         expected = dialog.effective_config()

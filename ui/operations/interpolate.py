@@ -392,7 +392,8 @@ class OperationsInterpolateMixin:
             else str(anchor.get('manual_track_name', '')).strip() for anchor in anchors))
         targets = [target for target in targets if target]
         dialog = QDialog(self)
-        dialog.setWindowTitle(tr('Delete interval'))
+        deleting_points = self.pose_panel.interp_mode in ('points','selected') and 'pose_json' in self.session.working_df
+        dialog.setWindowTitle(tr('Delete keypoints') if deleting_points else tr('Delete interval'))
         layout = QFormLayout(dialog)
         if scope is not None:
             scope_text = QLineEdit(ranges_to_text(scope[1]), comma_separated=True)
@@ -435,6 +436,8 @@ class OperationsInterpolateMixin:
             return
         tid = safe_int(target, None)
         if tid is not None and tid in self.all_track_ids():
+            if self.interpolate_pose(tid,ranges,remove=True):
+                return
             self.confirm_and_apply(EditCommand('delete', {'track_id': tid, 'ranges': ranges},
                 note=f'delete A–B interval {first}-{last}'), confirm=False)
         elif target and target in self.manual_track_name_set():
@@ -662,12 +665,104 @@ class OperationsInterpolateMixin:
             explicit,
         )
 
+    def interpolate_pose(self, tid, ranges, *, remove=False, explicit=None, scoped=False):
+        panel = self.pose_panel
+        if 'pose_json' not in self.session.working_df:
+            return False
+        rows = self.session.track_rows(tid, kept_only=True)
+        from core.pose import decode
+        from core.pose_edit import interpolate_nodes
+        if not any(decode(value) for value in rows.get('pose_json',())):
+            if panel.interp_mode in ('points','selected'):
+                self.statusBar().showMessage(tr('No eligible gaps or keypoints.'),6000)
+                return True
+            return False
+        mode = panel.interp_mode
+        if remove and mode not in ('selected','points'):
+            return False
+        points_only = mode in ('points','selected')
+        geometry = self.interpolation_geometry_by_frame(tid)
+        frames = sorted(geometry)
+        if not frames:
+            return True
+        explicit = explicit or {}
+        commands = []
+        filled = added = skipped = 0
+        for a,b in ranges:
+            start,end = a,b
+            if remove:
+                start,end = max(1,a-1),min(self.session.max_frame,b+1)
+            elif scoped:
+                left,right = bisect_right(frames,a)-1,bisect_left(frames,b)
+                if a==b:
+                    left,right = bisect_left(frames,a)-1,bisect_right(frames,b)
+                if left<0 or right>=len(frames):
+                    skipped+=1
+                    continue
+                start,end = frames[left],frames[right]
+            if end<=start:
+                continue
+            anchors = []
+            for f in (start,end):
+                box = self.interpolation_box_for_requested_frame(geometry,f,explicit.get(f))
+                if not box and points_only:
+                    box = geometry[frames[0]]
+                if box:
+                    anchors.append(dict(frame=f,**box))
+            if len(anchors)!=2:
+                skipped+=1
+                continue
+            span = rows[rows.frame.between(start,end)]
+            if span.frame.duplicated().any():
+                self.statusBar().showMessage(tr('Resolve duplicate IDs before interpolating.'),6000)
+                return True
+            replace = remove or panel.replace
+            lo,hi=(a,b) if remove else (max(a,start+1),min(b,end-1))
+            intervals = [(lo,hi)]
+            if not points_only and not replace:
+                for f in frames[bisect_left(frames,lo):bisect_right(frames,hi)]:
+                    anchors.append(dict(frame=f,**geometry[f]))
+            if not points_only:
+                added += max(0,hi-lo+1)-int(span.frame.between(lo,hi).sum())
+            params = dict(track_id=tid,anchors=sorted(anchors,key=lambda x:x['frame']),
+                          gap_ranges=intervals,pose_mode='points' if points_only else mode,
+                          override_existing=replace,pose_keys=panel.interp_keys)
+            if remove:
+                params['pose_action']='remove'
+            if mode!='box':
+                try:
+                    changes = interpolate_nodes(span[['frame','pose_json']].to_dict('records'),intervals,
+                                                panel.interp_keys,replace,action='remove' if remove else 'fill')
+                except ValueError as exc:
+                    self.statusBar().showMessage(tr(str(exc)),6000)
+                    return True
+                original = {r.frame:decode(r.pose_json) for r in span.itertuples()}
+                for f,value in changes.items():
+                    if points_only and f not in original:
+                        continue
+                    old = original.get(f,{}).get('nodes',{})
+                    filled += sum(n!=old.get(k) and n['origin']!='unset' for k,n in decode(value)['nodes'].items())
+            if lo<=hi:
+                commands.append(dict(op='interpolate',params=params))
+        if not commands or (not added and not filled and (not panel.replace or points_only)):
+            self.statusBar().showMessage(tr('No eligible gaps or keypoints.'),6000)
+            return True
+        cmd = (EditCommand('interpolate',commands[0]['params']) if len(commands)==1
+               else EditCommand('batch_edit',dict(commands=commands)))
+        label = tr('Remove points') if remove else (tr('Replace') if panel.replace else tr('Missing only'))
+        text = tr('{v0} · ID {v1} · {v2}\nNew boxes: {v3} · Points: {v4} · Skipped intervals: {v5}',
+                  v0=label,v1=tid,v2=ranges_to_text(ranges),v3=added,v4=filled,v5=skipped)
+        cmd.note = text
+        self.confirm_and_apply(cmd,preview_override=text,confirm=True,use_ui_scope=False)
+        return True
+
     def command_interpolate(self) -> None:
         from ui.preview_editing import editor
         if (preview := editor(self)) is not None:
             return preview.native_command('command_interpolate')
         if (scope := self.interpolation_range_draft()) is not None:
-            self.interpolate_selected_ranges(*scope)
+            if not self.interpolate_pose(*scope,scoped=True):
+                self.interpolate_selected_ranges(*scope)
             return
         fields = self.anchor_field_edits
         identities = {safe_int(values['id'].text().strip(),values['id'].text().strip())
@@ -675,6 +770,8 @@ class OperationsInterpolateMixin:
         if len(identities) == 1 and any(safe_int(values['frame'].text(),None) is None for values in fields.values()):
             track_id = safe_int(next(iter(identities)),None)
             if track_id is not None:
+                if self.interpolate_pose(track_id,[(self.session.min_frame,self.session.max_frame)]):
+                    return
                 anchors,gaps = self.session.interpolation_gap_plan(track_id,self.session.min_frame,self.session.max_frame)
                 if not gaps:
                     self.statusBar().showMessage(tr('ID {v0} has no bounded gaps to interpolate.', v0=(display_track_id(track_id))),5000)
@@ -712,6 +809,8 @@ class OperationsInterpolateMixin:
             int(self.anchor_a["frame"]): self.anchor_a,
             int(self.anchor_b["frame"]): self.anchor_b,
         }
+        if self.interpolate_pose(target_id,[(start_frame,end_frame)],explicit=explicit_by_frame):
+            return
         anchors, internal_gap_ranges = self.session.interpolation_gap_plan(
             target_id,
             start_frame,

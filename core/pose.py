@@ -95,8 +95,7 @@ def apply_pose(df, index, params):
     if not pose.get('nodes'):
         raise ValueError('Missing pose.')
     df.loc[index, 'pose_json'] = encode(pose)
-    if 'pose_review' in df:
-        df.loc[index, 'pose_review'] = 'manual'
+    df.loc[index, 'pose_review'] = 'manual'
 
 
 def edit_point(row, key, action, x, y, width, height, other_node=None):
@@ -127,7 +126,8 @@ def edit_point(row, key, action, x, y, width, height, other_node=None):
             p[field], other[field] = other[field], p[field]
         for item in (p, other):
             item.update(origin='manual', score=None)
-            item.pop('logit', None)
+            for field in ('logit','anchors','copied_from'):
+                item.pop(field, None)
     elif p.get('locked'):
         raise ValueError('Unlock the point first.')
     elif action=='move':
@@ -135,10 +135,8 @@ def edit_point(row, key, action, x, y, width, height, other_node=None):
             raise ValueError('Invalid keypoint operation.')
         dx,dy = x-p['x'],y-p['y']
         box = dict(x=float(row['x'])+dx,y=float(row['y'])+dy)
-        for item in nodes.values():
-            if item['x'] is not None:
-                item.update(x=item['x']+dx,y=item['y']+dy,origin='manual',score=None)
-                item.pop('logit', None)
+        from core.pose_edit import transform
+        return dict(box=box,**transform(row,box,'move',width,height))
     else:
         if action=='place':
             p.update(x=x,y=y,state='visible')
@@ -151,5 +149,6 @@ def edit_point(row, key, action, x, y, width, height, other_node=None):
         else:
             raise ValueError('Invalid keypoint operation.')
         p.update(origin='manual',score=None)
-        p.pop('logit', None)
+        for field in ('logit','anchors','copied_from'):
+            p.pop(field, None)
     return dict(box=box,pose_json=encode(pose))

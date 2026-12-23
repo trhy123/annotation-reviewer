@@ -212,6 +212,9 @@ class PreviewEditing:
                 if any(not math.isfinite(float(v)) for v in box.values()) or any(float(box[k]) <= 0 for k in ('w','h') if k in box):
                     raise ValueError('Box coordinates must be finite; width and height must be positive.')
                 params['box'] = box
+            if (op=='update_box' and 'pose_json' in df and
+                    df.loc[df.track_id.isin(ids),'pose_json'].astype('string').str.startswith('{',na=False).any()):
+                raise ValueError('Load the result before editing points.')
             if op == 'add':
                 params.update(track_id=ids[0] if ids else self.next_id(token), **{'class':w.add_class_combo.currentText()})
                 commands.append(EditCommand(op,params))
