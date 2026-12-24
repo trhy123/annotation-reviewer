@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 import re
 
-from PySide6.QtCore import Qt, QThread
+from PySide6.QtCore import Qt, QThread, QTimer
 from PySide6.QtWidgets import QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QTabWidget, QVBoxLayout, QWidget
 from app.i18n import tr
 from core.reviewer_core import parse_frame_ranges, ranges_to_text
@@ -19,7 +19,7 @@ def suggested_folder(path):
     index = 1
     while candidate.exists():
         index += 1
-        candidate = root.with_name(f'{root.name}_{index}')
+        candidate = root.with_name(f'{root.stem}_{index}.zip' if root.suffix.lower()=='.zip' else f'{root.name}_{index}')
     return candidate
 
 
@@ -57,11 +57,12 @@ class ScriptWorker(QThread):
 def show_script_dialog(window):
     if window.script_dialog is not None:
         window.script_dialog.raise_()
-        return
+        return window.script_dialog
     dialog = ScriptDialog(window)
     window.script_dialog = dialog
     dialog.finished.connect(lambda _: setattr(window, 'script_dialog', None))
-    dialog.open()
+    dialog.show()
+    return dialog
 
 
 class ScriptDialog(QDialog):
@@ -85,12 +86,12 @@ class ScriptDialog(QDialog):
         self.options = QFormLayout()
         layout.addLayout(self.options)
         line = QHBoxLayout()
-        self.destination = QLineEdit(str(suggested_folder(dest.with_name(dest.stem + '_script'))))
+        self.destination = QLineEdit(str(suggested_folder(dest.with_name(dest.stem + '_script.zip'))))
         line.addWidget(self.destination)
         browse = QPushButton(tr('Browse'))
         browse.clicked.connect(self._browse)
         line.addWidget(browse)
-        self.options.addRow(QLabel(tr('New folder:')), line)
+        self.options.addRow(QLabel(tr('New ZIP or folder:')), line)
         self.mode = QComboBox()
         self.mode.addItems(['Reviewed annotations', 'Replay edit commands', 'Replay saved changes'])
         self.options.addRow(QLabel(tr('Starting point:')), self.mode)
@@ -107,9 +108,8 @@ class ScriptDialog(QDialog):
         self.ids = QLineEdit()
         self.ids.setPlaceholderText(tr('All IDs, or enter IDs separated by commas'))
         choose = QPushButton(tr('Use selection'))
-        selected = ','.join(map(str, sorted(window.selected_track_ids)))
-        choose.setEnabled(bool(selected))
-        choose.clicked.connect(lambda: self.ids.setText(selected))
+        self.choose_selected = choose
+        choose.clicked.connect(lambda: self.ids.setText(','.join(map(str, sorted(window.selected_track_ids)))))
         line = QHBoxLayout()
         line.addWidget(self.ids)
         line.addWidget(choose)
@@ -162,11 +162,33 @@ class ScriptDialog(QDialog):
         layout.addLayout(buttons)
         self.tabs.currentChanged.connect(self._tab_changed)
         self.tabs.setCurrentIndex(1 if session.working_df.empty else 0)
-        self.tabs.setTabEnabled(0, not session.working_df.empty)
+        self._session = session
+        self._project = project
+        self._watch = QTimer(self, interval=350)
+        self._watch.timeout.connect(self._refresh_export)
+        self._watch.start()
+        self._refresh_export()
         install_dialog_help(self)
         self.resize(600, self.sizeHint().height())
         if self.tabs.currentIndex():
             self._fit_replay()
+
+    def _refresh_export(self):
+        if self.worker:
+            return
+        session = self.parent().session
+        project = session.last_saved_path or session.annotation_path or session.video_path or Path.home() / 'annotations'
+        if session is not self._session or project != self._project:
+            self._session, self._project = session, project
+            dest = Path(project).absolute()
+            self.destination.setText(str(suggested_folder(dest.with_name(dest.stem + '_script.zip'))))
+            self.ranges.setText(ranges_to_text(session.analysis_ranges() or [(1, session.max_frame)]))
+            self.ids.clear()
+            self.classes.clear()
+        self.choose_selected.setEnabled(bool(self.parent().selected_track_ids))
+        enabled = not session.working_df.empty
+        self.form.setEnabled(enabled)
+        self.export_btn.setEnabled(enabled)
 
     def _tab_changed(self, index):
         self.export_btn.setVisible(index == 0)
@@ -186,25 +208,28 @@ class ScriptDialog(QDialog):
         if self.mode.currentIndex() == 2:
             self.hint.setText(tr('Check changes between SQLite saves. Unsaved edits enter the analysis only. Earlier positions may be included.'))
         elif self.mode.currentIndex() == 1:
-            self.hint.setText(tr('Replay available box and ID edits separately. Earlier positions may be included. Missing steps are reported.'))
+            self.hint.setText(tr('Replay recorded box, keypoint and ID edits. Missing steps are reported.'))
         else:
             self.hint.setText(tr('Uses current annotations, including unsaved edits. Finish any active tool first.'))
 
     def _browse(self):
         path = Path(self.destination.text())
-        folder = QFileDialog.getExistingDirectory(self, tr('Choose parent folder'), str(path.parent))
-        if folder:
-            self.destination.setText(str(suggested_folder(Path(folder) / (path.name or 'analysis_script'))))
+        name, _ = QFileDialog.getSaveFileName(self, tr('Export'), str(path), 'ZIP (*.zip)')
+        if name:
+            self.destination.setText(str(suggested_folder(Path(name))))
 
     def _start(self):
         if self.worker is not None:
+            return
+        if self.parent().session is not self._session or self.parent().session.working_df.empty:
+            self._refresh_export()
             return
         def items(text):
             return [s.strip() for s in re.split('[,，]', text) if s.strip()]
         try:
             path = Path(self.destination.text().strip()).expanduser()
             if not path.is_absolute() or path.exists():
-                raise ValueError(tr('Choose a new folder with an absolute path.'))
+                raise ValueError(tr('Choose a new ZIP or folder with an absolute path.'))
             w = self.parent()
             text = self.ranges.text().strip()
             if not re.fullmatch(r'\d+(?:\s*-\s*\d+)?(?:\s*[,，]\s*\d+(?:\s*-\s*\d+)?)*', text) or any(
@@ -238,7 +263,7 @@ class ScriptDialog(QDialog):
 
     def _busy(self, busy):
         self.tabs.setEnabled(not busy)
-        self.export_btn.setEnabled(not busy)
+        self.export_btn.setEnabled(not busy and not self.parent().session.working_df.empty)
         self.cancel_btn.setText(tr('Cancel') if busy or not self.tabs.currentIndex() else tr('Close'))
 
     def _done(self):
@@ -289,7 +314,11 @@ class ScriptDialog(QDialog):
 
     def reject(self):
         if self.worker is not None:
-            self.worker.requestInterruption()
+            from PySide6.QtCore import QProcess
+            if isinstance(self.worker, QProcess):
+                self.worker.kill()
+            else:
+                self.worker.requestInterruption()
             self.status.setText(tr('Cancelling…'))
             return
         self.replay.stop()

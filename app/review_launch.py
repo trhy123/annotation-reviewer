@@ -47,6 +47,9 @@ def launch_args(argv):
     parser.add_argument('--start','--start-frame',dest='start',type=int)
     parser.add_argument('--end','--end-frame',dest='end',type=int)
     parser.add_argument('--ids')
+    parser.add_argument('--replay', type=Path)
+    parser.add_argument('--replay-step', type=int)
+    parser.add_argument('--replay-play', action='store_true')
     args,_=parser.parse_known_intermixed_args(argv)
     from core.reviewer_core import VIDEO_EXTENSIONS
     for path in args.files:
@@ -55,12 +58,19 @@ def launch_args(argv):
         setattr(args,kind,path)
     targeted=args.review or any(value is not None for value in (args.start,args.end,args.ids))
     sources=('annotation','video','manual_track','raw_cache')
+    if args.replay is not None:
+        if targeted or args.review_queue or args.boutlist or args.review_index or any(getattr(args,n) for n in sources):
+            raise ValueError('Use --replay separately from project or review options.')
+        if args.replay_step is not None and args.replay_step < 0:
+            raise ValueError('--replay-step must be non-negative.')
+    elif args.replay_step is not None or args.replay_play:
+        raise ValueError('Specify --replay for playback options.')
     if args.review_queue is not None and (targeted or any(getattr(args,name) is not None for name in sources)):
         raise ValueError('Use either --review-queue or individual files and target options.')
     if targeted and args.annotation is None:raise ValueError('Review navigation requires an annotation file.')
     args.review=targeted
     base=Path(os.environ.get('ANNOTATION_REVIEWER_LAUNCH_CWD') or Path.cwd())
-    for name in (*sources,'review_queue','boutlist'):
+    for name in (*sources,'review_queue','boutlist','replay'):
         path=getattr(args,name)
         if path is not None:
             path=path.expanduser()
@@ -71,6 +81,13 @@ def launch_args(argv):
 def install(window, argv):
     try:
         args=launch_args(argv)
+        if args.replay is not None:
+            from ui.script_dialog import show_script_dialog
+            dialog = show_script_dialog(window)
+            dialog.tabs.setCurrentIndex(1)
+            dialog.replay.path.setText(str(args.replay))
+            dialog.replay.open_package(step=args.replay_step or 0, play=args.replay_play)
+            return dialog
         if args.review:
             from core.review_queue import normalize_target
             from ui.review_queue import open_review_queue as attach

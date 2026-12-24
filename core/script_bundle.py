@@ -193,6 +193,22 @@ class ScriptSnapshot:
             check()
             if destination.exists():
                 raise FileExistsError(destination)
+            if destination.suffix.lower() == '.zip':
+                from zipfile import ZipFile, ZIP_DEFLATED
+                archive = root.with_suffix('.zip')
+                with ZipFile(archive, 'x', compression=ZIP_DEFLATED, compresslevel=1) as output:
+                    for file in sorted(root.rglob('*')):
+                        if file.is_file():
+                            check()
+                            with file.open('rb') as source, output.open(file.relative_to(root).as_posix(), 'w',
+                                    force_zip64=file.stat().st_size >= 2**31) as target:
+                                for block in iter(lambda: source.read(1024 * 1024), b''):
+                                    check()
+                                    target.write(block)
+                check()
+                root = archive
+            if destination.exists():
+                raise FileExistsError(destination)
             root.rename(destination)
         return report
 

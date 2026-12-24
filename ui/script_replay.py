@@ -2,8 +2,8 @@
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QThread, QTimer, Qt, QRectF
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import QProcess, QThread, QTimer, Qt, QRectF
+from PySide6.QtGui import QImage, QColor, QPainter, QPen
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QSpinBox, QVBoxLayout, QWidget
 
 from app.i18n import tr
@@ -125,13 +125,18 @@ class ReplayPanel(QWidget):
         row = QHBoxLayout()
         layout.addLayout(row)
         self.path = QLineEdit()
-        self.path.setPlaceholderText(tr('Folder containing manifest.json'))
+        self.path.setPlaceholderText(tr('ZIP or folder containing manifest.json'))
         row.addWidget(self.path)
         self.browse = QPushButton(tr('Browse'))
         self.browse.clicked.connect(self.choose)
         self.load = QPushButton(tr('Import'))
         self.load.clicked.connect(self.open_package)
-        for btn in (self.browse, self.load):
+        self.folder_btn = QPushButton(tr('Folder'))
+        self.folder_btn.clicked.connect(self.choose_folder)
+        self.video = QPushButton(tr('Export comparison'))
+        self.video.setEnabled(False)
+        self.video.clicked.connect(self.choose_video)
+        for btn in (self.browse, self.folder_btn, self.load, self.video):
             row.addWidget(btn)
         row = QHBoxLayout()
         layout.addLayout(row)
@@ -175,7 +180,62 @@ class ReplayPanel(QWidget):
         self.info.setTextFormat(Qt.PlainText)
         layout.addWidget(self.info)
 
+    def choose_video(self):
+        path, _ = QFileDialog.getSaveFileName(self, tr('Export comparison'), 'comparison.mp4', 'MP4 (*.mp4)')
+        if path:
+            self.export_comparison(Path(path))
+
+    def export_comparison(self, path):
+        from media.decoding import resolve_ffmpeg_executable
+        ffmpeg = resolve_ffmpeg_executable(self.dialog.parent().settings.value('export/ffmpeg_path', 'ffmpeg'))
+        if not ffmpeg or path.exists():
+            self.dialog.status.setText(tr('Choose a new filename.') if path.exists() else tr('FFmpeg not found.'))
+            return
+        self.stop()
+        original = self.step.value(), self.frame.value()
+        size = self.canvas.size()
+        encoder = self.dialog.worker = QProcess(self)
+        self.dialog._busy(True)
+        tick = QTimer(encoder, interval=25)
+        index = 0
+
+        def send():
+            nonlocal index
+            if encoder.bytesToWrite() > size.width()*size.height()*4:
+                return
+            self.step.setValue(index)
+            image = self.canvas.grab().toImage().scaled(size).convertToFormat(QImage.Format_RGB32)
+            encoder.write(bytes(image.constBits()))
+            self.dialog.status.setText(f'{index} / {len(self.model.steps)}')
+            index += 1
+            if index > len(self.model.steps):
+                tick.stop()
+                encoder.closeWriteChannel()
+
+        def done(code):
+            tick.stop()
+            self.dialog.worker = None
+            self.dialog._busy(False)
+            self.step.setValue(original[0])
+            self.frame.setValue(original[1])
+            message = bytes(encoder.readAllStandardError()).decode('utf8','replace')
+            self.dialog.status.setText((message[-400:] or encoder.errorString()) if code else str(path))
+            encoder.deleteLater()
+
+        tick.timeout.connect(send)
+        encoder.started.connect(lambda: tick.start())
+        encoder.errorOccurred.connect(lambda e: done(1) if e==QProcess.FailedToStart else None)
+        encoder.finished.connect(done)
+        encoder.start(str(ffmpeg), ['-v','error','-n','-f','rawvideo','-pix_fmt','bgra','-s',
+            f'{size.width()}x{size.height()}','-r','1','-i','pipe:0','-vf','pad=ceil(iw/2)*2:ceil(ih/2)*2',
+            '-c:v','libx264','-pix_fmt','yuv420p','-r','25',str(path)])
+
     def choose(self):
+        path, _ = QFileDialog.getOpenFileName(self, tr('Import'), self.path.text(), 'ZIP (*.zip)')
+        if path:
+            self.path.setText(path)
+
+    def choose_folder(self):
         value = QFileDialog.getExistingDirectory(self, tr('Import'), self.path.text())
         if value:
             self.path.setText(value)
@@ -185,7 +245,7 @@ class ReplayPanel(QWidget):
         if value:
             self.baseline.setText(value)
 
-    def open_package(self):
+    def open_package(self, *, step=0, play=False):
         if self.dialog.worker or not self.path.text().strip():
             return
         self.stop()
@@ -196,6 +256,7 @@ class ReplayPanel(QWidget):
         self.info.clear()
         base = self.baseline.text().strip()
         job = LoadReplay(self, Path(self.path.text().strip()).expanduser(), Path(base) if base else None)
+        job.step, job.play = step, play
         self.dialog.worker = job
         job.finished.connect(self.loaded)
         self.dialog._busy(True)
@@ -216,6 +277,7 @@ class ReplayPanel(QWidget):
             return
         m = self.model = job.result
         self.buttons.setEnabled(True)
+        self.video.setEnabled(bool(m.steps))
         self.frame.setRange(min(m.frames), max(m.frames))
         self.step.setRange(0, len(m.steps))
         self.step.setValue(0)
@@ -238,7 +300,14 @@ class ReplayPanel(QWidget):
         self.summary.setText(' · '.join(details))
         self.dialog.status.setText(tr('Checksums matched. Earlier state on the left, later state on the right.')
                                    if m.steps else tr('Checksums matched. Browse the saved frames.'))
-        self.jump(0)
+        if job.step > len(m.steps):
+            self.dialog.status.setText(tr('Replay step out of range.'))
+            self.jump(0)
+            return
+        self.step.setValue(job.step)
+        self.jump(job.step)
+        if job.play and self.next.isEnabled():
+            self.toggle()
 
     def jump(self, value):
         m = self.model

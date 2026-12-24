@@ -10,8 +10,16 @@ from examples.analysis_example.utils.readers import _metadata_sqlite
 
 class Replay:
     def __init__(self, folder, check=lambda: None, *, baseline=None):
-        root = Path(folder).resolve(strict=True)
-        self.folder = root
+        self.folder = Path(folder).resolve(strict=True)
+        if self.folder.is_file() and self.folder.suffix.lower() == '.zip':
+            from tempfile import TemporaryDirectory
+            from zipfile import ZipFile
+            with ZipFile(self.folder) as archive, TemporaryDirectory() as tmp:
+                self._load(Path(tmp).resolve(), check, baseline, archive)
+        else:
+            self._load(self.folder, check, baseline)
+
+    def _load(self, root, check, baseline, archive=None):
 
         def local(name):
             path = (root / name).resolve(strict=True)
@@ -22,11 +30,39 @@ class Replay:
         def data(name):
             return json.loads(local(name).read_text(encoding='utf8'))
 
-        manifest = data('manifest.json')
-        for prefix, files in [('', manifest['inputs']), ('reference_results/', manifest['reference'])]:
+        if archive:
+            # Read by name and write only fixed data paths. Never extract supplied paths or scripts.
+            import hashlib
+            entries = archive.namelist()
+            manifests = [n for n in entries if n == 'manifest.json' or n.endswith('/manifest.json')]
+            if len(manifests) != 1 or len(entries) != len(set(entries)):
+                raise ValueError('Expected one unambiguous Script package.')
+            prefix = manifests[0][:-len('manifest.json')]
+            manifest = json.loads(archive.read(manifests[0]))
+            needed = {'analysis_config.json', 'inputs/history.json', 'inputs/reviewed.sqlite',
+                      'reference_results/quality.json'}
+        else:
+            manifest = data('manifest.json')
+        for subdir, files in [('', manifest['inputs']), ('reference_results/', manifest['reference'])]:
             for name, expected in files.items():
                 check()
-                if digest(local(prefix + name)) != expected:
+                entry = subdir + name
+                if archive:
+                    from contextlib import nullcontext
+                    target = root / entry
+                    if entry in needed:
+                        target.parent.mkdir(exist_ok=True)
+                    sha = hashlib.sha256()
+                    with archive.open(prefix + entry) as src, (target.open('xb') if entry in needed else nullcontext()) as dest:
+                        for block in iter(lambda: src.read(1024 * 1024), b''):
+                            check()
+                            sha.update(block)
+                            if dest:
+                                dest.write(block)
+                    actual = sha.hexdigest()
+                else:
+                    actual = digest(local(entry))
+                if actual != expected:
                     raise ValueError('Package file changed: ' + name)
         required = {'analysis_config.json', 'inputs/reviewed.sqlite'}
         config = data('analysis_config.json')

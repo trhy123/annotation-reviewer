@@ -395,6 +395,37 @@ class ScriptWindowTests(unittest.TestCase):
             self.assertEqual(list(Path(tmp).iterdir()), [])
             dlg.reject()
 
+    def test_zip_and_startup_replay(self):
+        from app.review_launch import launch_args, install
+        from core.script_replay import Replay
+        import zipfile
+        with self.assertRaises(ValueError):
+            launch_args(['--replay-play'])
+        with self.assertRaises(ValueError):
+            launch_args(['--replay','r.zip','--video','clip.mp4'])
+        w = self.w
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder) / 'test.zip'
+            w.script_btn.click()
+            d = w.script_dialog
+            self.assertFalse(d.isModal())
+            self.assertTrue(d.destination.text().endswith('.zip'))
+            d.destination.setText(str(package))
+            d.mode.setCurrentIndex(1)
+            d.export_btn.click()
+            self.wait(lambda: d.worker is None)
+            self.assertTrue(zipfile.is_zipfile(package), d.status.text())
+            self.assertEqual(Replay(package).frames, sorted(w.session.working_df.frame.unique()))
+            d.reject()
+            d = install(w, ['--replay',str(package),'--replay-step','0'])
+            self.wait(lambda: d.worker is None)
+            self.assertIsNotNone(d.replay.model,d.status.text())
+            d.reject()
+            with zipfile.ZipFile(package, 'a') as z:
+                z.writestr('other/manifest.json', '{}')
+            with self.assertRaises(ValueError):
+                Replay(package)
+
     def test_default_button_and_invalid_ranges(self):
         w = self.w
         with tempfile.TemporaryDirectory() as folder:
@@ -403,6 +434,7 @@ class ScriptWindowTests(unittest.TestCase):
             w.script_btn.click()
             dialog = w.script_dialog
             self.assertEqual(dialog.ranges.text(), '1-100')
+            dialog.destination.setText(str(Path(folder) / 'session_script'))
             dialog.ranges.setText('1-999')
             dialog.export_btn.click()
             self.assertIsNone(dialog.worker)
