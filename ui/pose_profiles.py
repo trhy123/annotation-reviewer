@@ -16,6 +16,18 @@ def model_id(metadata):
     return raw.get('pose_model_id') or model.get('pose_model_id') or model.get('sha256')
 
 
+def profile_key(metadata):
+    key = model_id(metadata)
+    if key:
+        return 'pose_profiles/' + key
+    # External annotations do not necessarily have a model fingerprint.
+    source = metadata.get('pose_import') or (metadata.get('raw_metadata') or {}).get('pose_import')
+    if source:
+        from urllib.parse import quote
+        return 'pose_profiles/imports/' + quote(str(source), safe='')
+    return None
+
+
 def separate_projects(project, metadata):
     # Save As can retain a common source fingerprint. Windows short paths may alias the same project.
     current, source = project.get('raw_cache'), metadata.get('raw_cache')
@@ -32,9 +44,9 @@ def profiles_for(window, metadata):
         metadata = project
     if metadata.get('pose_profiles') is not None:
         return metadata['pose_profiles']
-    key = model_id(metadata)
+    key = profile_key(metadata)
     if key:
-        saved = window.settings.value('pose_profiles/' + key, '{}')
+        saved = window.settings.value(key, '{}')
         try:
             return validate_profiles(json.loads(saved))
         except (ValueError, TypeError):
@@ -51,7 +63,7 @@ class PointNamesDialog(QDialog):
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle(tr('Keypoint definitions'))
         metadata = panel.w.inference_ui.model_info if model else panel.w.session.metadata
-        self.model_key = model_id(metadata)
+        self.model_key = profile_key(metadata)
         self.original = profiles_for(panel.w, metadata)
         layout = QVBoxLayout(self)
         hint = QLabel(tr('Model keys stay unchanged. Use head, thorax and abdomen for the bumblebee preset, or name any other body parts. Display names can be in any language.'))
@@ -83,6 +95,7 @@ class PointNamesDialog(QDialog):
                 fields.append((name, first, second))
         layout.addWidget(self.table)
         scope = QLabel(tr('Applies to new runs of this model.') if model else
+                       tr('Saves point definitions for this project and its source in settings.ini. Replay raw predictions to recalculate filters and checks.') if self.model_key else
                        tr('Updates this project. Replay raw predictions to recalculate filters and checks.'))
         scope.setWordWrap(True)
         layout.addWidget(scope)
@@ -125,11 +138,9 @@ class PointNamesDialog(QDialog):
             self.error.setText(tr(str(exc)))
             return
         if self.model:
-            if self.model_key != model_id(w.inference_ui.model_info):
+            if self.model_key != profile_key(w.inference_ui.model_info):
                 self.error.setText(tr('The model changed. Reopen keypoint definitions.'))
                 return
-            w.settings.setValue('pose_profiles/' + self.model_key, encode(mapping))
-            w.settings.sync()
         elif mapping != self.original:
             if self.revision != w.reviewer_api.revision() or w.annotation_commit_busy():
                 self.error.setText(tr('The project changed. Read state again.'))
@@ -140,6 +151,9 @@ class PointNamesDialog(QDialog):
             if w.inference_ui.lab.active():
                 w.inference_ui.lab.cancel()
                 w.inference_ui.lab.config_changed()
+        if self.model_key and (self.model or mapping != self.original):
+            w.settings.setValue(self.model_key, encode(mapping))
+            w.settings.sync()
         self.panel.refresh()
         w.region_panel.refresh_anchors()
         w.canvas.update()

@@ -364,7 +364,7 @@ WINDOW_HELP = {
     'file_video_edit': 'Current video source path.',
     'file_annotation_edit': 'Current annotation database path. Legacy CSV can also be imported. Saving to a new file does not change the video source.',
     'file_annotation_info_label': 'Counts describe the selected saved annotation file. Pending edits and embedded raw detections are excluded. Statistics are read when the File page is shown and refreshed after the disk file changes.',
-    'file_manual_edit': 'Imported manual trajectory source path.',
+    'file_import_edit': 'Read-only external annotation source.',
     'file_demo_edit': 'Preview/demo video source path when configured.',
     'export_btn': 'Confirm time range, picture range and encoding in a non-modal Export settings window, then select the output video file.',
     'hud_items_button': 'Choose which overlays appear in Display and edit their text templates.',

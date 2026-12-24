@@ -1,7 +1,7 @@
 """Pose overlay and single-instance edits through the normal Reviewer command path."""
 import json
 from pathlib import Path
-from PySide6.QtCore import QEvent, Qt, QPointF, QProcess
+from PySide6.QtCore import QEvent, Qt, QPointF, QProcess, QSignalBlocker
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QFileDialog, QGridLayout, QHBoxLayout, QSizePolicy, QWidget
 from app.i18n import tr
@@ -20,11 +20,13 @@ from ui.pose_edit import PoseEditMixin
 
 
 class PosePanel(PoseEditMixin, QWidget):
+    display_flags = ('points', 'edges', 'arrow', 'names', 'scores')
+
     def __init__(self, window):
         super().__init__()
         self.w = window
         self.reset_edit_options()
-        self.drag = None
+        self.drag = self.drag_xy = None
         self.styles = {}
         self.point_roles = {}
         self.highlight = None
@@ -34,7 +36,8 @@ class PosePanel(PoseEditMixin, QWidget):
         layout = QGridLayout(self)
         layout.setContentsMargins(4, 3, 4, 3)
         layout.setSpacing(3)
-        layout.setAlignment(Qt.AlignTop)
+        for index in range(3):
+            layout.setRowStretch(index,1)
         self.points = QCheckBox(tr('Keypoints'))
         self.edges = QCheckBox(tr('Skeleton'))
         self.arrow = QCheckBox(tr('Direction'))
@@ -42,20 +45,25 @@ class PosePanel(PoseEditMixin, QWidget):
         self.arrow_btn = CompactTextButton(tr('Arrow style'))
         self.arrow_btn.clicked.connect(self.edit_arrow)
         window.pose_display_layout.addWidget(self.arrow_btn, 2, 2)
-        self.definitions = CompactTextButton(tr('Keypoint setup'))
+        self.definitions = CompactTextButton(tr('Keypoint definitions'))
         self.definitions.clicked.connect(self.open_definitions)
         window.pose_display_layout.addWidget(self.definitions, 2, 0)
-        self.links = CompactTextButton(tr('Connections'))
+        self.links = CompactTextButton(tr('Skeleton and direction'))
         self.links.clicked.connect(self.open_links)
         window.pose_display_layout.addWidget(self.links, 2, 1)
         self.names = QCheckBox(tr('Point names'))
         self.scores = QCheckBox(tr('Point scores'))
-        for i, name in enumerate(('points','edges','arrow','names','scores')):
+        for i, name in enumerate(self.display_flags):
             check = getattr(self,name)
             key = 'pose_display/'+name
             check.setChecked(window.settings.value(key,i<3,type=bool))
             check.toggled.connect(lambda checked,k=key: self.set_display(k,checked))
             window.pose_display_layout.addWidget(check, i // 3, i % 3)
+        missing = {k: v for k, v in self.display_settings().items() if not window.settings.contains(k)}
+        if missing:
+            for key, value in missing.items():
+                window.settings.setValue(key, value)
+            window.settings.sync()
         self.instance = QComboBox()
         self.node = QComboBox()
         self.node.setProperty('translateChoices', False)
@@ -64,7 +72,7 @@ class PosePanel(PoseEditMixin, QWidget):
         self.move.toggled.connect(lambda checked: self.edit.setChecked(True) if checked else None)
         self.edit.toggled.connect(lambda checked: self.move.setChecked(False) if not checked else None)
         self.edit.toggled.connect(self.end_copy_group)
-        self.edit.setToolTip(tr('Pause playback. Drag a point, or select its name and click to place it.'))
+        self.edit.setToolTip(tr('Drag a point to move it. Select a missing point by name, then click to place it.'))
         self.move.setToolTip(tr('Move the box and all its points together. Locked points prevent the move.'))
         self.swap = CompactTextButton(tr('Swap points'))
         self.swap.setToolTip(tr('Swap two points on this instance. Skeleton links stay fixed.'))
@@ -81,7 +89,7 @@ class PosePanel(PoseEditMixin, QWidget):
         self.node.setPlaceholderText(tr('Keypoint'))
         selection = QHBoxLayout()
         self.add = CompactTextButton(tr('Add / copy'))
-        self.add.clicked.connect(lambda:self.options('add'))
+        self.add.clicked.connect(self.options)
         selection.addWidget(self.add)
         selection.addWidget(self.instance, 6)
         selection.addWidget(self.node, 5)
@@ -91,8 +99,7 @@ class PosePanel(PoseEditMixin, QWidget):
         for i, button in enumerate((self.swap, self.remove, self.occlude, self.restore, self.lock)):
             layout.addWidget(button, 1, i)
             button.clicked.connect(lambda checked=False,b=button:self.change(b))
-        self.load = CompactTextButton(tr('Import poses'))
-        self.load.clicked.connect(self.open_import)
+        self.external_db = self.external_source = self.external_path = None
         self.issue = QComboBox()
         for key,label in [('','All pose flags'),('missing_point','Missing point'),('short_axis','Short axis'),
                           ('turn','Abrupt turn'),('multiple','Multiple candidates'),('reselected','Reselected'),
@@ -112,6 +119,8 @@ class PosePanel(PoseEditMixin, QWidget):
         self.setToolTip(tr('Pause to drag points. Display controls are in Display → Pose.'))
         self.instance.currentIndexChanged.connect(self.select_instance)
         self.node.currentIndexChanged.connect(self.describe)
+        self.node.currentIndexChanged.connect(self.node_selected)
+        self.move.toggled.connect(self.node_selected)
         window.canvas.installEventFilter(self)
 
     def profiles(self):
@@ -146,7 +155,7 @@ class PosePanel(PoseEditMixin, QWidget):
     def open_definitions(self, checked=False, *, model=False):
         names = self.w.inference_ui.model_info.get('pose_names', {}) if model else self.project_names()
         if not names:
-            self.w.statusBar().showMessage(tr('Open a pose result or use File → Import poses.'), 5000)
+            self.w.statusBar().showMessage(tr('Open a pose result or use File → Import.'), 5000)
             return
         self.names_dialog = PointNamesDialog(self, names, model=model)
         self.names_dialog.open()
@@ -180,9 +189,26 @@ class PosePanel(PoseEditMixin, QWidget):
                 return
         self.w.statusBar().showMessage(tr('Choose a frame with at least two named points.'), 5000)
 
+    def display_settings(self):
+        values = {'pose_display/'+name:int(getattr(self,name).isChecked()) for name in self.display_flags}
+        values.update({'pose_display/direction/'+k:v for k,v in self.arrow_style.items()})
+        return values
+
+    def restore_display(self, settings):
+        for i,name in enumerate(self.display_flags):
+            check = getattr(self,name)
+            with QSignalBlocker(check):
+                check.setChecked(settings.value('pose_display/'+name,i<3,type=bool))
+        self.arrow_style = direction_style(settings)
+
     def set_display(self, key, checked):
-        self.w.settings.setValue(key,checked)
+        self.w.settings.setValue(key,int(checked))
+        self.sync_display_defaults()
         self.w.canvas.update()
+
+    def sync_display_defaults(self):
+        self.w.settings.sync()
+        self.w.schedule_settings_dirty_state()
 
     def ensure_styles(self, names):
         for name in names:
@@ -209,7 +235,7 @@ class PosePanel(PoseEditMixin, QWidget):
 
         def save():
             self.arrow_style = direction_style(self.w.settings, dialog.style_values)
-            self.w.settings.sync()
+            self.sync_display_defaults()
             self.w.canvas.update()
         dialog.accepted.connect(save)
         dialog.open()
@@ -249,17 +275,32 @@ class PosePanel(PoseEditMixin, QWidget):
         return ((lab and lab.active()) or getattr(self.w,'_raw_preview_cache',None)
                 or getattr(self.w,'temporary_inference_rows_by_frame', None))
 
-    def open_import(self):
+    def detach(self):
+        if self.external_db is not None:
+            self.external_db.close()
+        self.external_db = self.external_source = self.external_path = None
+
+    def attach(self, source, output):
+        import sqlite3
+        db = sqlite3.connect(Path(output).resolve().as_uri() + '?mode=ro', uri=True)
+        if self.w.manual_track_path:
+            self.w.close_current_manual_track()
+        self.detach()
+        self.external_db, self.external_source, self.external_path = db, Path(source), Path(output)
+        self.w.update_file_panel()
+        self.w.canvas.update()
+
+    def open_import(self, source=None):
         if not hasattr(self, 'import_dialog'):
             dialog = self.import_dialog = QDialog(self.w)
-            dialog.setWindowTitle(tr('Import poses'))
+            dialog.setWindowTitle(tr('Import annotations'))
             grid = QGridLayout(dialog)
-            prompt = QLabel(tr('Import results for the open video into a new SQLite file.'))
+            prompt = QLabel(tr('Read-only overlay. Pose data is converted to a separate SQLite file.'))
             prompt.setWordWrap(True)
             grid.addWidget(prompt, 0, 0, 1, 2)
             self.source = QLineEdit()
             self.output = QLineEdit()
-            self.source.setPlaceholderText(tr('Select 000000.npz, predictions.csv or SLP'))
+            self.source.setPlaceholderText(tr('Select a Tracker file, 000000.npz, predictions.csv or SLP'))
             self.output.setPlaceholderText(tr('Create a new result'))
             self.pick_source = CompactTextButton(tr('Select'))
             self.pick_output = CompactTextButton(tr('Save as'))
@@ -269,27 +310,38 @@ class PosePanel(PoseEditMixin, QWidget):
             grid.addWidget(self.pick_source, 1, 1)
             grid.addWidget(self.output, 2, 0)
             grid.addWidget(self.pick_output, 2, 1)
-            self.arenas = QCheckBox(tr('Upper / lower IDs'))
-            self.arenas.setToolTip(tr('For two separate arenas, assign IDs by image half.'))
+            self.source.textChanged.connect(self.source_changed)
             self.convert = CompactTextButton(tr('Import'))
             self.convert.clicked.connect(self.import_poses)
             self.report = QLabel()
             self.report.setWordWrap(True)
             self.report.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            grid.addWidget(self.arenas, 3, 0)
             grid.addWidget(self.convert, 3, 1)
             grid.addWidget(self.report, 4, 0, 1, 2)
             dialog.resize(480, dialog.sizeHint().height())
         if self.convert.isEnabled():
             self.report.setText('')
+            path = source or self.external_source or self.w.manual_track_path
+            if path:
+                self.source.setText(str(path))
         self.import_dialog.open()
 
+    def source_changed(self, text):
+        import csv
+        path = Path(text.strip())
+        pose = path.suffix.lower() in ('.npz', '.slp')
+        if path.suffix.lower() == '.csv' and path.is_file():
+            with path.open(encoding='utf-8-sig',errors='replace') as stream:
+                pose = {'frame0','head_x','thorax_x','abdomen_x'} <= set(next(csv.reader(stream), []))
+        self.output.setEnabled(pose)
+        self.pick_output.setEnabled(pose)
+        self.output.setText(str(path.with_suffix('.sqlite')) if pose else '')
+
     def choose_source(self):
-        source, _ = QFileDialog.getOpenFileName(self.import_dialog, tr('Import poses'), self.source.text(),
-                                                'Pose (*.npz *.csv *.slp)')
+        source, _ = QFileDialog.getOpenFileName(self.import_dialog, tr('Import annotations'), self.source.text(),
+                                                'Annotations (*.trk *.txt *.tsv *.npz *.csv *.slp);;Tracker (*.trk *.csv *.txt *.tsv);;Pose (*.npz *.csv *.slp)')
         if source:
             self.source.setText(source)
-            self.output.setText(str(Path(source).with_suffix('.sqlite')))
 
     def choose_output(self):
         output, _ = QFileDialog.getSaveFileName(self.import_dialog, tr('Create a new result'),
@@ -299,14 +351,23 @@ class PosePanel(PoseEditMixin, QWidget):
 
     def import_poses(self):
         video = self.w.session.video_path
+        if not self.output.isEnabled():
+            path = Path(self.source.text().strip())
+            if path.is_file() and path.suffix.lower() in ('.trk', '.csv', '.tsv', '.txt'):
+                self.import_dialog.accept()
+                self.w.remember_dir("paths/last_trk_dir", str(path))
+                self.w.open_manual_track_with_metadata_dialog(path)
+            else:
+                self.report.setText(self.source.placeholderText())
+            return
         if not video or not Path(video).is_file():
             self.report.setText(tr('Open a video first.'))
             return
         source, output = self.source.text().strip(), self.output.text().strip()
         if not Path(source).is_file():
-            self.report.setText(tr('Select 000000.npz, predictions.csv or SLP'))
+            self.report.setText(tr('Select a Tracker file, 000000.npz, predictions.csv or SLP'))
             return
-        if Path(output).exists():
+        if not output or Path(output).suffix.lower() != '.sqlite' or Path(output).exists():
             self.report.setText(tr('Choose a new filename.'))
             return
         try:
@@ -315,6 +376,9 @@ class PosePanel(PoseEditMixin, QWidget):
             self.report.setText(str(exc))
             return
         proc = QProcess(self)
+        session = self.w.session
+        for control in (self.source,self.output,self.pick_output,self.pick_source):
+            control.setEnabled(False)
         self.convert.setEnabled(False)
         self.report.setText(tr('Importing poses…'))
         from ui.reviewer_workflows import job_start, job_end
@@ -323,17 +387,21 @@ class PosePanel(PoseEditMixin, QWidget):
             if not code and Path(output).is_file():
                 job_end(self.w,job,'completed')
                 self.report.setText(tr('Open result')+' · '+output)
+                if session is self.w.session and video==session.video_path:
+                    self.attach(source,output)
+                    self.import_dialog.accept()
             else:
                 message = bytes(proc.readAllStandardOutput() or proc.readAllStandardError())
                 status = 'cancelled' if job.get('status')=='cancel_requested' else 'failed'
                 job_end(self.w,job,status)
                 self.report.setText(message.decode('utf8','replace')[-500:] or proc.errorString())
+            for control in (self.source,self.output,self.pick_output,self.pick_source):
+                control.setEnabled(True)
             self.convert.setEnabled(True)
             proc.deleteLater()
         proc.errorOccurred.connect(lambda error: finish(1) if error==QProcess.FailedToStart else None)
         proc.finished.connect(finish)
-        proc.start(program,[*args,'--video',str(video),'--import-pose',source,'--pose-output',output]
-                   + (['--two-arenas'] if self.arenas.isChecked() else []))
+        proc.start(program,[*args,'--video',str(video),'--import-pose',source,'--pose-output',output])
 
     def showEvent(self,event):
         super().showEvent(event)
@@ -359,7 +427,6 @@ class PosePanel(PoseEditMixin, QWidget):
         key = (self.w.session,getattr(self.w,'_document_load_generation',0))
         if key!=self.edit_session:
             self.reset_edit_options()
-            self.w.box_pose_btn.setText(tr("Pose"))
             self.w.pose_endpoints.clear_drafts()
             self.sync_edit_labels()
         is_pose = 'pose_json' in self.w.session.working_df
@@ -368,6 +435,7 @@ class PosePanel(PoseEditMixin, QWidget):
             self.w.id_interpolate_between_check.setChecked(not is_pose)
         if self.w.edit_tabs.currentWidget() is self.w.interpolate_tab_widget:
             self.w.pose_endpoints.refresh()
+        self.w.update_pose_trajectory()
         if not self.isVisible():
             return
         self.drag = None
@@ -405,6 +473,7 @@ class PosePanel(PoseEditMixin, QWidget):
     def sync_nodes(self,*_):
         row = self.current()
         old = self.node.currentData()
+        block = QSignalBlocker(self.node)
         self.node.clear()
         self.point_roles = {}
         if row is not None:
@@ -413,14 +482,15 @@ class PosePanel(PoseEditMixin, QWidget):
             self.ensure_styles(self.point_roles.values())
             for key, label in self.labels(pose).items():
                 self.node.addItem(label, key)
-            self.node.setCurrentIndex(max(0, self.node.findData(old)))
+            self.node.setCurrentIndex(max(0, self.node.findData(self.reference or old)))
+        block.unblock()
         self.describe()
 
     def describe(self,*_):
         row = self.current()
         node = self.node.currentData()
         self.show_style(self.point_roles.get(node))
-        text = tr('Open a pose result or use File → Import poses.')
+        text = tr('Open a pose result or use File → Import.')
         data = {}
         self.swap.setEnabled(bool(row is not None and len(decode(row['pose_json'])['nodes']) >= 2))
         for button in (self.remove, self.occlude, self.restore, self.lock):
@@ -431,7 +501,7 @@ class PosePanel(PoseEditMixin, QWidget):
             text = tr('{point} · {origin} · {state}{xy}', point=node, origin=tr(data['origin']),
                       state=tr(data['state']), xy=xy)
             if data.get('score') is not None:
-                text += f" · {data['score']:.3f}"
+                text += f" · {data['score']:.2%}"
             flag = row.get('pose_review')
             if isinstance(flag,str) and flag:
                 text += ' · '+flag
@@ -459,7 +529,7 @@ class PosePanel(PoseEditMixin, QWidget):
 
     def submit(self, uid, node, action, revision, **args):
         try:
-            self.w.reviewer_api.call('edit', kind='pose', revision=revision, allow_actions=True,
+            applied = self.w.reviewer_api.call('edit', kind='pose', revision=revision, allow_actions=True,
                                      uid=uid, node=node, action=action, **args)
         except (ValueError,RuntimeError) as exc:
             self.w.statusBar().showMessage(tr(str(exc)), 5000)
@@ -478,49 +548,153 @@ class PosePanel(PoseEditMixin, QWidget):
                     self.w.edit_tabs.setCurrentIndex(0)
                     self.w.set_change_edit_active(True)
         self.w.canvas.update()
+        return applied
+
+    def node_selected(self, *_):
+        if self.isVisible() and self.node.currentData() and self.current() is not None:
+            self.pick_reference(self.current(),self.node.currentData(),self.move.isChecked())
+
+    def pick_reference(self,row,key=None,whole=False):
+        w = self.w
+        tid = safe_int(row.get('track_id'),None)
+        if str(row['_review_uid'])!=w.active_uid or len(w.selected_track_ids)>1:
+            w.select_uid(str(row['_review_uid']))
+        if tid is not None and w.parse_id_text(w.id_edit.text())!={tid}:
+            w.set_id_edit_text({tid},force=True)
+        self.reference = key
+        self.curve_scope = ('whole' if whole else 'point') if key else (
+            'box' if self.curve_scope=='box' else 'whole')
+        w.update_pose_trajectory()
+        if self.isVisible() and self.instance.currentData()!=w.active_uid:
+            self.refresh()
+        if self.node.count():
+            with QSignalBlocker(self.node):
+                self.node.setCurrentIndex(self.node.findData(key) if key else -1)
+            if self.isVisible():
+                self.describe()
+        self.sync_reference_fields(row)
+        w.canvas.update()
+
+    def sync_reference_fields(self,row):
+        w = self.w
+        if row is None:
+            return
+        w.set_box_fields_from_box(row)
+        if self.reference:
+            xy = point(decode(row.get('pose_json')),self.reference)
+            for i,edit in enumerate((w.x_edit,w.y_edit)):
+                edit.setText(f'{xy[i]:.3f}'.rstrip('0').rstrip('.') if xy else '')
+                edit.setCursorPosition(0)
+        if w.apply_change_btn.isChecked():
+            w.update_change_preview()
 
     def eventFilter(self,obj,event):
-        if obj is not self.w.canvas or not self.isVisible() or not self.edit.isChecked():
-            return False
-        if event.type() not in (QEvent.MouseButtonPress,QEvent.MouseButtonRelease,QEvent.MouseMove):
+        w = self.w
+        if obj is not w.canvas or event.type() not in (QEvent.MouseButtonPress,QEvent.MouseButtonRelease,QEvent.MouseMove):
             return False
         if event.type()==QEvent.MouseMove:
+            if self.drag and self.drag[4]:
+                try:
+                    self.drag_xy = obj.widget_to_source_float(event.position())
+                except ValueError:
+                    self.drag_xy = None
+                obj.update()
             return self.drag is not None
-        if event.button()!=Qt.LeftButton or self.w.playback_is_running():
+        if event.button()!=Qt.LeftButton:
+            return False
+        box_page = w.edit_tabs.currentIndex()==0 and w.edit_tabs.isVisible()
+        if (not (self.isVisible() or box_page) or 'pose_json' not in w.session.working_df
+                or w.playback_is_running() or self.previewing() or obj.draw_mode
+                or not obj.overlay_display_enabled or obj.marker_pick_active or obj.allow_outside_click
+                or w.tracking_controller.curve_preview is not None):
+            self.drag = None
             return False
         try:
             target = obj.widget_to_source_float(event.position())
         except ValueError:
             self.drag = None
+            return False
+        if event.type()==QEvent.MouseButtonRelease:
+            if self.drag is None:
+                return False
+            frame,uid,name,start,action,revision = self.drag
+            self.drag = self.drag_xy = None
+            obj.update()
+            if (action and frame==w.current_frame and uid==w.active_uid and
+                    (start is None or (start-event.position()).manhattanLength()>3)):
+                if self.submit(uid,name,action,revision,x=target[0],y=target[1]) and not self.advance_points:
+                    self.sync_reference_fields(w.session.row_by_uid(uid))
             return True
-        if event.type()==QEvent.MouseButtonPress:
-            hits = []
-            for row in self.w.session.frame_rows(self.w.current_frame).to_dict('records'):
+        if event.modifiers():
+            return False
+        self.drag_xy = None
+        editing = self.edit.isChecked() if self.isVisible() else w.apply_change_btn.isChecked()
+        current = self.current() if self.isVisible() else w.current_active_row()
+        name = self.node.currentData() if self.isVisible() else self.reference
+        # A missing point has no hit area. Keep click-to-place for this case and sequential input.
+        if editing and current is not None and name:
+            nodes = decode(current.get('pose_json')).get('nodes',{})
+            if name in nodes and (self.advance_points or nodes[name]['x'] is None):
+                self.drag = (w.current_frame,str(current['_review_uid']),name,None,'place',w.reviewer_api.revision())
+                return True
+        hits = []
+        if self.points.isChecked():
+            for row in w.session.frame_rows(w.current_frame,drawable_only=True).to_dict('records'):
                 pose = decode(row.get('pose_json'))
-                for name in pose.get('nodes',{}):
-                    pt = point(pose,name)
+                for key in pose.get('nodes',{}):
+                    pt = point(pose,key)
                     if pt:
-                        hits.append(((pixel(obj,*pt)-event.position()).manhattanLength(), str(row['_review_uid']), name))
-            if not self.advance_points and hits and min(hits)[0]<16:
-                _,uid,name = min(hits)
-                if uid == self.instance.currentData():
-                    self.select_instance()
-                else:
-                    self.instance.setCurrentIndex(self.instance.findData(uid))
-                self.node.setCurrentIndex(self.node.findData(name))
-            self.drag = (self.w.session,self.w.current_frame,self.instance.currentData(),self.node.currentData())
-        else:
-            if self.drag == (self.w.session,self.w.current_frame,self.instance.currentData(),self.node.currentData()):
-                self.change(self.move if self.move.isChecked() else self.edit, target)
-            self.drag = None
-        return True
+                        dist = pixel(obj,*pt)-event.position()
+                        hits.append((dist.x()**2+dist.y()**2,row,key))
+        hit = min(hits,default=None,key=lambda item:item[0])
+        if hit and hit[0] <= 12**2:
+            _,row,name = hit
+            whole = (self.move.isChecked() if self.isVisible() else
+                     self.curve_scope=='whole' and self.reference==name and w.active_uid==str(row['_review_uid']))
+            self.pick_reference(row,name,whole)
+            action = ('move' if whole else 'place') if editing else None
+            self.drag = (w.current_frame,str(row['_review_uid']),name,event.position(),action,w.reviewer_api.revision())
+            return True
+        if obj.hit_pending_handle(event.position().toPoint()) is not None:
+            return False
+        boxes = w.session.hit_test(w.current_frame,*target)
+        if boxes:
+            row = w.session.row_by_uid(str(boxes[0]['uid']))
+            if row is not None and decode(row.get('pose_json')):
+                self.pick_reference(row)
+                return True
+        if self.reference:
+            self.reference = None
+            if self.curve_scope=='point':
+                self.curve_scope = 'whole'
+            w.update_pose_trajectory()
+            self.node.setCurrentIndex(-1)
+            self.sync_reference_fields(current)
+        return False
 
-    def display_rows(self):
+    def display_rows(self, *, exporting=False):
         w = self.w
-        if self.previewing():
+        if not exporting and self.previewing():
             return w.inference_preview_rows(w.current_frame)
+        rows = []
+        if self.external_db is not None:
+            external = self.external_db.execute('SELECT pose_json FROM reviewed_detections WHERE frame=?',
+                                                (w.current_frame,))
+            rows.extend({'pose_json': r[0]} for r in external)
         if 'pose_json' in w.session.working_df:
-            rows = w.session.frame_rows(w.current_frame,drawable_only=True).to_dict('records')
+            rows.extend(w.session.frame_rows(w.current_frame,drawable_only=True).to_dict('records'))
+            if exporting:
+                return rows
+            if self.drag and self.drag_xy:
+                from core.pose import edit_point
+                frame,uid,name,_,action,_ = self.drag
+                for row in rows:
+                    if frame==w.current_frame and uid==row.get('_review_uid'):
+                        try:
+                            row.update(edit_point(row,name,action,*self.drag_xy,w.session.width,w.session.height))
+                        except ValueError:
+                            pass
+                return rows
             ctrl = w.tracking_controller
             preview = ctrl.curve_preview
             if hasattr(preview,'source_rows') and ctrl.buffer:
@@ -530,43 +704,46 @@ class PosePanel(PoseEditMixin, QWidget):
                 except ValueError:
                     item = None
                 if item:
-                    rows = [r for r in rows if r['track_id']!=ctrl.buffer.track_id]+[item]
+                    rows = [r for r in rows if r.get('track_id')!=ctrl.buffer.track_id]+[item]
             elif w.apply_change_btn.isChecked() and getattr(w.canvas,'pending_box',None):
                 from core.pose_edit import transform
                 for row in rows:
-                    if row['track_id']==w.active_track_id:
+                    if 'track_id' in row and row['track_id']==w.active_track_id:
                         try:
-                            row.update(transform(row,w.canvas.pending_box,self.geometry_mode,w.session.width,w.session.height))
+                            row.update(transform(row,w.canvas.pending_box,self.box_transform(),w.session.width,w.session.height))
                         except ValueError:
                             pass
-            return rows
-        return ()
+        return rows
 
     def display_options(self, profiles):
-        checks = {k: getattr(self, k).isChecked() for k in ('points', 'edges', 'names', 'scores', 'arrow')}
+        checks = {k: getattr(self, k).isChecked() for k in self.display_flags}
         return dict(checks, layouts=self.layouts, profiles=profiles, styles=self.styles, arrow_style=self.arrow_style)
 
     def export_options(self):
         from urllib.parse import unquote
-        if 'pose_json' not in self.w.session.working_df or not any(
+        if ('pose_json' not in self.w.session.working_df and not self.external_path) or not any(
                 c.isChecked() for c in (self.points, self.edges, self.names, self.scores, self.arrow)):
             return None
         # Freeze independent values. The export process never reads GUI settings or preview state.
         from copy import deepcopy
         self.ensure_styles({unquote(k.split('/')[1]) for k in self.w.settings.allKeys()
                             if k.startswith('pose_styles/') and k.count('/') == 2})
-        return deepcopy(self.display_options(profiles_for(self.w, self.w.session.metadata)))
+        options = deepcopy(self.display_options(profiles_for(self.w, self.w.session.metadata)))
+        if self.external_path:
+            options['external_path'] = str(self.external_path)
+        return options
 
-    def paint(self,painter):
+    def paint(self,painter, *, exporting=False):
         w = self.w
         options = None
-        if self.ghost:
+        if self.ghost and not exporting:
             painter.save()
             painter.setOpacity(.45)
             pose_overlay.draw_pose(painter,decode(self.ghost['pose_json']),'',lambda x,y:pixel(w.canvas,x,y),
                                    self.display_options(self.profiles()))
             painter.restore()
-        for row in self.display_rows():
+        rows = self.display_rows(exporting=exporting)
+        for row in rows:
             pose = decode(row.get('pose_json'))
             if not pose:
                 continue
@@ -574,6 +751,15 @@ class PosePanel(PoseEditMixin, QWidget):
                 options = self.display_options(self.profiles())
             self.ensure_styles(pose_overlay.labels(pose, options['profiles'], 'roles').values())
             pose_overlay.draw_pose(painter, pose, row.get('pose_review'), lambda x,y: pixel(w.canvas,x,y), options)
+            if exporting:
+                continue
+            if (self.reference and self.points.isChecked() and w.active_uid==str(row.get('_review_uid'))
+                    and w.edit_tabs.isVisible() and (self.isVisible() or w.edit_tabs.currentIndex()==0)):
+                pt = point(pose,self.reference)
+                if pt:
+                    painter.setBrush(Qt.NoBrush)
+                    painter.setPen(QPen(QColor('#ffd65b'),2))
+                    painter.drawEllipse(pixel(w.canvas,*pt),10,10)
             if self.highlight and str(row.get('_review_uid')) == self.highlight[0]:
                 for tag, name, color in zip('AB', self.highlight[1:], ('#ffce3c', '#3ddcff')):
                     node = pose['nodes'].get(name)

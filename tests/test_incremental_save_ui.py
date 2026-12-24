@@ -271,6 +271,127 @@ class SaveButtonsTests(unittest.TestCase):
         self.app.processEvents()
         self.assertIsNone(window.annotation_save_thread)
 
+    def test_inactive_features_do_not_offer_boutlist_defaults_on_save(self):
+        from test_settings_roundtrip import SettingsRoundtripTests
+        from test_manual_track_matching import ManualTrackMatchingTests
+        from matching.manual_track_matching import ManualAlignment, ManualTrackBundle, match_manual_tracks
+        from core.boutlist_fields import MATCH_ALIGNMENT_FIELDS
+        import pandas as pd
+        with tempfile.TemporaryDirectory() as folder, SettingsRoundtripTests.window(
+                self, Path(folder) / 'settings.ini') as w:
+            def proposed():
+                return w.annotation_save_boutlist_fields(w.saved_match_metadata(),
+                                                         w.camera_motion_enable_check.isChecked())
+
+            offsets = dict(trk_reverse=0, frame_offset=0, x_offset=0, y_offset=0)
+            annotations = Path(folder) / 'results.sqlite'
+            with ResultStore(annotations) as store:
+                store.save(rows().iloc[:1].assign(frame=10, track_id=7, x=100., y=120.))
+            w.session.load_annotation(annotations)
+            w.session.metadata.update(offsets, camera_motion=1, camera_anchor_keyframes={'enabled': True})
+            w.camera_motion_enable_check.setChecked(False)
+            self.assertFalse(set(proposed()) & {'camera_motion', 'camera_anchor_keyframes', *MATCH_ALIGNMENT_FIELDS})
+            self.assertNotIn('info_events', proposed())
+            w.camera_motion_enable_check.setChecked(True)
+            self.assertEqual(proposed()['camera_motion'], 1)
+            w.camera_motion_enable_check.setChecked(False)
+
+            source = Path(folder) / 'manual.trk'
+            track = ManualTrackMatchingTests.manual_point()
+            bundle = ManualTrackBundle(source, pd.DataFrame(), [track], ManualAlignment(),
+                                       pd.DataFrame(), pd.DataFrame(), {})
+            w.finish_manual_prepare(source, offsets, bundle, quiet=True, update_alignment=True)
+            self.assertFalse(set(proposed()).intersection(MATCH_ALIGNMENT_FIELDS))
+            matches = match_manual_tracks(w.session.working_df, bundle.tracks, bundle.alignment, scale_px_per_cm=50.)
+            self.assertFalse(matches.empty)
+            w.finish_manual_match(offsets, bundle, matches, bundle.manual_points_by_frame)
+            values = proposed()
+            self.assertEqual({k: values[k] for k in offsets}, offsets)
+            self.assertNotIn('camera_motion', values)
+
+    def test_saved_paths_are_selectable_and_scroll_horizontally(self):
+        from PySide6.QtCore import QPoint, QPointF, Qt, QTimer
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtWidgets import QPlainTextEdit
+        from ui.widgets import QMessageBox
+        path = 'C:/' + 'long recording name/' * 20 + 'result.sqlite'
+        observed = []
+
+        def inspect():
+            dialog = self.app.activeModalWidget()
+            try:
+                field = dialog.findChild(QPlainTextEdit)
+                bar = field.horizontalScrollBar()
+                self.app.sendEvent(field.viewport(), QWheelEvent(
+                    QPointF(20, 8), QPointF(20, 8), QPoint(), QPoint(0, -120),
+                    Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+                field.selectAll()
+                observed.append((field.textCursor().selectedText(), field.isReadOnly(), bar.isVisible(),
+                                 bar.value() > 0, field.verticalScrollBar().maximum(), dialog.width() < 700))
+            finally:
+                dialog.button(QMessageBox.Ok).click()
+
+        QTimer.singleShot(50, inspect)
+        QMessageBox.information(None, 'Saved', 'Saved', paths=[path])
+        self.assertEqual(observed, [(path, True, True, True, 0, True)])
+
+    def test_first_save_after_inference_keeps_video_only_bout_and_asks_for_path(self):
+        from test_settings_roundtrip import SettingsRoundtripTests
+        from PySide6.QtTest import QTest
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            video = root / 'videos' / 'clip.avi'
+            video.parent.mkdir()
+            video.touch()
+            source = root / 'temporary.sqlite'
+            target = video.with_suffix('.sqlite')
+            with ResultStore(source) as store:
+                store.save(rows())
+            bouts = root / 'bouts.csv'
+            bouts.write_text('bout_id,origin_video_file\n17,videos/clip.avi\n', encoding='utf-8')
+            with SettingsRoundtripTests.window(self, root / 'settings.ini') as w, \
+                    patch.object(w, 'show_frame'), patch.object(w, 'defer_until_picture_index', return_value=False), \
+                    patch('ui.operations.file.QMessageBox.critical') as failed, \
+                    patch('ui.operations.file.QMessageBox.information') as receipt:
+                w.verify_before_save_check.setChecked(False)
+                w.session.video_path = video
+                w.selected_boutlist_path = w.session.boutlist_path = bouts
+                w.selected_boutlist_row_index = 0
+                w.selected_boutlist_row_snapshot = w.read_mapped_boutlist(bouts).iloc[0].to_dict()
+                w._bout_is_open = True
+                w.load_inferred_annotations(source)
+                failed.assert_not_called()
+                self.assertEqual(w.selected_boutlist_row_index, 0)
+                w.settings.setValue('paths/last_save_dir', str(root))
+                with patch('ui.operations.file.QFileDialog.getSaveFileName',
+                           side_effect=[('', ''), (str(target), '')]) as choose, \
+                        patch.object(w, 'confirm_boutlist_update', return_value=True) as ask:
+                    w.save_current_annotations()
+                    self.assertFalse(target.exists())
+                    ask.assert_not_called()
+                    self.assertEqual(Path(choose.call_args.args[2]).parent, video.parent)
+                    w.save_current_annotations()
+                    self.wait_for_save(w)
+                    QTest.qWait(550)
+                    failed.assert_not_called()
+                    self.assertTrue(target.is_file())
+                    self.assertEqual(w.session.last_saved_path, target)
+                    self.assertEqual(bouts.read_text(encoding='utf-8-sig').splitlines()[0],
+                                     'bout_id,origin_video_file,annotation_file')
+                    self.assertTrue(ask.called)
+                    self.assertEqual(w.resolve_annotation_from_boutlist(
+                        w.read_mapped_boutlist(bouts).iloc[0]['annotation_file'], bouts), target)
+                    receipt.assert_called_once()
+                    before = bouts.read_bytes()
+                    ask.reset_mock()
+                    ask.return_value = False
+                    w.save_current_annotations()
+                    self.wait_for_save(w)
+                    QTest.qWait(550)
+                    self.assertEqual(choose.call_count, 2)
+                    self.assertTrue(ask.called)
+                    self.assertEqual(bouts.read_bytes(), before)
+
     def test_review_pair_never_draws_new_annotations_over_previous_video(self):
         from test_settings_roundtrip import SettingsRoundtripTests
         from ui.review_queue import open_documents
@@ -407,7 +528,9 @@ class SaveButtonsTests(unittest.TestCase):
                 failed.assert_not_called()
                 saved_rows, meta = load_annotations(source)
                 self.assertFalse(window.session.dirty)
-                self.assertNotIn('View Geometry', window.unsaved_settings_groups)
+                # SQLite saves project styles independently of the user's INI defaults.
+                self.assertIn('View Geometry', window.unsaved_settings_groups)
+                self.assertIn('Box', window.unsaved_settings_groups)
                 styles = meta[PROJECT_DISPLAY_STYLE_KEY]
                 self.assertEqual(styles['id_colors'], {'1': [35, 83, 171]})
                 self.assertEqual(styles['manual_id_colors'], {})

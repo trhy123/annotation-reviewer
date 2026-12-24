@@ -915,7 +915,7 @@ class MainWindow(
             if self.edit_tabs.currentWidget() is self.trajectory_panel:
                 self.update_trajectory_controls()
             else:
-                self.trajectory_panel.pose_fields.hide()
+                self.update_pose_trajectory()
         self.canvas.update()
         self.update_slider_marks()
         self.update_marker_table()
@@ -1069,6 +1069,7 @@ class MainWindow(
         self.operation_input_history.flush()
         self.operation_stash.close()
         self._closing = True
+        self.pose_panel.detach()
         self.scale_draft.close()
         self.stop_video_index()
         if hasattr(self,'seek_thumbnail'):

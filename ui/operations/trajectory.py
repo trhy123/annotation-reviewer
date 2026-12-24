@@ -87,7 +87,7 @@ class OperationsTrajectoryMixin:
     def _build_trajectory_panel(self):
         panel = QWidget()
         grid = QGridLayout(panel)
-        grid.setContentsMargins(3, 2, 3, 2)
+        grid.setContentsMargins(4, 3, 4, 3)
         grid.setHorizontalSpacing(4)
         grid.setVerticalSpacing(2)
         panel.pick_trail = self.pick_trail_check
@@ -240,7 +240,8 @@ class OperationsTrajectoryMixin:
         set_help(panel.endpoints, help_message('operations.trajectory.endpoints'))
         for group in (eg,dg,sg,rg,xg):
             group.setContentsMargins(0,0,0,0);group.setSpacing(2)
-            group.setAlignment(Qt.AlignmentFlag.AlignTop)
+            group.setRowStretch(0,1)
+            group.setRowStretch(1,1)
             for col in range(10 if group is eg else 8): group.setColumnStretch(col,1)
         panel.options.addWidget(edit_options);panel.options.addWidget(draw_options);panel.options.addWidget(smooth_options);panel.options.addWidget(redistribute_options);panel.options.addWidget(transform_options)
         area=QScrollArea()
@@ -248,7 +249,8 @@ class OperationsTrajectoryMixin:
         area.setWidgetResizable(True)
         area.setWidget(panel.options)
         area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        area.setFixedHeight(max(panel.curve_start.sizeHint().height(),panel.redistribute_preset.sizeHint().height())*2+4)
+        area.setMinimumHeight(max(panel.curve_start.sizeHint().height(),panel.redistribute_preset.sizeHint().height())*2+4)
+        grid.setRowStretch(1,2)
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(2)
@@ -279,16 +281,12 @@ class OperationsTrajectoryMixin:
         panel.pose_ref.setToolTip(tr('Reference point'))
         panel.pose_scope.currentIndexChanged.connect(self.change_pose_trajectory)
         panel.pose_ref.currentIndexChanged.connect(self.change_pose_trajectory)
-        panel.pose_fields = QWidget()
-        fields = QGridLayout(panel.pose_fields)
-        fields.setContentsMargins(0,0,0,0)
-        fields.setSpacing(2)
-        for i,(combo,label) in enumerate(((panel.pose_ref,'Reference'),(panel.pose_scope,'Target'))):
-            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            combo.setMinimumContentsLength(10)
-            fields.addWidget(QLabel(tr(label)),i,0,alignment=Qt.AlignRight)
-            fields.addWidget(combo,i,1)
-        panel.pose_fields.hide()
+        for box in (panel.pose_ref, panel.pose_scope):
+            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(3)
+            box.setMinimumWidth(65)
+        panel.pose_ref.setFixedWidth(92)
+        panel.pose_scope.setMinimumWidth(91)
         row.addWidget(panel.apply_curve, 0)
         row.addWidget(panel.edit_curve, 0)
         grid.addLayout(row, 0, 0, 1, 8)
@@ -308,15 +306,11 @@ class OperationsTrajectoryMixin:
         if not hasattr(self,'pose_panel'):
             return
         panel, pose = self.trajectory_panel,self.pose_panel
-        active = self.edit_tabs.currentWidget() is panel
         tid = self.trajectory_target_id()
         preview = self.tracking_controller.curve_preview
-        if not active:
-            panel.pose_fields.hide()
-            return
-        panel.pose_fields.setEnabled(preview is None)
+        for box in (panel.pose_scope,panel.pose_ref,self.box_pose_mode):
+            box.setEnabled(False)
         if preview is not None:
-            panel.pose_fields.show()
             return
         key = (self.session, self._annotation_revision, tid)
         if getattr(panel,'pose_key',None)!=key:
@@ -332,10 +326,10 @@ class OperationsTrajectoryMixin:
                         for name,label in pose.labels(template).items():
                             panel.pose_ref.addItem(label,name)
         available = panel.pose_ref.count()>1
-        panel.pose_fields.show()
-        panel.pose_fields.setEnabled(available)
         if not available:
             pose.reference,pose.curve_scope = None,'whole'
+            with QSignalBlocker(panel.pose_scope):
+                panel.pose_scope.setCurrentIndex(0)
             return
         if panel.pose_ref.findData(pose.reference)<0:
             pose.reference,pose.curve_scope = None,'whole'
@@ -345,6 +339,8 @@ class OperationsTrajectoryMixin:
             panel.pose_ref.model().item(0).setEnabled(pose.curve_scope!='point')
         panel.pose_scope.setEnabled(True)
         panel.pose_ref.setEnabled(pose.curve_scope!='box')
+        self.box_pose_mode.setEnabled(pose.curve_scope=='whole')
+        panel.pose_ref.setToolTip(panel.pose_ref.currentText())
 
     def change_pose_trajectory(self):
         panel = self.trajectory_panel
@@ -353,8 +349,16 @@ class OperationsTrajectoryMixin:
             ref = None
         elif scope=='point' and ref is None:
             ref = panel.pose_ref.itemData(1)
-        self.pose_panel.reference,self.pose_panel.curve_scope = ref,scope
+        pose = self.pose_panel
+        pose.reference,pose.curve_scope = ref,scope
+        if pose.isVisible():
+            pose.move.setChecked(bool(ref and scope=='whole'))
+        if ref and pose.node.findData(ref)>=0:
+            with QSignalBlocker(pose.node):
+                pose.node.setCurrentIndex(pose.node.findData(ref))
+            pose.describe()
         self.update_pose_trajectory()
+        pose.sync_reference_fields(self.current_active_row())
         self.canvas.update()
 
     def trajectory_target_id(self):

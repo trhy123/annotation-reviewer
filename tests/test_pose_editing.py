@@ -143,7 +143,7 @@ class PoseActionTests(unittest.TestCase):
         w.edit_tabs.setCurrentWidget(w.pose_panel)
         w.id_edit.setText('99')
         w.pose_panel.project_names = lambda: {'bee': ['center','left','right','rear']}
-        w.pose_panel.options('add')
+        w.pose_panel.options()
         dialog = w.pose_panel.edit_options
         self.assertEqual(dialog.source.currentData(), 'empty')
         dialog.source.setCurrentIndex(dialog.source.findData('prev'))
@@ -225,7 +225,7 @@ class PoseActionTests(unittest.TestCase):
             for key,f in zip('ab',(6,4)):
                 w.set_anchor_from_row(key,s.frame_rows(f).iloc[0])
             use('interp_scope','index',1)
-            use('interp_replace','check',True)
+            use('interp_replace','index',1)
             use('interp_expand.a')
             for i in (0,2,3):
                 use('pose_endpoints','check_cell',[i,0,False])
@@ -282,7 +282,7 @@ class PoseActionTests(unittest.TestCase):
         table.item(14,4).setText('29')
         table.item(14,5).setText('31')
         w.interp_scope.setCurrentIndex(1)
-        w.interp_replace.setChecked(True)
+        w.interp_replace.setCurrentIndex(1)
         draft = w.operation_input_history.values('interpolate')['pose']
         w.clear_interpolation_fields()
         self.assertFalse(table.drafts)

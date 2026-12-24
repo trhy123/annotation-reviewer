@@ -550,8 +550,9 @@ class InferenceUITests(unittest.TestCase):
                     window.open_video_dialog()
                     self.assertEqual(chooser.call_args.args[2], str(self.video))
                     window.manual_track_path = Default
-                    window.open_trk_dialog()
-                    self.assertEqual(chooser.call_args.args[2], str(Default))
+                    window.open_import_dialog()
+                    self.assertEqual(window.pose_panel.source.text(), str(Default))
+                    window.pose_panel.import_dialog.reject()
                     window.manual_track_path = None
                 with patch.object(QMessageBox, "exec", return_value=0), \
                      patch.object(QMessageBox, "clickedButton", new=lambda box: next(b for b in box.buttons() if b.text() == "Append")):

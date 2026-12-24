@@ -131,7 +131,7 @@ def draw_pose(painter, pose, flag, project, options):
                 painter.drawEllipse(pos, radius, radius)
         caption = names.get(name, '')
         if options['scores'] and data['score'] is not None:
-            caption += f" {data['score']:.2f}"
+            caption += f" {data['score']:.2%}"
         if caption:
             color = QColor(style['fill'])
             outline = (20, 24, 30) if color.lightness() >= 102 else (255, 255, 255)

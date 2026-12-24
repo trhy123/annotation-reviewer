@@ -275,9 +275,12 @@ class PreviewEditing:
         try:
             if self.lab.active_id is not None:
                 raise ValueError('Wait for calculation to finish, or Stop to save the previous completed result.')
-            if path is None:
+            interactive = path is None
+            if interactive:
+                video = self.window.session.video_path
+                folder = Path(video).parent if video else resolve_config_path(self.window.inference_output_edit.text(), INFERENCE_RESULTS_DIR)
                 path, _ = QFileDialog.getSaveFileName(self.window,tr('Save preview as annotations'),
-                    str(resolve_config_path(self.window.inference_output_edit.text(), INFERENCE_RESULTS_DIR)/'preview-edited.sqlite'), tr('Annotation database (*.sqlite)'))
+                    str(folder / 'preview-edited.sqlite'), tr('Annotation database (*.sqlite)'))
             if not path:
                 return
             target = Path(path).resolve().with_suffix('.sqlite')
@@ -331,6 +334,9 @@ class PreviewEditing:
             self.lab.inference.result_path = target
             self.lab.inference.result_video = str(self.window.session.video_path)
             self.refresh(f'Saved preview annotations: {target.name}. Load result to review normally.')
+            if interactive and self.window.selected_boutlist_row_snapshot:
+                self.window.prompt_update_boutlist_fields({'annotation_file': str(target)},
+                    reason=tr("The edited annotation database was saved. Use it as this bout's annotation_file?"))
             return target
         except (OSError, ValueError, sqlite3.Error) as exc:
             QMessageBox.warning(self.window,tr('Save preview'),tr(str(exc)))

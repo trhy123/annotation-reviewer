@@ -2448,6 +2448,10 @@ class _VideoCanvasMixin:
                 self.draw_manual_points(painter)
                 self.draw_vector_boxes(painter)
                 painter.setOpacity(1.)
+            if getattr(self, 'pose_panel', None):
+                painter.save()
+                self.pose_panel.paint(painter, exporting=True)
+                painter.restore()
             self.draw_camera_motion_marker(painter)
             if self.overlay_video_info.get('camera_frame_status') not in ('source_fallback', 'unregistered', 'review_unresolved'):
                 self.draw_metric_grid_overlay(painter)

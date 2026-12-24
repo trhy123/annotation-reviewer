@@ -246,7 +246,7 @@ class DisplayBoutlistTests(unittest.TestCase):
             for mode,dark in (('light',False),('dark',True),('light',False)):
                 apply_ui_theme(self.app,mode)
                 for _ in range(3):self.app.processEvents()
-                for label in (w.file_video_info_label,w.file_annotation_info_label,w.file_manual_info_label,w.file_demo_info_label):
+                for label in (w.file_video_info_label,w.file_annotation_info_label,w.file_import_info_label,w.file_demo_info_label):
                     self.assertEqual(label.palette().color(label.foregroundRole()).lightness()>128,dark)
                 option=QStyleOptionViewItem();table.initViewItemOption(option)
                 table.itemDelegate().initStyleOption(option,table.model().index(0,0))

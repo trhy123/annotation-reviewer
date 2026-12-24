@@ -1084,6 +1084,7 @@ class OperationsMatchMixin:
         effective_alignment = self.manual_alignment_with_metadata_overrides(bundle.alignment, meta)
         bundle.alignment = effective_alignment
         bundle.manual_points_by_frame = manual_points_by_frame(bundle.tracks, effective_alignment)
+        self.pose_panel.detach()
         self.manual_track_path = Path(path)
         self.manual_metadata = dict(meta)
         self.store_manual_alignment_metadata(effective_alignment)

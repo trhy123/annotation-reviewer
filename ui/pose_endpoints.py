@@ -34,7 +34,7 @@ class PoseEndpoints(QTableWidget):
         self.itemChanged.connect(self.changed)
         self.clear_drafts()
         window.interp_scope.currentIndexChanged.connect(self.mode_changed)
-        window.interp_replace.toggled.connect(self.mode_changed)
+        window.interp_replace.currentIndexChanged.connect(self.mode_changed)
         for side,button in window.interp_expand.items():
             button.clicked.connect(lambda checked,s=side:self.expand(s,checked))
             for key in ('id','frame'):
@@ -58,7 +58,7 @@ class PoseEndpoints(QTableWidget):
     def mode_changed(self):
         panel = self.w.pose_panel
         panel.interp_mode = self.w.interp_scope.currentData()
-        panel.replace = self.w.interp_replace.isChecked()
+        panel.replace = self.w.interp_replace.currentIndex()==1
         self.refresh(force=True)
 
     def refresh_later(self):

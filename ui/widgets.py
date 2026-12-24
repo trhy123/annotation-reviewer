@@ -169,7 +169,42 @@ class QDialog(_LocalizedWidget, _QtWidgets.QDialog):
     pass
 
 
+class _SavedPath(_QtWidgets.QPlainTextEdit):
+    def __init__(self, path, parent):
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setLineWrapMode(self.LineWrapMode.NoWrap)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+        self.setPlainText(str(path))
+        self.setFixedWidth(min(520, int(self.screen().availableGeometry().width() * .72)))
+        self.setFixedHeight(self.fontMetrics().lineSpacing() + self.horizontalScrollBar().sizeHint().height()
+                            + 2 * (self.frameWidth() + int(self.document().documentMargin())) + 4)
+
+    def wheelEvent(self, event):
+        bar = self.horizontalScrollBar()
+        pixels, angle = event.pixelDelta(), event.angleDelta()
+        delta = pixels.x() or pixels.y() or (angle.x() or angle.y()) / 120 * bar.singleStep() * 3
+        bar.setValue(bar.value() - round(delta))
+        event.accept()
+
+
 class QMessageBox(_LocalizedWidget, _QtWidgets.QMessageBox):
+    @staticmethod
+    def information(parent, title, text, *args, paths=(), **kwargs):
+        if not paths:
+            return _QtWidgets.QMessageBox.information(parent, title, text, *args, **kwargs)
+        box = QMessageBox(QMessageBox.Information, title, text, QMessageBox.Ok, parent)
+        buttons = box.findChild(_QtWidgets.QDialogButtonBox)
+        layout = box.layout()
+        layout.removeWidget(buttons)
+        for path in paths:
+            layout.addWidget(_SavedPath(path, box), layout.rowCount(), 0, 1, -1)
+        layout.addWidget(buttons, layout.rowCount(), 0, 1, -1)
+        result = box.exec()
+        box.deleteLater()
+        return result
+
     def setInformativeText(self, text):
         super().setInformativeText(display_text(text))
         bind_text(self, 'informativeText', text, 'setInformativeText', 'informativeText')

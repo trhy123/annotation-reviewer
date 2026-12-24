@@ -3204,8 +3204,17 @@ def export_annotated_video(
         display_options['show_axes'] = False
     from PySide6.QtGui import QGuiApplication
     export_qt_app = QGuiApplication.instance() or QGuiApplication([])
+    # Qt's offscreen Windows plugin may start without a single system font.
+    if export_qt_app.platformName() == 'offscreen':
+        from PySide6.QtGui import QFontDatabase, QFont
+        if not QFontDatabase.families():
+            import os as _os
+            font_id = QFontDatabase.addApplicationFont(_os.path.join(
+                _os.environ.get('WINDIR', 'C:/Windows'), 'Fonts', 'msyh.ttc'))
+            if font_id >= 0:
+                export_qt_app.setFont(QFont(QFontDatabase.applicationFontFamilies(font_id)[0]))
     from rendering.export_annotations import crop_bounds, deinterlace_source_picture, finish_export_frame, pose_frames
-    pose_rows = pose_frames(df, selected_ranges) if final_options.get('pose') else {}
+    pose_rows = pose_frames(df, selected_ranges, final_options['pose'].get('external_path')) if final_options.get('pose') else {}
     from rendering.qt_export_renderer import OffscreenQtCompositor
     prepared_trail_options = None
     if not retained_gl_export:

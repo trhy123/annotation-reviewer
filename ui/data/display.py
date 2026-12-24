@@ -4,7 +4,7 @@ from app.i18n import tr
 from core.display_settings import PROJECT_DISPLAY_STYLE_KEY, legacy_qt_alpha_to_opacity_percent, opacity_percent_to_qt_alpha
 from app.constants import PERFORMANCE_DEFAULTS
 from ui.help_text import help_message, set_help
-from PySide6.QtCore import Qt, QProcess, QTimer, QSettings
+from PySide6.QtCore import Qt, QProcess, QTimer, QSettings, QTemporaryFile
 from PySide6.QtGui import QColor
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import QApplication, QAbstractButton, QLineEdit as QtLineEdit, QComboBox as QtComboBox
@@ -54,7 +54,7 @@ from ui.widgets import QComboBox, ResolvedComboBox, QLineEdit, SimpleFloatEdit, 
 from ui.file_picker import get_open_file_name
 
 
-DISPLAY_SETTINGS_GROUPS = ['Box', 'Trail before', 'Trail after', 'Trajectory picking',
+DISPLAY_SETTINGS_GROUPS = ['Box', 'Pose', 'Trail before', 'Trail after', 'Trajectory picking',
                            'Axis', 'Metric grid', 'View Geometry', 'HUD', 'Overlay renderer',
                            'Playback', 'Decoder', 'Color', 'Event types', 'Boutlist fields', 'Others']
 
@@ -78,6 +78,7 @@ class _LanguageComboBox(QComboBox):
 
 
 def display_settings_group(key):
+    if key.startswith(('pose_display/', 'pose_styles/', 'pose_profiles/')): return 'Pose'
     if key.startswith('color/'): return 'Color'
     if key.startswith('event_types/'): return 'Event types'
     if key.startswith('verify_types/'): return 'Boutlist fields'
@@ -1147,7 +1148,7 @@ class DataDisplayMixin:
         others.addWidget(self.recovery_open_btn, 12, 4)
         outer.addWidget(others_group)
         save_row = QHBoxLayout()
-        self.unsaved_settings_label = QLabel(tr('Unsaved: None'))
+        self.unsaved_settings_label = QLabel('')
         self.unsaved_settings_label.setMinimumWidth(0)
         self.unsaved_settings_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.settings_scope_combo = QComboBox()
@@ -2037,6 +2038,8 @@ class DataDisplayMixin:
         self._loading_display_settings = True
         s = self.settings
         try:
+            if hasattr(self,'pose_panel'):
+                self.pose_panel.restore_display(s)
             compact_state = max(0, min(2, safe_int(s.value('display/compact_save', 0), 0)))
             self.compact_save_check.setCheckState(Qt.CheckState(compact_state))
             self.save_target_only_check.setChecked(self.setting_bool('display/save_target_only', False))
@@ -2341,6 +2344,7 @@ class DataDisplayMixin:
         values = {
             "ui/timeline_units": self.frame_units_combo.currentData() if hasattr(self, 'frame_units_combo') else self.settings.value('ui/timeline_units', 'frame'),
             **self.display_style_settings_values(),
+            **(self.pose_panel.display_settings() if hasattr(self,'pose_panel') else {}),
             "display/trail_before_persistent_ids": "",
             "display/trail_after_persistent_ids": "",
             "camera/enabled": int(self.camera_motion_enable_check.isChecked()),
@@ -2434,13 +2438,6 @@ class DataDisplayMixin:
             'manual_id_colors': {key: list(rgb) for key, rgb in self.manual_id_color_overrides.items()},
         }
 
-    def update_saved_display_style_settings(self, values) -> None:
-        for key in list(self._saved_display_values):
-            if key.startswith('display/hud_custom_') and key not in values:
-                del self._saved_display_values[key]
-        self._saved_display_values.update(values)
-        self._saved_display_values['camera/show_hud'] = values['display/hud_camera']
-
     def sqlite_display_styles(self, styles):
         """Omit settings inherited from the previous view until edited in this document."""
         inherited = getattr(self.session, '_inherited_style_values', self._current_project_display_styles['global'])
@@ -2513,7 +2510,7 @@ class DataDisplayMixin:
                     k: v for k, v in self._current_project_display_styles['global'].items() if k not in explicit}
             if not keep_recovered_colors and self.session.annotation_path:
                 self.session.metadata[PROJECT_DISPLAY_STYLE_KEY] = self._current_project_display_styles
-            self.update_saved_display_style_settings(self._current_project_display_styles['global'])
+            self.schedule_settings_dirty_state()
         finally:
             self._loading_display_settings = False
 
@@ -2535,9 +2532,16 @@ class DataDisplayMixin:
         self._display_styles_session = self.session
         self._current_project_display_styles = self.project_display_styles()
         self.session._inherited_style_values = self._current_project_display_styles['global'].copy()
-        self._saved_display_values = self.display_settings_values()
-        # Opening or saving SQLite changes the clean project state, never the user's INI defaults.
-        self._personal_style_defaults = self.display_style_settings_values()
+        self._display_ini = Path(self.settings.fileName())
+        self._display_ini_stamp = None
+        # Older INIs can omit controls. Only those absent keys inherit loader defaults.
+        initial = self.display_settings_values()
+        self._display_keys = set(initial)
+        self._implicit_display_values = {k: v for k, v in initial.items()
+                                         if not self.settings.contains(k)}
+        self._ini_timer = QTimer(self)
+        self._ini_timer.timeout.connect(self._check_display_ini)
+        self._ini_timer.start(1000)
         self._settings_dirty_timer = QTimer(self)
         self._settings_dirty_timer.setSingleShot(True)
         self._settings_dirty_timer.setInterval(0)
@@ -2558,9 +2562,66 @@ class DataDisplayMixin:
         if getattr(self, '_settings_dirty_timer', None) is not None:
             self._settings_dirty_timer.start()
 
+    def _display_ini_version(self):
+        try:
+            stat = self._display_ini.stat()
+        except FileNotFoundError:
+            return ()
+        return stat.st_mtime_ns, stat.st_size, stat.st_ino
+
+    def _check_display_ini(self):
+        if self._display_ini_version() != self._display_ini_stamp:
+            self.refresh_settings_dirty_state()
+
+    def _read_display_ini(self, current):
+        stamp = self._display_ini_version()
+        if stamp == self._display_ini_stamp:
+            return
+        from app.config import format_settings_path, is_path_setting
+        # QSettings shares pending writes and typed values by filename. Parse a
+        # private snapshot so checking the disk never flushes or changes the live store.
+        snapshot = QTemporaryFile()
+        if not snapshot.open():
+            raise OSError(snapshot.errorString())
+        if stamp:
+            snapshot.write(self._display_ini.read_bytes())
+        snapshot.close()
+        disk = QSettings(snapshot.fileName(), QSettings.Format.IniFormat)
+        dynamic = ('event_types/', 'verify_types/', 'boutlist_sync/', 'display/hud_custom_')
+        values = self._implicit_display_values.copy()
+        for key in disk.allKeys():
+            if key not in self._display_keys and not key.startswith(dynamic):
+                continue
+            value = disk.value(key)
+            if is_path_setting(key):
+                value = format_settings_path(value, relative=self.settings.path_mode != 0)
+            elif key == 'display/overlay_preview_backend':
+                value = {'gl': 'opengl', 'opengl': 'opengl', 'cpu': 'cpu', 'qt/cpu': 'cpu',
+                         'qt raster': 'cpu'}.get(str(value).strip().lower(), 'auto')
+            elif (key.startswith(('display/', 'camera/')) and isinstance(current.get(key), str)
+                  and re.fullmatch(r'-?\d+\.\d+', current[key])):
+                decimals = len(current[key].partition('.')[2])
+                value = f'{safe_float(value, float("nan")):.{decimals}f}'
+            elif isinstance(current.get(key), (int, float)):
+                try:
+                    value = type(current[key])(value)
+                except (ValueError, TypeError):
+                    if str(value).lower() in ('true', 'false'):
+                        value = int(str(value).lower() == 'true')
+            values[key] = value
+        # Both legacy fields have newer controls which take precedence on load.
+        if 'display/overlay_export_workers' in values:
+            values['export/render_workers'] = values['display/overlay_export_workers']
+        if 'display/metric_grid_opacity_percent' in values:
+            values['display/metric_grid_alpha'] = opacity_percent_to_qt_alpha(
+                values['display/metric_grid_opacity_percent'])
+        self._saved_display_values = values
+        self._display_ini_stamp = stamp
+
     def refresh_settings_dirty_state(self):
         self.remember_project_display_styles()
         current = self.display_settings_values()
+        self._read_display_ini(current)
         changed = {display_settings_group(key) for key in current.keys() | self._saved_display_values.keys()
                    if current.get(key) != self._saved_display_values.get(key)}
         self.unsaved_settings_groups = [group for group in DISPLAY_SETTINGS_GROUPS if group in changed]
@@ -2568,9 +2629,10 @@ class DataDisplayMixin:
             dialog.save_btn.setEnabled(any(current.get(key) != self._saved_display_values.get(key)
                 for key in current.keys() | self._saved_display_values.keys() if key.startswith(prefix)))
         self.update_field_settings_summaries()
-        text = tr('Unsaved: {groups}',groups=', '.join(tr(group) for group in self.unsaved_settings_groups) or tr('None'))
-        self.unsaved_settings_label.setText(tr(text))
-        self.unsaved_settings_label.setToolTip(tr(text))
+        groups = ', '.join(tr(group) for group in self.unsaved_settings_groups)
+        text = tr('Unsaved: {groups}', groups=groups) if groups else ''
+        self.unsaved_settings_label.setText(text)
+        self.unsaved_settings_label.setToolTip(text)
 
     def save_type_settings(self):
         self.save_display_settings(scope='Event types')
@@ -2579,12 +2641,11 @@ class DataDisplayMixin:
         scope = self.settings_scope_combo.currentText()
         previous_policy = self.playback_frame_policy()
         previous_renderer = self.render_mode_combo.currentText()
-        values = {key: value for key, value in self.display_settings_values().items()
+        current = self.display_settings_values()
+        self._read_display_ini(current)
+        values = {key: value for key, value in current.items()
                   if scope != 'All' and display_settings_group(key) != scope}
-        defaults = {k: v for k, v in self._saved_display_values.items() if not k.startswith('display/hud_custom_')}
-        defaults.update(self._personal_style_defaults)
-        defaults['camera/show_hud'] = defaults['display/hud_camera']
-        for key, value in defaults.items():
+        for key, value in self._saved_display_values.items():
             if settings_scope_contains(key, scope):
                 values[key] = value
         # Pinned IDs belong to this video and are never INI defaults.
@@ -2669,7 +2730,6 @@ class DataDisplayMixin:
             kept.update({k: v for k, v in current['global'].items() if settings_scope_contains(k, scope)})
             return kept
 
-        self.update_saved_display_style_settings(reset_values(self._saved_display_values))
         if self._display_styles_session is not self.session:
             return
         self.session._inherited_style_values = reset_values(self.session._inherited_style_values)
@@ -2795,21 +2855,7 @@ class DataDisplayMixin:
             self.configure_runtime_caches()
         if scope in ('All', 'Overlay renderer'):
             self.reconfigure_overlay_packet_runtime()
-        for key in list(self._saved_display_values):
-            if ((events is not None and key.startswith('event_types/'))
-                    or (verification is not None and key.startswith('verify_types/'))
-                    or (sync_fields is not None and key.startswith('boutlist_sync/'))):
-                del self._saved_display_values[key]
-        if scope in ('All', 'HUD'):
-            for key in list(self._saved_display_values):
-                if key.startswith('display/hud_custom_') and key not in values:
-                    del self._saved_display_values[key]
-        self._saved_display_values.update(values)
-        if scope in ('All', 'HUD'):
-            for key in list(self._personal_style_defaults):
-                if key.startswith('display/hud_custom_') and key not in values:
-                    del self._personal_style_defaults[key]
-        self._personal_style_defaults.update({k: v for k, v in self.display_style_settings_values().items() if k in values})
+        self._display_ini_stamp = None
         self.refresh_settings_dirty_state()
         self.statusBar().showMessage(tr('{v0} settings saved to {v1}', v0=(scope), v1=(settings_path_text(self.settings))), 5000)
 

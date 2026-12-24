@@ -20,8 +20,6 @@ class PoseEditMixin:
     def reset_edit_options(self):
         self.copy_group = None
         self.geometry_mode = 'auto'
-        self.new_pose = 'auto'
-        self.template = None
         self.pending_template = None
         self.reference = None
         self.curve_scope = 'whole'
@@ -34,11 +32,12 @@ class PoseEditMixin:
         self.edit_session = (self.w.session, getattr(self.w,'_document_load_generation',0))
 
     def sync_edit_labels(self):
-        self.w.box_pose_btn.setText(tr({'auto':'Pose','box':'Box only','move':'Move','scale':'Scale'}[self.geometry_mode]))
+        with QSignalBlocker(self.w.box_pose_mode):
+            self.w.box_pose_mode.setCurrentIndex(max(0,self.w.box_pose_mode.findData(self.geometry_mode)))
         with QSignalBlocker(self.w.interp_scope), QSignalBlocker(self.w.interp_replace):
             self.w.interp_scope.setCurrentIndex(self.w.interp_scope.findData(
                 'points' if self.interp_mode=='selected' else self.interp_mode))
-            self.w.interp_replace.setChecked(self.replace)
+            self.w.interp_replace.setCurrentIndex(int(self.replace))
         self.w.update_pose_trajectory()
         self.w.pose_endpoints.refresh(force=True)
 
@@ -54,6 +53,9 @@ class PoseEditMixin:
                 raise ValueError('Select one instance on this frame.')
         return rows.iloc[0] if len(rows) else None
 
+    def box_transform(self):
+        return 'box' if self.curve_scope=='box' else self.geometry_mode
+
     def prepare_box(self, command, tid):
         w, params = self.w, command.params
         if command.op=='update_box':
@@ -63,15 +65,15 @@ class PoseEditMixin:
             if row is None:
                 return
             params['target_uids'] = [str(row['_review_uid'])]
-            params.update(transform(row, params['box'], self.geometry_mode, w.session.width,w.session.height))
+            params.update(transform(row, params['box'], self.box_transform(), w.session.width,w.session.height))
             return
         pending = self.pending_template
         if pending and pending[:2]==(tid,w.current_frame):
             template = pending[2]
-        elif self.new_pose=='box':
+        elif self.curve_scope=='box':
             return
         else:
-            template = self.template if self.new_pose=='empty' else None
+            template = None
         if 'pose_json' in w.session.working_df:
             rows = w.session.track_rows(tid,kept_only=True)
             if not rows.empty:
@@ -99,7 +101,7 @@ class PoseEditMixin:
             self.placing_uid = str(row['_review_uid'])
             self.node.setCurrentIndex(0)
 
-    def options(self, page):
+    def options(self):
         w = self.w
         if self.previewing() or w.playback_is_running():
             w.statusBar().showMessage(tr('Pause playback and load the result before editing points.'),5000)
@@ -107,7 +109,7 @@ class PoseEditMixin:
         if self.edit_session != (w.session,getattr(w,'_document_load_generation',0)):
             self.reset_edit_options()
         ids = w.parse_id_text(w.id_edit.text())
-        if len(ids)>1 and page=='add':
+        if len(ids)>1:
             w.statusBar().showMessage(tr('Select one instance on this frame.'),5000)
             return
         tid = next(iter(ids)) if len(ids)==1 else w.active_track_id
@@ -123,7 +125,7 @@ class PoseEditMixin:
         if getattr(self,'edit_options',None):
             self.edit_options.deleteLater()
         d = self.edit_options = QDialog(w)
-        d.setWindowTitle(tr({'box':'Box and pose','add':'Add / copy pose'}[page]))
+        d.setWindowTitle(tr('Add / copy pose'))
         d.setMinimumWidth(335)
         form = QFormLayout(d)
         d.info = QLabel(tr('ID {v0} · Frame {v1}',v0=tid,v1=frame))
@@ -141,14 +143,9 @@ class PoseEditMixin:
                 options[tuple(names)] = make_pose([(float('nan'),)*2]*len(names),names)
         pose = pose or next(iter(options.values()),{})
         labels = self.labels(pose) if pose else {}
-        if page=='box':
-            d.mode = choices([('auto','Auto'),('box','Box only'),('move','Move instance'),('scale','Scale with box')],self.geometry_mode)
-            form.addRow(tr('Change position'),d.mode)
-        items = [('auto','Auto'),('box','Box only'),('empty','Empty pose')]
-        if page=='add':
-            items = [('empty','Empty pose'),('prev','Copy previous'),('next','Copy next'),('frame','Copy frame')]
-        d.source = choices(items,self.new_pose if page=='box' else ('prev' if has_source else 'empty'))
-        form.addRow(tr('New annotation') if page=='box' else tr('Source'),d.source)
+        items = [('empty','Empty pose'),('prev','Copy previous'),('next','Copy next'),('frame','Copy frame')]
+        d.source = choices(items,'prev' if has_source else 'empty')
+        form.addRow(tr('Source'),d.source)
         d.names = QComboBox()
         d.names.setEditable(True)
         d.names.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -156,42 +153,36 @@ class PoseEditMixin:
         d.names.setProperty('translateChoices',False)
         for names in options:
             d.names.addItem(', '.join(names))
-        if self.template:
-            d.names.setCurrentText(', '.join(self.template['nodes']))
         d.names.lineEdit().setPlaceholderText(tr('Point names, separated by commas'))
         form.addRow(tr('Keypoints'),d.names)
-        if page=='add':
-            d.frame = QLineEdit()
-            form.addRow(tr('Frame no.'),d.frame)
-            d.write = choices([('missing','Missing only'),('one','Selected point'),('all','Replace unlocked points')],'missing')
-            d.write.setEnabled(row is not None)
-            form.addRow(tr('Apply to'),d.write)
-            d.ref = self.reference_box(labels,None)
-            form.addRow(tr('Align by'),d.ref)
-            def update_source():
-                key = d.source.currentData()
-                d.names.setEnabled(key=='empty')
-                d.frame.setEnabled(key=='frame')
-                d.ref.setEnabled(key!='empty' and row is not None)
-                d.write.setEnabled(key!='empty' and row is not None)
-                self.ghost = None
-                if key in ('prev','next'):
-                    rows = w.session.track_rows(tid,kept_only=True)
-                    if not rows.empty and 'pose_json' in rows:
-                        rows = rows.loc[rows.pose_json.notna() & rows.pose_json.ne('')]
-                    frames = [] if rows.empty else (rows.frame[rows.frame<frame] if key=='prev' else rows.frame[rows.frame>frame])
-                    f = (max if key=='prev' else min)(frames,default=None)
-                    d.frame.setText(str(int(f)) if f is not None else '')
-                elif key=='empty':
-                    d.frame.clear()
-                self.source_preview(tid,d.frame.text())
-            d.frame.textChanged.connect(lambda text:self.source_preview(tid,text))
-            d.source.currentIndexChanged.connect(update_source)
-            update_source()
-            d.finished.connect(lambda *_:self.source_preview(tid,''))
-        else:
-            d.source.currentIndexChanged.connect(lambda *_:d.names.setEnabled(d.source.currentData()=='empty'))
-            d.names.setEnabled(d.source.currentData()=='empty')
+        d.frame = QLineEdit()
+        form.addRow(tr('Frame no.'),d.frame)
+        d.write = choices([('missing','Missing only'),('one','Selected point'),('all','Replace unlocked points')],'missing')
+        d.write.setEnabled(row is not None)
+        form.addRow(tr('Apply to'),d.write)
+        d.ref = self.reference_box(labels,None)
+        form.addRow(tr('Align by'),d.ref)
+        def update_source():
+            key = d.source.currentData()
+            d.names.setEnabled(key=='empty')
+            d.frame.setEnabled(key=='frame')
+            d.ref.setEnabled(key!='empty' and row is not None)
+            d.write.setEnabled(key!='empty' and row is not None)
+            self.ghost = None
+            if key in ('prev','next'):
+                rows = w.session.track_rows(tid,kept_only=True)
+                if not rows.empty and 'pose_json' in rows:
+                    rows = rows.loc[rows.pose_json.notna() & rows.pose_json.ne('')]
+                frames = [] if rows.empty else (rows.frame[rows.frame<frame] if key=='prev' else rows.frame[rows.frame>frame])
+                f = (max if key=='prev' else min)(frames,default=None)
+                d.frame.setText(str(int(f)) if f is not None else '')
+            elif key=='empty':
+                d.frame.clear()
+            self.source_preview(tid,d.frame.text())
+        d.frame.textChanged.connect(lambda text:self.source_preview(tid,text))
+        d.source.currentIndexChanged.connect(update_source)
+        update_source()
+        d.finished.connect(lambda *_:self.source_preview(tid,''))
         d.error = QLabel()
         d.error.setWordWrap(True)
         form.addRow(d.error)
@@ -213,13 +204,8 @@ class PoseEditMixin:
                     if not names or len(set(names))!=len(names):
                         raise ValueError('Enter unique keypoint names.')
                     template = options.get(names) or make_pose([(float('nan'),)*2]*len(names),names)
-                if page=='box':
-                    self.geometry_mode = d.mode.currentData()
-                    self.new_pose,self.template = key,template
-                    self.sync_edit_labels()
-                else:
-                    if self.create_or_copy(d,tid,row,template) is False:
-                        return
+                if self.create_or_copy(d,tid,row,template) is False:
+                    return
                 d.accept()
             except (ValueError,RuntimeError) as exc:
                 d.error.setText(tr(str(exc)))

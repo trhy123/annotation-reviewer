@@ -165,5 +165,6 @@ def import_project(source,video,output,arenas=False):
                 raw.add_frame(i,empty)
         raw.finish()
         save(True)
+        store.db.execute("CREATE INDEX IF NOT EXISTS pose_frames ON reviewed_detections(frame)")
         raw.close()
     return count

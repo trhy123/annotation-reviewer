@@ -38,7 +38,6 @@ from core.scale_calibration import calibration_mean_scale, declared_uniform_scal
 from core.scale_calibration import calibration_to_json_value
 from core.scale_calibration import compact_json as compact_scale_json
 from typing import Any
-from typing import Callable
 from media.video_timeline import capture_picture_refs
 from media.video_timeline import get_video_timeline
 import copy
@@ -132,7 +131,7 @@ class OperationsFileMixin:
                 close_btn = QPushButton(tr("Close"))
                 close_btn.clicked.connect(close_callback)
                 layout.addWidget(close_btn, row, 3)
-            layout.addWidget(info.parentWidget(), row + 1, 1, 1, 2 if row in (0, 2) else 3)
+            layout.addWidget(info.parentWidget(), row + 1, 1, 1, 2 if row == 0 else 3)
             return edit, info
 
         self.file_video_edit, self.file_video_info_label = add_file_row(0, "Video:", self.open_video_dialog, self.close_current_video)
@@ -141,9 +140,8 @@ class OperationsFileMixin:
         self.time_review_btn.clicked.connect(lambda: show_time_review(self))
         layout.addWidget(self.time_review_btn, 1, 3)
         self.file_annotation_edit, self.file_annotation_info_label = add_file_row(2, "Annotation:", self.select_annotation_source, self.close_selected_annotation_source)
-        layout.addWidget(self.pose_panel.load, 3, 3)
         self.file_annotation_combo.currentIndexChanged.connect(lambda _index: self.update_file_panel())
-        self.file_manual_edit, self.file_manual_info_label = add_file_row(4, "Manual:", self.open_trk_dialog, self.close_current_manual_track)
+        self.file_import_edit, self.file_import_info_label = add_file_row(4, "Import:", self.open_import_dialog, self.close_current_import)
         self.file_demo_edit = QLineEdit()
         self.file_demo_edit.setReadOnly(True)
         self.file_demo_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -289,7 +287,9 @@ class OperationsFileMixin:
         if self.command_mode_tabs.currentWidget() is self.file_tab_widget:
             self.update_file_panel()
 
-    def file_manual_info_text(self) -> str:
+    def file_import_info_text(self) -> str:
+        if self.pose_panel.external_path:
+            return tr("Read-only") + " · " + str(self.pose_panel.external_path)
         rows = self.manual_track_rows()
         if rows.empty:
             return ""
@@ -334,6 +334,10 @@ class OperationsFileMixin:
             overlays.append("IDs")
         if checked("confidence_check"):
             overlays.append("Confidence")
+        panel = self.pose_panel
+        if ('pose_json' in self.session.working_df or panel.external_path) and any(
+                item.isChecked() for item in (panel.points,panel.edges,panel.arrow,panel.names,panel.scores)):
+            overlays.append("Pose")
         camera_enabled = checked("camera_motion_enable_check")
         if camera_enabled and checked("camera_motion_marker_check"):
             overlays.append("Anchor")
@@ -357,7 +361,7 @@ class OperationsFileMixin:
         annotation_text = self.display_file_path(self.session.last_saved_path or self.session.annotation_path)
         if self.session.dirty:
             annotation_text = (annotation_text + " (" + tr("To be saved") + ")") if annotation_text else tr("To be saved")
-        manual_text = self.display_file_path(self.manual_track_path)
+        import_text = self.display_file_path(self.pose_panel.external_source or self.manual_track_path)
         demo_text = self.display_file_path(getattr(self, "last_export_path", ""))
         if self.session.working_df.empty:
             demo_text = ""
@@ -390,11 +394,11 @@ class OperationsFileMixin:
                 (self.display_file_path(sources[0][0]) + " (" + tr("Raw cache") + ")") if sources[0][1] is None else
                 annotation_text or self.display_file_path(sources[0][0]) or tr("Unsaved annotations"))
         input_value_tip(self.file_annotation_combo)
-        self.file_manual_edit.setText(manual_text)
+        self.file_import_edit.setText(import_text)
         self.file_demo_edit.setText(demo_text)
         self.file_video_info_label.setText(tr(self.file_video_info_text()))
         self.file_annotation_info_label.setText(tr(self.file_annotation_info_text()))
-        self.file_manual_info_label.setText(tr(self.file_manual_info_text()))
+        self.file_import_info_label.setText(tr(self.file_import_info_text()))
         self.file_demo_info_label.setText(tr(self.file_export_info_text()))
 
     def remembered_dir(self, key: str, fallback: Path) -> str:
@@ -533,20 +537,9 @@ class OperationsFileMixin:
             except Exception as exc:
                 QMessageBox.warning(self, tr("Annotation import failed"), tr(str(exc)))
 
-    def open_trk_dialog(self) -> None:
-        if self.annotation_commit_busy():
-            return
-        start_dir = resolve_config_path(self.settings.value("paths/last_trk_dir", DEFAULT_INFERENCE_OUTPUT_CONFIG), INFERENCE_RESULTS_DIR)
-        path, _ = get_open_file_name(
-            self,
-            tr("Open manual track file"),
-            str(self.manual_track_path if self.manual_track_path and Path(self.manual_track_path).is_file()
-                else start_dir if start_dir.exists() else SCRIPT_DIR),
-            "Manual track files (*.trk *.csv *.txt *.tsv);;All files (*.*)",
-        )
-        if path:
-            self.remember_dir("paths/last_trk_dir", path)
-            self.open_manual_track_with_metadata_dialog(Path(path))
+    def open_import_dialog(self) -> None:
+        if not self.annotation_commit_busy():
+            self.pose_panel.open_import()
 
     def find_bout_metadata_for_manual_path(self, manual_path: Path) -> dict[str, Any]:
         configured = resolve_config_path(
@@ -1181,6 +1174,12 @@ class OperationsFileMixin:
                     previous={}
                 value = {point: stored for point, stored in value.items()
                          if point not in ('markers', 'marker_types', 'axis_origin')}
+                # Preserve inactive features in an existing nested metadata column.
+                if 'annotation_file' in fields and isinstance(previous, dict):
+                    from core.boutlist_fields import MATCH_ALIGNMENT_FIELDS
+                    for name in (*MATCH_ALIGNMENT_FIELDS, 'camera_motion', 'camera_anchor_keyframes'):
+                        if name not in fields and name in previous:
+                            value[name] = previous[name]
                 for review_key in disabled_review:
                     value.pop(review_key,None)
                     if isinstance(previous,dict) and review_key in previous:
@@ -1205,6 +1204,10 @@ class OperationsFileMixin:
                 updates[key] = new_value
         if not updates:
             message = "No boutlist fields changed."
+            if ('annotation_file' in fields and getattr(self, 'selected_boutlist_row_snapshot', None)
+                    and not saved_review and not sync_review_points):
+                return self.confirm_boutlist_update(path, row_idx, reason,
+                    f"{mapping['annotation_file']}: {fields['annotation_file']}\n{tr(message)}")
             self.statusBar().showMessage(tr(message), 4000)
             if notify_no_changes:
                 QMessageBox.information(self, tr("No changes"), tr(message))
@@ -1270,6 +1273,34 @@ class OperationsFileMixin:
                     self.pending_bout_metadata[key] = value
         self.statusBar().showMessage(tr('Updated boutlist: {v0}', v0=(path.name)))
         return True
+
+    def annotation_save_boutlist_fields(self, match_fields, camera_enabled):
+        """Offer only active calibration and alignment data during an annotation save."""
+        from core.boutlist_fields import MATCH_ALIGNMENT_FIELDS
+
+        fields = self.current_marker_boutlist_fields()
+        ignored = set()
+        if camera_enabled:
+            fields['camera_motion'] = 1
+        else:
+            ignored.update(('camera_motion', 'camera_anchor_keyframes'))
+        if self.manual_track_path and (self._manual_match_source_revision >= 0
+                                       or not self.manual_match_df.empty
+                                       or self.manual_binding_model.finalized_tracks):
+            fields.update(match_fields)
+        else:
+            ignored.update(MATCH_ALIGNMENT_FIELDS)
+        points = fields['info_points']
+        for key in ignored:
+            fields.pop(key, None)
+            points.pop(key, None)
+        if not fields['info_events']:
+            fields.pop('info_events')
+        if not fields.get('scale_px_per_cm'):
+            points.pop('scale_px_per_cm', None)
+        if not points.keys() - {'marker_types'}:
+            fields.pop('info_points')
+        return fields
 
     def current_marker_boutlist_fields(self) -> dict[str, Any]:
         from core.boutlist_fields import MATCH_ALIGNMENT_FIELDS
@@ -1820,9 +1851,20 @@ class OperationsFileMixin:
             return
         current_video = self.session.video_path
         generation=getattr(self,'_document_load_generation',0)
-        self.load_annotation(path)
-        if generation!=getattr(self,'_document_load_generation',0):
+        previous = self.session
+        row = self.selected_boutlist_row_snapshot
+        linked = bool(row and self.selected_boutlist_path and current_video and
+                      self.selected_boutlist_row_index is not None and
+                      getattr(self, '_bout_is_open', False))
+        if linked and str(row.get('origin_video_file', '')).strip():
+            origin = self.resolve_video_from_boutlist(str(row['origin_video_file']), self.selected_boutlist_path)
+            linked = bool(origin and origin.resolve() == Path(current_video).resolve())
+        self.load_annotation(path, metadata_override=row if linked else None, from_boutlist=linked)
+        if (generation!=getattr(self,'_document_load_generation',0) or self.session is previous
+                or self.session.annotation_path != path):
             return
+        # The inference database is a source, not a user-selected editing destination.
+        self.session._inference_source = path.resolve()
         if current_video is not None and self.session.video_path is None:
             self.load_video(current_video, refresh=False)
         self.temporary_inference_rows_by_frame.clear()
@@ -2010,6 +2052,7 @@ class OperationsFileMixin:
         self.cancel_idle_layer_cache(clear_memory=True)
 
         self.clear_file_visual_state()
+        self.pose_panel.detach()
         self.session = V5AnnotationSession()
         self.session.default_marker_types = self.marker_types
         self.update_index_interface()
@@ -2320,6 +2363,14 @@ class OperationsFileMixin:
             return
         self.close_current_bout()
 
+    def close_current_import(self) -> None:
+        if self.pose_panel.external_path:
+            self.pose_panel.detach()
+            self.canvas.update()
+            self.update_file_panel()
+        else:
+            self.close_current_manual_track()
+
     def close_current_manual_track(self) -> None:
         if self.annotation_commit_busy():
             return
@@ -2609,21 +2660,15 @@ class OperationsFileMixin:
                 QMessageBox.warning(self, tr('Save failed'),
                                     tr('This Boutlist review targets a legacy CSV. Save As to SQLite and update annotation_file before continuing.'))
                 return
-        verify = self.verify_before_save_check.isChecked()
-        if verify and not self.show_review_verification_dialog(after_save=True):
-            self.statusBar().showMessage(tr("Save canceled: review verification was not confirmed."), 5000)
-            QMessageBox.information(
-                self,
-                tr("Save canceled"),
-                tr("The review verification was not confirmed. No file was saved."),
-            )
-            return
         target_only = bool(getattr(self, 'save_target_only', False)) and (review_target is None or save_as)
         target_ranges = (self.session.analysis_ranges() or [(1, self.session.max_frame)]) if target_only else []
         frame_range = (target_ranges[0] if len(target_ranges) == 1 else tuple(target_ranges)) if target_ranges else None
         stem = self.clean_annotation_save_stem()
         previous = review_source or previous_project
-        source = previous or self.session.video_path
+        first_save = not previous or (review_target is None and (
+            Path(previous).suffix.lower() not in {'.sqlite', '.sqlite3', '.db'}
+            or Path(previous).resolve() == getattr(self.session, '_inference_source', None)))
+        source = (self.session.video_path if first_save else None) or previous or self.session.video_path
         default_dir = (Path(source).parent if source else
                        resolve_config_path(self.settings.value("paths/last_save_dir", "."), SCRIPT_DIR))
         stamp_suffix = f"_{time.strftime('%Y%m%d_%H%M%S')}" if save_as else ""
@@ -2638,7 +2683,7 @@ class OperationsFileMixin:
             if not save_as or destination.exists() or destination.is_symlink():
                 raise ValueError('Save As requires a new destination.')
             out_path = str(destination)
-        elif not save_as and not target_only and previous and Path(previous).suffix.lower() in {'.sqlite', '.sqlite3', '.db'}:
+        elif not save_as and not target_only and not first_save:
             out_path = str(previous)
         else:
             filters = "SQLite result (*.sqlite)"
@@ -2663,7 +2708,16 @@ class OperationsFileMixin:
         if target_only and self.session.is_protected_segment_target(out_path):
             QMessageBox.warning(self, tr('Save failed'), tr('Save the selected ranges to a separate file.'))
             return
-        replace_existing = save_as and Path(out_path).is_file()
+        verify = self.verify_before_save_check.isChecked()
+        if verify and not self.show_review_verification_dialog(after_save=True):
+            self.statusBar().showMessage(tr("Save canceled: review verification was not confirmed."), 5000)
+            QMessageBox.information(
+                self,
+                tr("Save canceled"),
+                tr("The review verification was not confirmed. No file was saved."),
+            )
+            return
+        replace_existing = (save_as or first_save) and Path(out_path).is_file()
         raw_choice = {} if csv_export else self.prepare_save_raw_source(out_path)
         if raw_choice is None:
             return
@@ -2752,8 +2806,8 @@ class OperationsFileMixin:
             event_types = copy.deepcopy(list(self.event_type_map().values()))
             save_revision = int(self._annotation_revision)
             review_submission=getattr(self,"_review_submission",None)
-            saved_point_fields = copy.deepcopy(self.current_marker_boutlist_fields())
-            saved_point_fields.update(match_fields)
+            saved_point_fields = copy.deepcopy(self.annotation_save_boutlist_fields(
+                match_fields, camera_payload['camera_enabled']))
             QApplication.processEvents()
             save_gate.check()
             self._review_submission = None
@@ -2840,14 +2894,14 @@ class OperationsFileMixin:
         def snapshot_ready() -> None:
             self.annotation_save_snapshot_pending = False
 
-        def show_saved(title: str, message: str) -> None:
+        def show_saved(title, paths, note='') -> None:
             if not isValid(self) or getattr(self, '_closing', False):
                 return
             self.set_background_progress(progress_key)
             if destination is None:
-                QMessageBox.information(self, tr(title), tr(message))
+                QMessageBox.information(self, tr(title), note or tr("Saved"), paths=paths)
             else:
-                self.statusBar().showMessage(message, 8000)
+                self.statusBar().showMessage(' · '.join(filter(None, [tr(title), *map(str, paths), note])), 8000)
 
         def show_post_save_dialogs() -> None:
             if not isValid(self) or getattr(self, '_closing', False):
@@ -2861,23 +2915,24 @@ class OperationsFileMixin:
             if not result:
                 return
             csv_out, log_out, metadata_out = result
-            msg = f"Saved:\n{csv_out}" + (f"\n{log_out}" if log_out else "")
+            paths = [p for p in (csv_out, log_out) if p]
             if provisional:
-                show_saved("Saved", msg + '\n' + tr("Estimated copy saved. Save again after indexing to keep corrected frames."))
+                show_saved("Saved", paths, tr("Estimated copy saved. Save again after indexing to keep corrected frames."))
                 return
             if (not target_only and review_submission and getattr(self.session, 'review_queue_target', None) is review_target
                     and self._annotation_revision == save_revision == review_submission[5]):
                 self.prompt_update_boutlist_fields(review_submission[4], reason="Saved verification",
                                                    include_empty=True, saved_review=review_submission)
             if csv_export:
-                msg += f"\n{metadata_out}\n\nCSV exported. The current working file is unchanged. Use Save to persist the complete SQLite project."
-                show_saved("CSV exported", msg)
+                if metadata_out:
+                    paths.append(metadata_out)
+                show_saved("CSV exported", paths, tr("The current working file is unchanged. Use Save to persist the complete SQLite project."))
                 return
             if target_only:
-                show_saved("Saved", msg)
+                show_saved("Saved", paths)
                 return
             if self.session is not saving_session or getattr(self.session, '_document_generation', 0) != saving_document:
-                show_saved("Saved", msg)
+                show_saved("Saved", paths)
                 return
             if review_target is not None:
                 current_target = getattr(self.session, 'review_queue_target', None)
@@ -2890,23 +2945,23 @@ class OperationsFileMixin:
                     if not changed or self.prompt_update_boutlist_fields(
                             changed, reason="Saved review points", include_empty=True, sync_review_points=True):
                         saving_session.review_queue_saved_points = saved_point_fields
-                show_saved("Saved", msg)
+                show_saved("Saved", paths)
                 return
 
             if destination is not None and not self.selected_boutlist_row_snapshot:
-                show_saved("Saved", msg)
+                show_saved("Saved", paths)
                 return
-            prompts: list[Callable[[], None]] = [
-                lambda: self.prompt_update_boutlist_fields(
-                    {"annotation_file": str(Path(csv_out).resolve())},
-                    reason=(
-                        "The edited annotation database was saved. Use it as this "
-                        "bout's annotation_file?"
-                    ),
-                )
-            ]
-            prompts.append(lambda:self.prompt_update_boutlist_fields(saved_point_fields,
-                 reason="The saved annotation metadata differs from the Boutlist. Update it?",include_empty=True))
+            annotation = {"annotation_file": str(Path(csv_out).resolve())}
+            reason = tr("The edited annotation database was saved. Use it as this bout's annotation_file?")
+            if self.selected_boutlist_row_snapshot:
+                prompts = [lambda: self.prompt_update_boutlist_fields(
+                    {**annotation, **saved_point_fields}, reason=reason, include_empty=True)]
+            else:
+                prompts = [
+                    lambda: self.prompt_update_boutlist_fields(annotation, reason=reason),
+                    lambda: self.prompt_update_boutlist_fields(saved_point_fields,
+                        reason="The saved annotation metadata differs from the Boutlist. Update it?", include_empty=True),
+                ]
 
             def run_prompt(index: int = 0) -> None:
                 if not isValid(self) or getattr(self, '_closing', False):
@@ -2915,7 +2970,7 @@ class OperationsFileMixin:
                         or getattr(self.session, '_document_generation', 0) != saving_document
                         or getattr(self.session, 'review_queue_target', None) is not review_target
                         or index >= len(prompts)):
-                    show_saved("Saved", msg)
+                    show_saved("Saved", paths)
                     return
                 self.raise_()
                 self.activateWindow()
@@ -2976,6 +3031,7 @@ class OperationsFileMixin:
                 self.last_annotation_save_path = Path(result[0])
                 saving_session._save_command_signatures[save_token] = save_source._save_command_signatures[save_token]
                 saving_session.mark_saved(save_token, session_snapshot.saved_store_revision, Path(result[0]))
+                saving_session._inference_source = None
                 saving_session.adopt_saved_camera_solution(
                     session_snapshot, current_camera=self.compact_camera_state())
                 saving_session.metadata.update(raw_choice)
@@ -2989,7 +3045,6 @@ class OperationsFileMixin:
                 saving_session._inherited_style_values = {
                     k: v for k, v in display_styles['global'].items()
                     if compact_save or k not in sqlite_styles.get('global', {})}
-                self.update_saved_display_style_settings(display_styles['global'])
                 if self._current_project_display_styles == display_styles:
                     saving_session.metadata[PROJECT_DISPLAY_STYLE_KEY] = display_styles
                 self.refresh_settings_dirty_state()

@@ -66,14 +66,22 @@ def draw_export_axes(painter, rect, scene, transform, options):
                   outline=(0, 0, 0, alpha), outline_width=label_outline, weight=500)
 
 
-def pose_frames(df, ranges):
+def pose_frames(df, ranges, external_path=None):
     """Share the source row references across raster and retained exports."""
     from core.reviewer_core import bool_keep_mask, safe_int
+    rows = {}
+    if external_path:
+        import sqlite3
+        from contextlib import closing
+        from pathlib import Path
+        with closing(sqlite3.connect(Path(external_path).resolve().as_uri()+'?mode=ro', uri=True)) as db:
+            for a,b in ranges:
+                for f,pose in db.execute('SELECT frame,pose_json FROM reviewed_detections WHERE frame BETWEEN ? AND ?', (a,b)):
+                    rows.setdefault(f, []).append((pose, None))
     if 'pose_json' not in df:
-        return {}
+        return rows
     keep = bool_keep_mask(df) & df['pose_json'].notna()
     data = df.loc[keep, ['frame', 'pose_json'] + (['pose_review'] if 'pose_review' in df else [])]
-    rows = {}
     for frame, value, *review in data.itertuples(name=None, index=False):
         f = safe_int(frame, None)
         if f is not None and any(start <= f <= end for start, end in ranges):

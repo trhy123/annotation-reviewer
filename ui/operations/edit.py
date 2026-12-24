@@ -109,7 +109,7 @@ class OperationsEditMixin:
         self.all_frames_check.stateChanged.connect(self.all_frames_changed)
         grid.addWidget(QLabel(tr("ID:")), 0, 0)
         grid.addWidget(self.id_edit, 0, 1)
-        grid.addWidget(self.all_ids_check, 0, 3)
+        grid.addWidget(self.all_ids_check, 0, 2)
         self.range_current_btn = QPushButton(tr("Range:"))
         self.range_current_btn.setFlat(True)
         self.range_current_btn.setStyleSheet('QPushButton { padding: 0; border: none; background: transparent; text-align: left; }')
@@ -118,7 +118,7 @@ class OperationsEditMixin:
         self.range_current_btn.clicked.connect(self.reset_range_to_current)
         grid.addWidget(self.range_current_btn, 1, 0)
         grid.addWidget(self.range_edit, 1, 1)
-        grid.addWidget(self.all_frames_check, 1, 3)
+        grid.addWidget(self.all_frames_check, 1, 2)
 
         self.up_btn = QPushButton(tr("↑"))
         self.left_btn = QPushButton(tr("←"))
@@ -170,20 +170,21 @@ class OperationsEditMixin:
         self.clear_xywh_btn.setFixedWidth(50)
         xywh_row.addWidget(self.clear_xywh_btn)
         xywh_row.addStretch(1)
-        grid.addWidget(xywh_widget, 2, 0, 1, 3)
+        grid.addWidget(xywh_widget, 2, 0, 1, 5)
         self.edit_link_selection_check = QCheckBox(tr("Link selection"))
         self.edit_link_selection_check.setChecked(True)
         self.edit_link_selection_check.toggled.connect(
             self.match_link_selection_changed
         )
-        grid.addWidget(self.edit_link_selection_check, 2, 3, 1, 2)
+        grid.addWidget(self.edit_link_selection_check, 1, 3)
         shared_layout.addLayout(grid)
 
-        layout.addWidget(shared)
+        layout.addWidget(shared, 0)
+        layout.addSpacing(3)
         self.edit_tabs = ContentSizedTabs()
         self.edit_tabs.setMaximumHeight(160)
         self.edit_tabs.currentChanged.connect(self.edit_page_changed)
-        layout.addWidget(self.edit_tabs)
+        layout.addWidget(self.edit_tabs, 1)
 
         box_group = QWidget()
         bg = QGridLayout(box_group)
@@ -219,8 +220,11 @@ class OperationsEditMixin:
         self.change_cycle.checkStateChanged.connect(self.set_change_cycle)
         self.change_continuous_check.toggled.connect(self.sync_change_cycle)
         self.change_next_frame_check.toggled.connect(self.sync_change_cycle)
-        self.box_pose_btn = QPushButton(tr("Pose"))
-        self.box_pose_btn.clicked.connect(lambda: self.pose_panel.options("box"))
+        self.box_pose_mode = QComboBox()
+        for key, label in [('auto','Auto'),('move','Move'),('scale','Scale with box')]:
+            self.box_pose_mode.add_translated_item(tr(label),key)
+        self.box_pose_mode.setToolTip(tr('Move the skeleton with the box or scale it when resizing.'))
+        self.box_pose_mode.currentIndexChanged.connect(self.change_pose_geometry)
         self.change_confirm_check = CyclicTriStateCheckBox(tr("Confirm"))
         self.change_confirm_check.setCheckState(Qt.CheckState.PartiallyChecked)
         set_help(self.change_confirm_check, help_message('operations.edit.change_confirm_check'))
@@ -264,7 +268,7 @@ class OperationsEditMixin:
         bg.addWidget(self.change_mode_combo, 1, 1)
         bg.addWidget(self.apply_change_btn, 1, 2)
         bg.addWidget(self.change_cycle, 1, 3)
-        bg.addWidget(self.box_pose_btn, 1, 4)
+        bg.addWidget(self.box_pose_mode, 1, 4)
         self.clear_class_btn = QPushButton(tr("Change class:"))
         self.clear_class_btn.setFlat(True)
         self.clear_class_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -366,8 +370,8 @@ class OperationsEditMixin:
             self.anchor_field_edits[which] = fields
             fields["frame"].textChanged.connect(lambda _text: self.update_slider_marks())
         from ui.widgets import CompactTextButton
-        self.use_a_btn = CompactTextButton(tr("Set A"))
-        self.use_b_btn = CompactTextButton(tr("Set B"))
+        self.use_a_btn = CompactTextButton(tr("Set as A"))
+        self.use_b_btn = CompactTextButton(tr("Set as B"))
         self.clear_interpolate_btn = QPushButton(tr('C'))
         self.clear_interpolate_btn.setFixedSize(24,24)
         self.clear_interpolate_btn.clicked.connect(self.clear_interpolation_fields)
@@ -383,9 +387,11 @@ class OperationsEditMixin:
         for key,label in [('both','Both'),('points','Points only'),('box','Box only')]:
             self.interp_scope.add_translated_item(tr(label),key)
         self.interp_scope.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.interp_scope.setMinimumContentsLength(6)
-        self.interp_scope.setMinimumWidth(100)
-        self.interp_replace = QCheckBox(tr('Replace'))
+        self.interp_scope.setMinimumContentsLength(4)
+        self.interp_scope.setMinimumWidth(68)
+        self.interp_replace = QComboBox()
+        self.interp_replace.add_translated_item(tr('Fill missing'), 'fill')
+        self.interp_replace.add_translated_item(tr('Replace'), 'replace')
         self.interp_replace.setToolTip(tr('Replace existing boxes or unlocked points in the selected scope.'))
         self.interp_pose_label = QLabel(tr('Pose'))
         self.interp_expand = {}
@@ -426,7 +432,13 @@ class OperationsEditMixin:
         self.swap_tab_widget = swap
         self.edit_tabs.addTab(swap, tr("Swap"))
         self.trajectory_panel = self._build_trajectory_panel()
-        grid.addWidget(self.trajectory_panel.pose_fields, 0, 2, 2, 1)
+        target = QHBoxLayout()
+        target.setSpacing(3)
+        target.addWidget(QLabel(tr('Target:')))
+        target.addWidget(self.trajectory_panel.pose_scope,1)
+        grid.addLayout(target,0,3)
+        xywh_row.insertWidget(0,QLabel(tr('Reference:')))
+        xywh_row.insertWidget(1,self.trajectory_panel.pose_ref)
         self.edit_tabs.addTab(self.trajectory_panel, tr("Trajectory"))
         self.edit_tabs.optional_page = self.trajectory_panel
 
@@ -1650,6 +1662,10 @@ class OperationsEditMixin:
             if self.pending_draw_context is None:
                 self.canvas.set_pending_box(None)
             return
+        if getattr(self,'pose_panel',None) and self.pose_panel.reference and self.edit_tabs.currentIndex()==0:
+            self.clear_linear_change_preview()
+            self.canvas.set_pending_box(None)
+            return
         values = self.change_box_values(keys)
         if values is None:
             self.clear_linear_change_preview()
@@ -2159,6 +2175,10 @@ class OperationsEditMixin:
                 self.add_draw_check.blockSignals(False)
         self.sync_box_edit_modes()
 
+    def change_pose_geometry(self):
+        self.pose_panel.geometry_mode = self.box_pose_mode.currentData()
+        self.canvas.update()
+
     def change_mode_combo_changed(self, _index: int = -1) -> None:
         if self.apply_change_btn.isChecked():
             self.set_change_edit_active(True)
@@ -2483,6 +2503,9 @@ class OperationsEditMixin:
                 self.set_change_edit_active(False)
             return False
         ok = bool(self.command_apply_change())
+        if ok and self.pose_panel.reference and self.edit_tabs.currentIndex()==0 and trigger_name=='enter':
+            self.set_change_edit_active(True)
+            return True
         if ok and continuous:
             last = self._continuous_change_commands[-1] if self._continuous_change_commands else None
             if last and last.op=='add' and last.params.get('pose_json'):
@@ -2848,6 +2871,20 @@ class OperationsEditMixin:
         self.statusBar().showMessage(tr('Selection reduced.'), 5000)
 
     def command_apply_change(self) -> bool:
+        pose = self.pose_panel
+        if pose.reference and self.edit_tabs.currentIndex()==0 and not self.change_draw_check.isChecked():
+            tid = self.trajectory_target_id()
+            try:
+                row = pose.selection(tid) if tid is not None else None
+            except ValueError as exc:
+                self.statusBar().showMessage(tr(str(exc)),5000)
+                return False
+            coords = self.change_box_values(['x','y'])
+            if row is None or not coords or 'x' not in self.active_change_keys():
+                return False
+            return bool(pose.submit(str(row['_review_uid']),pose.reference,
+                                    'place' if pose.curve_scope=='point' else 'move',
+                                    self.reviewer_api.revision(),**coords))
         keys = ["x", "y", "w", "h"] if self.change_draw_check.isChecked() else self.active_change_keys()
         if not keys:
             self.statusBar().showMessage(tr("No position change: no edit mode is active."), 5000)

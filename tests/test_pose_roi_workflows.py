@@ -321,6 +321,93 @@ class PoseWorkflowTests(unittest.TestCase):
             self.assertEqual(new.pose_panel.links_for(edited), custom)
             self.assertEqual(new.pose_panel.links_for(decode(pose()))[1], ['thorax','head'])
 
+    def test_pose_settings_scope_and_source_defaults(self):
+        from ui.pose_profiles import profiles_for
+        import test_settings_roundtrip
+        w = self.w
+        panel = w.pose_panel
+        w.session.metadata['pose_model_id'] = 'a'*64
+        w.session.base_df = w.session.base_df.assign(pose_json=pose())
+        w.session.rebuild()
+        w.show()
+        self.app.processEvents()
+        self.assertGreaterEqual(w.settings_scope_combo.findText('Pose'),0)
+        panel.open_definitions()
+        dialog = panel.names_dialog
+        key = encode(['head','thorax','abdomen'])
+        dialog.groups[key][0][2].setText('Head A')
+        dialog.apply()
+        panel.names.setChecked(True)
+        panel.edges.setChecked(False)
+        panel.save_links(decode(pose()),[['head','abdomen']],['abdomen','head'])
+        w.save_display_settings(scope='Pose')
+        path = Path(w.settings.fileName())
+        with test_settings_roundtrip.SettingsRoundtripTests.window(self,path) as other:
+            self.assertTrue(other.pose_panel.names.isChecked())
+            self.assertFalse(other.pose_panel.edges.isChecked())
+            self.assertEqual(other.pose_panel.links_for(decode(pose())),([['head','abdomen']],['abdomen','head']))
+            self.assertEqual(profiles_for(other,dict(pose_model_id='a'*64))[key]['labels'][0],'Head A')
+            self.assertEqual(profiles_for(other,dict(pose_model_id='b'*64)),{})
+            self.assertEqual(profiles_for(other,dict(pose_model_id='a'*64,pose_profiles={})),{})
+            self.assertEqual(profiles_for(other,dict(pose_import='one.slp')),{})
+
+    def test_box_and_pose_canvas_share_reference_and_selection(self):
+        w = self.w
+        api, s = w.reviewer_api,w.session
+        s.base_df = s.base_df.assign(pose_json=[pose(y=i*20) for i in s.base_df.track_id],w=60,h=18)
+        s.rebuild()
+        w.show()
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentIndex(0)
+        self.app.processEvents()
+
+        def draw(*points):
+            w.canvas.overlay_frame_id = w.current_frame
+            api.call('canvas',frame=5,points=list(points),revision=api.revision(),allow_actions=True)
+            self.app.processEvents()
+
+        with patch.object(w,'require_video_index',return_value=True), \
+                patch.object(w,'prepare_for_annotation_edit',return_value=True), patch.object(w,'sync_video_to_frame'):
+            draw([75,40])
+            self.assertEqual((w.active_track_id,w.pose_panel.reference),(2,'head'))
+            self.assertEqual(w.trajectory_panel.pose_scope.currentData(),'point')
+            self.assertEqual(float(w.x_edit.text()),75)
+            w.apply_change_btn.click()
+            draw([75,40],[80,43])
+            self.assertTrue(w.apply_change_btn.isChecked())
+            self.assertEqual(len(s.commands),1)
+            draw([24,40])
+            self.assertEqual(w.pose_panel.reference,'abdomen')
+            draw([38,40])
+            self.assertIsNone(w.pose_panel.reference)
+            self.assertEqual(w.trajectory_panel.pose_scope.currentData(),'whole')
+            w.edit_tabs.setCurrentWidget(w.pose_panel)
+            draw([75,20])
+            self.assertEqual((w.active_track_id,w.pose_panel.node.currentData()),(1,'head'))
+            self.assertEqual(len(s.commands),1)
+
+    def test_external_pose_attachment_keeps_workspace_and_export_in_sync(self):
+        import sqlite3
+        from rendering.export_annotations import pose_frames
+        w,s = self.w,self.w.session
+        before = s.working_df.copy()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'external.sqlite'
+            db = sqlite3.connect(path)
+            db.execute('CREATE TABLE reviewed_detections(frame INTEGER, pose_json TEXT)')
+            db.execute('INSERT INTO reviewed_detections VALUES(5,?)',(pose(),))
+            db.commit()
+            db.close()
+            w.pose_panel.attach(path.with_suffix('.slp'),path)
+            with self.assertRaises(sqlite3.OperationalError):
+                w.pose_panel.external_db.execute('DELETE FROM reviewed_detections')
+            self.assertEqual(w.pose_panel.display_rows()[0]['pose_json'],pose())
+            frames = pose_frames(before,[(5,6)],w.pose_panel.export_options()['external_path'])
+            self.assertEqual(frames[5],[(pose(),None)])
+            w.close_current_import()
+            self.assertFalse(w.pose_panel.display_rows())
+            self.assertTrue(before.equals(s.working_df))
+
     def test_pose_uses_shared_id_but_edits_only_the_current_instance(self):
         w = self.w
         s = w.session

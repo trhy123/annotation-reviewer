@@ -302,7 +302,7 @@ class ReviewerAPI(QObject, WorkflowActions):
         controls.gesture(self.parent(), frame, points, space, button, modifiers, double)
 
     def _open_file(self, kind: str, path: str):
-        """Open a local video, annotation, manual (.trk), boutlist or review_queue via the normal workflow. Keep any confirmations."""
+        """Open a local video, annotation, import, manual (.trk), boutlist or review_queue via the normal workflow. Keep any confirmations."""
         from pathlib import Path
         w = self.parent()
         source = Path(path)
@@ -313,6 +313,8 @@ class ReviewerAPI(QObject, WorkflowActions):
                 w.load_video(source, replace_bout=True)
         elif kind == 'annotation' and source.suffix.lower() in ('.sqlite', '.sqlite3', '.csv', '.db'):
             w.import_annotation_dialog(source)
+        elif kind == 'import':
+            w.pose_panel.open_import(source)
         elif kind == 'manual' and source.suffix.lower() == '.trk':
             w.open_manual_track_with_metadata_dialog(source)
         elif kind == 'boutlist' and source.suffix.lower() == '.csv':

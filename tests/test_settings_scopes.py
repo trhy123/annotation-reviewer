@@ -15,6 +15,37 @@ class SettingsScopeTests(unittest.TestCase):
     setUpClass = classmethod(test_settings_roundtrip.SettingsRoundtripTests.setUpClass.__func__)
     window = test_settings_roundtrip.SettingsRoundtripTests.window
 
+    def test_display_save_tracks_disk_including_external_changes_and_project_styles(self):
+        from core.display_settings import PROJECT_DISPLAY_STYLE_KEY
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:
+            w.box_thickness_spin.setValue(3)
+            w.after_start_alpha_spin.setValue(137)
+            w.settings_scope_combo.setCurrentText('Box')
+            w.save_display_settings_btn.click()
+            self.assertEqual(w.unsaved_settings_groups, ['Trail after'])
+            w.settings_scope_combo.setCurrentText('All')
+            w.save_display_settings_btn.click()
+            self.app.processEvents()
+            self.assertEqual(w.unsaved_settings_groups, [])
+            self.assertEqual(w.unsaved_settings_label.text(), '')
+            disk = QSettings(w.settings.fileName(), QSettings.Format.IniFormat)
+            disk.setValue('display/box_line', 5)
+            disk.sync()
+            w.refresh_settings_dirty_state()
+            self.assertEqual(w.unsaved_settings_groups, ['Box'])
+            self.assertEqual(w.box_thickness_spin.value(), 3)
+            w.box_thickness_spin.setValue(5)
+            w.refresh_settings_dirty_state()
+            self.assertEqual(w.unsaved_settings_label.text(), '')
+            w.session.metadata[PROJECT_DISPLAY_STYLE_KEY] = {'global': {'display/box_line': 6}}
+            w.restore_project_display_styles()
+            w.refresh_settings_dirty_state()
+            self.assertEqual(w.unsaved_settings_groups, ['Box'])
+            w.settings_scope_combo.setCurrentText('Box')
+            w.reset_display_settings_btn.click()
+            self.assertEqual(w.box_thickness_spin.value(), 5)
+            self.assertEqual(w.unsaved_settings_label.text(), '')
+
     def test_hud_ok_updates_preview_but_only_save_settings_writes_defaults(self):
         from ui.hud_types import HudTypesDialog
         with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:

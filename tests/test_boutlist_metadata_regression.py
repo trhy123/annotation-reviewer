@@ -930,8 +930,8 @@ class BoutlistMetadataTests(unittest.TestCase):
             self.assertEqual(values['frame_offset'], 7)
             self.assertEqual(values['info_events'], new_events)
             self.assertEqual(values['camera_anchor_keyframes']['keyframes'], new_camera['keyframes'])
-            self.assertEqual([call.args[0]['trk_capture_frame'] for call in sync.call_args_list
-                              if 'trk_capture_frame' in call.args[0]], [8244])
+            # Resolving metadata conflicts does not run Tracker matching.
+            self.assertFalse(any('trk_capture_frame' in call.args[0] for call in sync.call_args_list))
             w.load_annotation(path, auto_open_video=False)
             self.assertIsNone(w._metadata_conflict_dialog)
             self.assertEqual(w.match_trk_capture_spin.value(), 8244)

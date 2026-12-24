@@ -186,7 +186,8 @@ class ReviewerTests(unittest.TestCase):
         invoke('script_btn', 'click')
         self.app.processEvents()
         try:
-            self.assertNotIn('open_video_action', api.call('controls'))
+            self.assertFalse(w.script_dialog.isModal())
+            self.assertIn('open_video_action', api.call('controls'))
             self.assertFalse(api.call('state')['script']['running'])
             invoke('script.ranges', 'text', '2-5')
             self.assertEqual(w.script_dialog.ranges.text(), '2-5')

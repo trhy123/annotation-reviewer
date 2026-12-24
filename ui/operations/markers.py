@@ -94,7 +94,6 @@ class OperationsMarkersMixin:
         types = QPushButton(tr('Types'))
         types.clicked.connect(self.open_marker_types)
         controls.addWidget(types)
-        controls.addStretch(1)
         layout.addWidget(group)
         table = self.marker_table = ToggleSelectionTable(2, 0, panel)
         table.setSortingEnabled(False)

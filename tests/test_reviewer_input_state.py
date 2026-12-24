@@ -51,7 +51,7 @@ class ReviewerInputStateTests(unittest.TestCase):
                     w.anchor_field_edits[which]['id'].setText(identity)
                     w.anchor_field_edits[which]['frame'].setText(frame)
                 w.range_edit.setText('99')
-                with patch.object(w,'after_model_changed'),patch('ui.operations.interpolate.QMessageBox.question',return_value=QMessageBox.StandardButton.Yes):
+                with patch.object(w,'after_model_changed'),patch('ui.reviewer_controls.review_question',return_value=QMessageBox.StandardButton.Yes):
                     w.command_interpolate()
                 kept=w.session.working_df.loc[w.session.working_df.analysis_keep.eq(1)]
                 self.assertEqual(sorted(kept.frame.astype(int)),list(range(2,10)))
