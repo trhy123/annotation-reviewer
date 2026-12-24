@@ -47,7 +47,10 @@ def finalize_poses(engine, frames):
                 continue
             if screened:
                 for item in options:
-                    item[0]['pose_review'] = 'multiple'
+                    # A competing instance can itself have weak or missing keypoints.
+                    previous = item[0].get('pose_review')
+                    item[0]['pose_review'] = ('multiple,'+previous if previous in ('missing_point','short_axis')
+                                              else 'multiple')
             if not flags['pose_reselect']:
                 continue
             sides = [next((unique[k] for j in range(1,6) if (k:=f+j*step) in unique),None)
@@ -67,7 +70,9 @@ def finalize_poses(engine, frames):
                 if cost(order[0])<1 and cost(order[1])-cost(order[0])>.25:
                     winners.append(order[0])
             if len(winners)==2 and winners[0] is winners[1]:
-                winners[0][0]['pose_review'] = 'reselected'
+                winner = winners[0][0]
+                winner['pose_review'] = (winner['pose_review'].replace('multiple','reselected',1)
+                                         if screened else 'reselected')
                 for item in options:
                     if item is not winners[0]:
                         frames[f]['data'].remove(item[0])

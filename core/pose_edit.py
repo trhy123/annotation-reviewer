@@ -3,7 +3,7 @@ from copy import deepcopy
 from bisect import bisect_left
 import math
 
-from core.pose import decode, encode, point
+from core.pose import decode, encode, point, point_geometry
 
 
 def empty_node():
@@ -48,6 +48,12 @@ def transform(row, box, mode, width=0, height=0):
         inside(px, py, width, height)
         manual(node, px, py)
     return dict(pose_json=encode(pose), pose_review='manual')
+
+
+def clamp_drag(x, y, width, height):
+    """Snap a dragged point to an edge without quantizing in-frame observations."""
+    return (x if 0 <= x < width else max(0, min(width-1, x)),
+            y if 0 <= y < height else max(0, min(height-1, y)))
 
 
 def inside(x, y, width, height):
@@ -219,6 +225,7 @@ def curve_result(row, xy, reference, scope, width, height):
         if (x,y)==point(pose,reference):
             return box
         manual(pose['nodes'][reference], x,y)
+        box.update(point_geometry(pose,width,height))
         return dict(box,pose_json=encode(pose),pose_review='manual')
     if reference:
         a,b = point(pose,reference)

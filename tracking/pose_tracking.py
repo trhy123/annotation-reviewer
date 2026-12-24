@@ -4,7 +4,7 @@ from dataclasses import replace
 import math
 from statistics import median
 
-from core.pose import decode, encode, point
+from core.pose import decode, encode, point, point_geometry
 from tracking.tracking_engine import TrackingEngine
 
 
@@ -38,33 +38,28 @@ def apply_points(buffer, frame, pose, origin, width, height, *, box_nodes=(), pa
         raise ValueError('Resolve duplicate IDs on this frame first.')
     pose = deepcopy(pose)
     old = stored_row(buffer, frame)
-    old_source = decode(old.get('pose_json')).get('box_source')
-    coords = [p for k in pose['nodes'] if (p := point(pose,k))]
-    anchors = [p for k in box_nodes if (p := point(pose,k))]
-    box = None
-    if old.get('w',0)>0 and old.get('h',0)>0 and (not box_nodes or old_source!='derived'):
-        box = {k:old[k] for k in ('x','y','w','h')}
-        pose['box_source'] = old_source or 'existing'
-    elif previous_box:
+    original = decode(old.get('pose_json'))
+    old_source = original.get('box_source')
+    for key in ('box_nodes','box_padding'):
+        pose.pop(key, None)
+    if previous_box and not (old.get('w',0)>0 and old.get('h',0)>0):
         box = previous_box
         pose['box_source'] = 'copied'
-    elif len(anchors)>=2:
-        xs,ys = zip(*anchors)
-        span = max(max(xs)-min(xs), max(ys)-min(ys))
-        pad = span * padding
-        x0,y0 = max(0,min(xs)-pad),max(0,min(ys)-pad)
-        x1,y1 = min(width,max(xs)+pad),min(height,max(ys)+pad)
-        if x1>x0 and y1>y0:
-            box = dict(x=(x0+x1)/2,y=(y0+y1)/2,w=x1-x0,h=y1-y0)
-            pose['box_source'] = 'derived'
-    if box is None:
-        if not coords:
+    elif (old.get('w',0)>0 and old.get('h',0)>0
+          and not (old_source=='derived' and (box_nodes or original.get('box_nodes')))):
+        box = {k:old[k] for k in ('x','y','w','h')}
+        pose['box_source'] = old_source or 'existing'
+    else:
+        pose['box_source'] = 'none'
+        if box_nodes:
+            pose.update(box_nodes=list(box_nodes), box_padding=padding)
+        elif original.get('box_nodes'):
+            pose.update(box_nodes=original['box_nodes'], box_padding=original['box_padding'])
+        box = point_geometry(pose,width,height)
+        if 'x' not in box:
             raise ValueError('Mark at least one visible point.')
-        # The legacy position columns hold the trail anchor. Zero extents mean no box.
-        x,y = (median(axis) for axis in zip(*coords))
-        box = dict(x=x,y=y,w=0,h=0)
-        pose['box_source']='none'
-    return buffer.put(frame,box,'pose_'+origin,pose_json=encode(pose),pose_review=origin)
+    return buffer.put(frame,box,'pose_'+origin,pose_json=encode(pose),pose_review=origin,
+                      **{'class':old.get('class',buffer.class_name)})
 
 
 def choose_instance(candidates, previous, radius, *, motion=(0.,0.), previous_box=None, keys=None):

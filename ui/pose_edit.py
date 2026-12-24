@@ -250,20 +250,31 @@ class PoseEditMixin:
             src = self.ghost
             if not src or int(src['frame'])==f:
                 raise ValueError('Choose a different frame with one pose for this ID.')
-            target = row if row is not None else dict(x=src['x'],y=src['y'])
+            if row is None:
+                source = decode(src['pose_json'])
+                empty = blank(source)
+                for field in ('box_source','box_nodes','box_padding'):
+                    if field in source:
+                        empty[field] = source[field]
+                target = dict(x=src['x'],y=src['y'],pose_json=encode(empty))
+            else:
+                target = row
             key = d.write.currentData() if row is not None else 'missing'
             names = [self.node.currentData()] if key=='one' else None
             if names and names[0] not in decode(src['pose_json'])['nodes']:
                 raise ValueError('Select a reference keypoint.')
             value = copy_points(src,target,keys=names,replace=key!='missing',reference=d.ref.currentData(),
                                 width=w.session.width,height=w.session.height)
-        params = dict(ranges=[(f,f)],track_id=int(tid),pose_json=value)
+        from core.pose import point_geometry
+        pose = decode(value)
+        box = point_geometry(pose,w.session.width,w.session.height)
+        params = dict(ranges=[(f,f)],track_id=int(tid),pose_json=encode(pose))
         if row is None:
             params['class'] = src['class']
-            params['box'] = {k:float(src[k]) for k in ('x','y','w','h')}
+            params['box'] = box or {k:float(src[k]) for k in ('x','y','w','h')}
             cmd = EditCommand('add',params)
         else:
-            params.update(target_uids=[str(row['_review_uid'])],box={})
+            params.update(target_uids=[str(row['_review_uid'])],box=box)
             cmd = EditCommand('update_box',params)
         if template:
             summary = tr('Add empty pose · ID {id} · Frame {frame}', id=tid,frame=f)

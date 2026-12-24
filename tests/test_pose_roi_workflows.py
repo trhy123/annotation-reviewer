@@ -26,6 +26,22 @@ class PoseWorkflowTests(unittest.TestCase):
     setUpClass = fixtures.ReviewerTests.__dict__['setUpClass']
     setUp = fixtures.ReviewerTests.setUp
 
+    def test_combined_pose_flags_and_tracking_origins(self):
+        w = self.w
+        panel = w.pose_panel
+        rows = w.session.working_df
+        frames = sorted(rows.frame.unique())
+        self.assertGreaterEqual(len(frames),3)
+        w.current_frame = int(frames[0])
+        rows['pose_review'] = 'model'
+        rows.loc[rows.frame==frames[2], 'pose_review'] = 'multiple,missing_point'
+        with patch.object(w, 'seek_frame') as seek:
+            for action in ('','missing_point','multiple'):
+                panel.issue.setCurrentIndex(panel.issue.findData(action))
+                panel.jump(True)
+                seek.assert_called_once_with(int(frames[2]),preserve_playback=False)
+                seek.reset_mock()
+
     def test_import_detect_override_and_restore(self):
         panel, api = self.w.pose_panel, self.w.reviewer_api
         panel.open_import('demo.slp')
@@ -49,6 +65,15 @@ class PoseWorkflowTests(unittest.TestCase):
         self.assertEqual(panel.import_format.currentData(), 'tracker')
         control('import_format', 'index', panel.import_format.findData('csv'))
         self.assertEqual(panel.output.text(), 'tracks.sqlite')
+        control('source', 'text', 'clip.boris')
+        self.assertEqual(panel.import_format.currentData(), 'boris')
+        self.assertTrue(panel.boris_observation.isVisible())
+        self.assertFalse(panel.output.isVisible())
+        control('boris_alignment', 'index', 1)
+        self.assertEqual(panel.boris_alignment.currentData(), 'frame')
+        control('source', 'text', 'demo.slp')
+        self.assertTrue(panel.output.isVisible())
+        self.assertFalse(panel.boris_observation.isVisible())
 
     def test_named_styles_survive_reopen_and_do_not_edit_class_or_coordinates(self):
         import test_settings_roundtrip

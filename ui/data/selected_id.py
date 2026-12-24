@@ -1,7 +1,7 @@
 from __future__ import annotations
 from app.i18n import tr
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QSizePolicy, QHeaderView, QAbstractScrollArea
-from ui.widgets import QPushButton, QLabel
+from ui.widgets import PlaybackButton, QPushButton, QLabel
 from ui.widgets import QTableWidget
 from PySide6.QtCore import QItemSelection, QItemSelectionModel
 from PySide6.QtCore import Qt
@@ -705,8 +705,8 @@ class DataSelected_IdMixin:
         self.track_table_widget = QWidget()
         track_layout = QVBoxLayout(self.track_table_widget)
         jump_row = QHBoxLayout()
-        self.seg_first_btn = QPushButton(tr("|◁ Seg"))
-        self.seg_last_btn = QPushButton(tr("Seg ▷|"))
+        self.seg_first_btn = PlaybackButton(tr("|◁ Seg"))
+        self.seg_last_btn = PlaybackButton(tr("Seg ▷|"))
         self.prev_segment_select_btn = QPushButton(tr("Select <<"))
         self.next_segment_select_btn = QPushButton(tr(">> Select"))
         self.seg_first_btn.clicked.connect(lambda: self.jump_segment_edge(first=True))

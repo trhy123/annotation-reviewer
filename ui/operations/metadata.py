@@ -673,7 +673,8 @@ class OperationsMetadataMixin:
             if start > end:
                 start, end = end, start
             events.append({"type": event_type, "start": int(start), "end": int(end),
-                           **({"note": str(event["note"])} if event.get("note") else {})})
+                           **({"note": str(event["note"])} if event.get("note") else {}),
+                           **({"boris": event["boris"]} if isinstance(event.get("boris"), dict) else {})})
         events.sort(
             key=lambda event: (
                 int(event["start"]),
@@ -1111,6 +1112,8 @@ class OperationsMetadataMixin:
             record = {"type": event_type, "start": start, "end": end}
             if event.get("note"):
                 record["note"] = str(event["note"])
+            if isinstance(event.get('boris'),dict):
+                record['boris'] = event['boris']
             normalized.append(record)
             normalized_by_index[index] = record
         normalized.sort(

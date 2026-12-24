@@ -77,7 +77,7 @@ The initial values below are the values used when the controls or tracking contr
 | `New` | Button | Fills in the largest numeric ID in the current working data plus 1; does not write a record by itself |
 | `Class` | Initial class list comes from INI classes; a name can be entered | Class of points written in this session; when using YOLO Assist, it must agree with the configured model class mapping |
 | `Assist` | `None` | `None / Edge / YOLO`; shared by manual and automatic marking |
-| Box size mode | `Fixed box` | `Fixed box / Previous box`; determines initial box dimensions for manual points |
+| Output | `Fixed box` | Fixed box, Previous box, One point, Multiple points, Pts + auto box and Reuse pts + box. See 8.3.7 |
 | `Box W/H` | 9 / 9 px; permitted range 1–65535 | Initial manual box width and height; may be filled automatically when an existing box is selected or Auto is taken over manually |
 | `Auto next` | Selected | Advances one frame in the tracking direction after a manual point is completed; does not control frame-by-frame Auto execution |
 | `Overwrite` | Cleared | Whether Auto may replace existing positions with the same ID without confirmation |
@@ -172,6 +172,23 @@ Preview every takes effect while running and is saved as `tracking/preview_strid
 **Comparison procedure:** Keep the video interval, templates, and position acceptance thresholds fixed. Use Combined/12/Mean as the baseline, then compare Multi-channel/24. Record incorrect targets, pauses, and actual recognition rate to establish the benefit of additional candidates; then compare HSV histogram separately. Color distributions may help distinguish targets from backgrounds with similar average colors, but small templates or changing appearances may also introduce noise; higher scores alone do not establish better performance.
 
 **Template protection example:** The position acceptance thresholds are Score 72% and Margin 6%, the learning thresholds are 85% and 10%, and Reliable matches=3. A position with Score 80% and Margin 8% can be recorded while the template appearance remains unchanged; Evolution/Tether runs only after the same template reaches the learning thresholds three consecutive times. The count restarts after a result below the learning thresholds, a failed match, a manual correction, or a change in the winning template. Status messages distinguish Update allowed, Collecting evidence, Update held, and other states; hover to read the rules.
+
+### 8.3.7 Tracking one or more keypoints
+
+Named points of the same ID share one row and can form branching skeletons. Give different individuals distinct IDs. Set **Track ID** and class, then choose the output. Finish or cancel a session before switching between box and point tracking.
+
+| Output | Behavior |
+| --- | --- |
+| Fixed box / Previous box | Follow the box rules in 8.6 |
+| One point | Choose a node. A new row stores its position with zero width and height |
+| Multiple points | Mark several nodes under one ID without requiring a box |
+| Pts + auto box | Choose the tracked nodes and box nodes independently in **Nodes**. A box needs at least two distinct visible box points. Default padding on each side is 25% of the longer span, clipped to the image. Insufficient points leave a point-only result |
+| Reuse pts + box | Pick a visible reference node on the preceding frame in the tracking direction. Place it on the current frame to translate selected points and the existing box |
+
+1. Open **Nodes**. Check the keys from the current instance or model. For a new set enter comma-separated names in marking order and click **Apply**. Select a row to copy from an adjacent frame, mark a node missing or occluded, or change a lock. Click **Back**, click outside the table on the panel background or change tabs to return.
+2. Alt-click to mark a node. Multiple-point modes advance to the next unmarked node before **Auto next** advances the frame. Drag a point to correct it. A drag beyond an image edge stops at the boundary. Locked points stay protected. A point-only row uses the median visible x and y. Independent model boxes remain intact.
+3. For automatic tracking, mark the starting frame first. **Linked** shares motion estimates. **Separate** searches independently. **Model** uses pose weights loaded in **Inference → Model** with matching node names. Start tracking to associate the whole instance. Ambiguity or loss of all usable results pauses tracking. Enable **Pause on loss** to require all selected points.
+4. Inspect pending rows, click **Finish** and save. Use **Edit → Pose** for single-point edits or swaps. Point-only interpolation can fill missing rows without creating boxes. Existing detector boxes stay in place. New automatic boxes follow their selected nodes.
 
 ## 8.4 Standard Operating Procedures
 

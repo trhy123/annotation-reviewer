@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QFrame
 from PySide6.QtWidgets import QHBoxLayout
 from ui.widgets import QLabel
 from ui.widgets import QMenu
-from ui.widgets import QPushButton
+from ui.widgets import PlaybackButton, QPushButton
 from PySide6.QtWidgets import QSizePolicy
 from ui.widgets import QToolButton
 from PySide6.QtWidgets import QVBoxLayout
@@ -90,11 +90,11 @@ class TransportMixin:
         transport = QHBoxLayout(transport_panel)
         transport.setContentsMargins(0, 0, 0, 0)
         transport.setSpacing(6)
-        self.first_btn = QPushButton(tr("|◀"))
+        self.first_btn = PlaybackButton(tr("|◀"))
         self.prev_btn = QPushButton(tr("<"))
-        self.play_btn = QPushButton(tr("▷"))
+        self.play_btn = PlaybackButton(tr("▷"))
         self.next_btn = QPushButton(tr(">"))
-        self.last_btn = QPushButton(tr("▶|"))
+        self.last_btn = PlaybackButton(tr("▶|"))
         self.first_btn.clicked.connect(lambda: self.jump_edge(first=True))
         self.last_btn.clicked.connect(lambda: self.jump_edge(first=False))
         self.prev_btn.clicked.connect(lambda: self.step_frame(-1))

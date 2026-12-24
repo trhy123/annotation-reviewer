@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QStyle, QStyleOptionViewItem
 
 from app.i18n import tr
 from core.markers import DEFAULT_TYPES, analysis_boundary, clean_marker_style
-from rendering.marker_symbols import SYMBOLS
+from rendering.marker_symbols import SYMBOLS, marker_path
 from ui.tables import ClipNoEllipsisDelegate
 
 
@@ -30,7 +30,18 @@ class MarkerStylePreviewDelegate(ClipNoEllipsisDelegate):
         bounds = QStyle.alignedRect(opt.direction, opt.displayAlignment,
                                    opt.fontMetrics.size(Qt.TextFlag.TextSingleLine, opt.text), rect)
         path = QPainterPath()
-        path.addText(QPointF(bounds.left(), bounds.top() + opt.fontMetrics.ascent()), opt.font, opt.text)
+        center = QPointF(rect.center())
+        size = min(12, opt.fontMetrics.height()*.75)
+        if opt.text in SYMBOLS.values():
+            path = marker_path(opt.text,size).translated(center)
+        elif '━' in opt.text:
+            left, right = opt.text.split('━',1)
+            path.addRect(center.x()-size,center.y()-1,size*2,2)
+            for shape,dx in ((left,-size),(right,size)):
+                if shape:
+                    path = path.united(marker_path(shape,size*.8).translated(center+QPointF(dx,0)))
+        else:
+            path.addText(QPointF(bounds.left(), bounds.top() + opt.fontMetrics.ascent()), opt.font, opt.text)
         opt.text = ''
         painter.save()
         painter.setClipRect(option.rect.adjusted(1, 0, -1, 0))

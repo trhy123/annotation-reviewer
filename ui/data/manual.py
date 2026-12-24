@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication
 from ui.widgets import QCheckBox
 from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QHeaderView
-from ui.widgets import QPushButton
+from ui.widgets import PlaybackButton, QPushButton
 from PySide6.QtWidgets import QSplitter
 from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QTableWidgetItem
@@ -48,8 +48,8 @@ class DataManualMixin:
         detail_layout.setContentsMargins(0, 0, 0, 0)
         detail_layout.setSpacing(4)
         jump_row = QHBoxLayout()
-        self.manual_seg_first_btn = QPushButton(tr("|◁"))
-        self.manual_seg_last_btn = QPushButton(tr("▷|"))
+        self.manual_seg_first_btn = PlaybackButton(tr("|◁"))
+        self.manual_seg_last_btn = PlaybackButton(tr("▷|"))
         self.manual_prev_segment_select_btn = QPushButton(tr("<<"))
         self.manual_next_segment_select_btn = QPushButton(tr(">>"))
         self.manual_seg_first_btn.setFixedWidth(32)

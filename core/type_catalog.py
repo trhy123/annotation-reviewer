@@ -170,6 +170,8 @@ def event_label(event,video_info):
     key=str(event.get('type',''))
     definitions=video_info.get('event_types',{})
     row=definitions.get(key)
+    if row is None and event.get('boris'):
+        return key
     return (row['name'] if row.get('enabled',True) else '') if row is not None else key.replace('_',' ')
 
 def review_value(value, kind):

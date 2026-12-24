@@ -132,7 +132,8 @@ class WorkflowActions:
             row = dict(rows[index])
             row.update({k: v for k, v in dict(type=event_type, start=start, end=end, note=note).items()
                         if v is not None})
-            if row.get('type') not in w.event_type_map():
+            if row.get('type') not in w.event_type_map() and not (
+                    kind=='update' and rows[index].get('boris') and row.get('type')==rows[index]['type']):
                 raise ValueError('Choose an event type: ' + ', '.join(w.event_type_map()))
             if (any(type(row.get(k)) is not int for k in ('start', 'end'))
                     or not 1 <= row['start'] <= row['end'] <= w.session.max_frame):

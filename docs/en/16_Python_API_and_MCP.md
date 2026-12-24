@@ -68,7 +68,7 @@ Open **Display → Others → MCP → Details → Tools** for all signatures, pe
 
 - `state` reports selection, revision, unsaved status, any staged box and Script status. `annotations` reads up to 5,000 working rows per page. Uncommitted drawings are separate. `image` returns PNG or JPEG bytes in process, base64 in the external helper and image content over MCP.
 - `controls` accepts `query`, `visible_only`, `offset` and `limit`. Prefer stable attribute names. Rediscover names starting with `@` after rebuilding a dialog. `table` returns up to 200 rows per page. Source frames start at 1. Control and table indices start at 0.
-- `window_info()` reads the main title, logical size and visible labels. Use `image(layer="window")` for the main window, `layer="dialog"` for a dialog or `image(layer="control", name=...)` for a visible control. Identify a modeless dialog by naming one of its controls. The `rect` in `controls` uses logical pixels relative to the owning window. Cropping precedes resizing with `max_side`. Review paths and annotations before sharing captures.
+- `window_info()` reads the main title, logical size and visible labels. Use `image(layer="window")` for the main window, `layer="dialog"` for a dialog or `image(layer="control", name=...)` for a visible control. Identify a modeless dialog by naming one of its controls. The `rect` in `controls` uses logical pixels relative to the owning window. Cropping precedes resizing with `max_side`. Screenshots and tutorial recordings share the same mask for populated secret fields. Check visible settings, assistant conversations, paths and annotations before sharing.
 - For supported workflow prompts, read `window_info(layer="dialog")`, check `message` and choose the exact label from `choices`. Send that `choice` to `dialog_choice` with the same response’s `prompt` and `revision`. Read again if the prompt changes. Use `control` for regular buttons. Send a key to a visible input with `shortcut(key="Return", target=name)` or omit `target` for the main window.
 - `control` takes `name`, `verb` and optional `value`. Use `click` for buttons, `trigger` for actions, `check` for checkboxes, `index` for tabs and choices, `value` for numbers, `text` for input and `submit` for a line edit. Table `select` and `activate` take `[row, column]`. Only visible, enabled controls offer verbs. Session settings, password fields, standard confirmations and file pickers are excluded.
 
@@ -227,6 +227,12 @@ print(request("trajectory_state", limit=3))
 thumb = request("image", format="jpeg", max_side=512)
 print(thumb["frame"], thumb["overlay_frame"], thumb["size"])
 ```
+
+### 16.10.1 Tracking, import and replay
+
+- Inspect visible names with `controls` before calling `control`. In Tracking, `tracking.box_mode` uses indices 0–5 for Fixed box, Previous box, One point, Multiple points, Pts + auto box and Reuse pts + box. `tracking.point_method` uses 0–2 for Linked, Separate and Model. Open `tracking.point_set` to configure nodes. Use Alt plus a `canvas` click at decoded source coordinates, check the pending marks, then use `tracking.finish` and verify the committed rows.
+- `open_file(kind="import", path=...)` opens the same import dialog. For BORIS, open the video first, wait for its index and check `pose.boris_observation`. Set `pose.boris_alignment` to 0 for time or 1 for frame index. Check the preview before clicking `pose.convert`. Use `project(section="events")` to read back the result and save the annotation separately.
+- Launch `python -m app.launch --replay edits.zip --replay-step 1` to inspect a saved edit. For sequential GUI operations, run `python docs/tutorials/record.py --steps steps.yaml`. Add `--output demo.mp4` to record. Each step waits for work to finish. Declare `wait_for: dialog_open` for steps that leave a dialog open. A failure or timeout stops the sequence. See the [tutorial runner](../tutorials/README.md) for JSON/YAML and confirmation examples.
 
 ## 16.11 Batches, tasks and verification
 

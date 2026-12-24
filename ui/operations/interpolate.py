@@ -736,6 +736,8 @@ class OperationsInterpolateMixin:
                           override_existing=replace,pose_keys=panel.interp_keys)
             if remove:
                 params['pose_action']='remove'
+            elif points_only:
+                params['create_point_rows']=True
             if mode!='box':
                 try:
                     endpoints = self.pose_endpoints.overrides(tid,(start,end)) if explicit and not remove else []
@@ -751,8 +753,6 @@ class OperationsInterpolateMixin:
                     return True
                 original = {r.frame:decode(r.pose_json) for r in span.itertuples()}
                 for f,value in changes.items():
-                    if points_only and f not in original:
-                        continue
                     old = original.get(f,{}).get('nodes',{})
                     filled += sum(n!=old.get(k) and n['origin']!='unset' for k,n in decode(value)['nodes'].items())
             if lo<=hi:

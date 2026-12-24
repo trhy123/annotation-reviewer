@@ -65,6 +65,26 @@ class PoseGeometryTests(unittest.TestCase):
             transform(a,{'x':0},'move',200,100)
         self.assertIsNone(curve_result(b,(10,20),'left','point',200,100))
 
+    def test_point_only_interpolation_across_missing_instance(self):
+        s=V5AnnotationSession()
+        s.width,s.height=200,100
+        rows=[record(f) for f in (1,3)]
+        s.base_df=pd.DataFrame(rows)
+        s.rebuild()
+        s.add_command(EditCommand('interpolate',dict(track_id=1,anchors=rows,
+            pose_mode='points',pose_keys=['right'],create_point_rows=True)))
+        row=s.frame_rows(2).iloc[0]
+        self.assertEqual((row.x,row.y,row.w,row.h),(36,16,0,0))
+        self.assertIsNone(point(decode(row.pose_json),'left'))
+        anchor=s.frame_rows(1).iloc[0]
+        updated=edit_point(anchor,'right','place',0.,0.,200,100)
+        s.add_command(EditCommand('update_box',dict(target_uids=[str(anchor._review_uid)],ranges=[(1,1)],**updated)))
+        self.assertEqual(s.frame_rows(2).iloc[0].x,19.)
+        s.undo()
+        self.assertEqual(s.frame_rows(2).iloc[0].x,36.)
+        s.rebuild()
+        self.assertEqual(s.frame_rows(2).iloc[0].x,36.)
+
     def test_partial_gaps_undo_rebuild_and_sqlite(self):
         s=V5AnnotationSession()
         rows=[record(f) for f in (1,2,4,5)]
@@ -115,6 +135,14 @@ class PoseGeometryTests(unittest.TestCase):
         result=curve_result(originals[3],(25,15),'left','point',200,100)
         self.assertEqual(result['x'],31.)
         self.assertEqual(point(decode(result['pose_json']),'rear'),(31,35))
+
+    def test_missing_point_survives_multiple_candidate_check(self):
+        engine=BeeBehaviorAnalyzer('',{},load_model=False,postprocess_config=load_config('Circular bumblebee'))
+        engine.pose_height=200
+        pose=make_pose([[1,1,.35],[40,30,.98]],['head','thorax'])
+        rows=[dict(detected=1,pose_json=encode(pose),track_id=i,y=25,**{'class':'bee'}) for i in (1,2)]
+        finalize_poses(engine,{1:dict(data=rows)})
+        self.assertEqual(set(rows[0]['pose_review'].split(',')),{'multiple','missing_point'})
 
     def test_time_limit_is_independent_of_frame_count(self):
         cfg=load_config('Circular bumblebee')

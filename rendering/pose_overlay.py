@@ -92,7 +92,7 @@ def draw_pose(painter, pose, flag, project, options):
         for a, b in edges:
             if a in points and b in points:
                 painter.drawLine(points[a], points[b])
-    unreliable = str(flag) == 'short_axis' and set(axis) == set(defaults[1])
+    unreliable = 'short_axis' in str(flag).split(',') and set(axis) == set(defaults[1])
     occupied = []
     if options['arrow'] and axis and all(k in points for k in axis) and not unreliable:
         start, tip = (points[key] for key in axis)

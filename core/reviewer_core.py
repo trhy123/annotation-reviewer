@@ -838,6 +838,9 @@ class AnnotationSession:
         legacy_metadata = {}
         if path.suffix.lower() in SQLITE_SUFFIXES:
             df, stored_metadata = load_annotations(path, cancelled=cancelled, read_undo=read_undo)
+            # Older event-only projects have no detection schema.
+            if df.empty and not set(REQUIRED_COLUMNS).intersection(df) and stored_metadata.get('info_events'):
+                df = df.reindex(columns=[*df.columns, *REQUIRED_COLUMNS])
         else:
             # An embedded fixed calibration is a JSON number, which CSV inference would convert before parsing.
             from core.csv_snapshot import read_csv_sidecar
@@ -1021,6 +1024,7 @@ class AnnotationSession:
                 "start": int(safe_int(event.get("start"), 1) or 1),
                 "end": int(safe_int(event.get("end"), 1) or 1),
                 **({"note": str(event["note"])} if event.get("note") else {}),
+                **({"boris": event["boris"]} if isinstance(event.get("boris"), dict) else {}),
             }
             for event in list(raw_events or [])
             if isinstance(event, dict) and str(event.get("type", "")).strip()
@@ -1716,7 +1720,8 @@ class AnnotationSession:
                 if start > end:
                     start, end = end, start
                 events.append({"type": event_type, "start": int(start), "end": int(end),
-                               **({"note": str(event["note"])} if event.get("note") else {})})
+                               **({"note": str(event["note"])} if event.get("note") else {}),
+                               **({"boris": event["boris"]} if isinstance(event.get("boris"), dict) else {})})
             self.working_info_events = events
             return out
         return out
@@ -1775,11 +1780,17 @@ class AnnotationSession:
         for _left,_right,inside in self._linear_edit_segments(self.working_df,index):result=result.union(inside)
         return result.union(self._dependent_poses(self.working_df,index))
 
+    def _store_interpolated_pose(self, df, i, pose):
+        from core.pose import encode, point_geometry
+        for key, value in point_geometry(pose,self.width,self.height).items():
+            df.at[i,key] = value
+        df.at[i,'pose_json'] = encode(pose)
+
     def _dependent_poses(self, df, index, *, refresh=False):
         """Point-only gaps may lie on otherwise observed boxes."""
         if 'pose_json' not in df or not len(index):
             return df.index[:0]
-        from core.pose import decode, encode
+        from core.pose import decode
         from core.pose_edit import update_interpolated_nodes
         touched = []
         for tid,group in df.loc[index].groupby('track_id'):
@@ -1801,7 +1812,7 @@ class AnnotationSession:
                 if refresh:
                     anchors = {f:decode(lookup.get(f)) for f in relevant}
                     if update_interpolated_nodes(frame,pose,anchors):
-                        df.at[i,'pose_json'] = encode(pose)
+                        self._store_interpolated_pose(df,i,pose)
         return pd.Index(touched,dtype=df.index.dtype)
 
     def _refresh_linear_neighbors(self, df, index, command, *, mark_review=True, pieces=None):
@@ -1835,13 +1846,13 @@ class AnnotationSession:
                 a,b=safe_float(df.at[left,key],math.nan),safe_float(df.at[right,key],math.nan)
                 if math.isfinite(a) and math.isfinite(b):df.loc[inside,key]=a+(b-a)*ratio
             if 'pose_json' in df:
-                from core.pose import decode, encode
+                from core.pose import decode
                 from core.pose_edit import update_interpolated_nodes
                 anchors = {int(df.at[i,'frame']):decode(df.at[i,'pose_json']) for i in (left,right)}
                 for i in inside:
                     pose = decode(df.at[i,'pose_json'])
                     if update_interpolated_nodes(int(df.at[i,'frame']),pose,anchors):
-                        df.at[i,'pose_json'] = encode(pose)
+                        self._store_interpolated_pose(df,i,pose)
             if mark_review:df.loc[inside,columns]=['edited',command.created_at,'interpolate',command.note]
             changed=changed.union(inside)
         return changed
@@ -2159,12 +2170,15 @@ class AnnotationSession:
                                            endpoints=params.get("pose_endpoints",()), template=params.get("pose_template"))
                 changed = active.loc[active.frame.isin(values)]
                 if not changed.empty:
-                    out.loc[changed.index,"pose_json"] = changed.frame.map(values)
+                    for i, frame in changed.frame.items():
+                        self._store_interpolated_pose(out,i,decode(values[frame]))
                     out.loc[changed.index,"pose_review"] = "manual" if params.get("pose_action") else "interpolated"
                     self._mark_rows(out,out.index.isin(changed.index),command.created_at,'pose_interpolate',command.note)
 
         def requested_frames(first: int, stop: int):
             if pose_mode == "points":
+                if params.get('create_point_rows'):
+                    yield from (f for f in sorted(values) if first <= f < stop and f not in existing_by_frame)
                 return
             if not gap_ranges:
                 yield from range(first, stop)
@@ -2188,6 +2202,13 @@ class AnnotationSession:
                 ratio = (frame - left) / float(right - left)
                 box = {col: float(left_box[col] + (right_box[col] - left_box[col]) * ratio) for col in ["x", "y", "w", "h"]}
                 idx = existing_by_frame.get(frame)
+                if frame in values and (pose_mode == 'points' or (box['w']==box['h']==0)):
+                    from core.pose import encode, point_geometry
+                    pose = decode(values[frame])
+                    if idx is None:
+                        pose['box_source'] = 'none'
+                    box.update(point_geometry(pose,self.width,self.height))
+                    values[frame] = encode(pose)
                 if idx is not None and len(idx):
                     if not override_existing:
                         if frame in kept_frames or getattr(self, "_replay_preserve_inactive", False):
@@ -2611,6 +2632,8 @@ class AnnotationSession:
         from core.annotation_store import SQLITE_SUFFIXES, annotation_writer, resolve_raw_source
         if csv_out.suffix.lower() not in SQLITE_SUFFIXES: csv_out = csv_out.with_suffix('.sqlite')
         export = self.working_df
+        if export.empty and not set(REQUIRED_COLUMNS).intersection(export):
+            export = export.reindex(columns=[*export.columns, *REQUIRED_COLUMNS])
         if 'import_source_csv' in export:
             origins = export.get('source_annotation_path', pd.Series('', index=export.index)).fillna('').astype(str)
             export = export.assign(source_annotation_path=origins.mask(origins.eq(''), export['import_source_csv'].fillna('').astype(str)))

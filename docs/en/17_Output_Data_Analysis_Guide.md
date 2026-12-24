@@ -454,7 +454,7 @@ Colors, symbols and outlines live in the local settings.ini. Solid white rings m
 
 ### 17.7.1 Run the script and verify results from the command line
 
-Open a reviewed annotation with two tracks visible together. In **File → Script**, enter their IDs in **Track IDs**, keep a range where both are present and select **Pairwise distances**. Keep reference results enabled and click **Export**. Copy the entire new folder to the analysis computer. The original video, detector and desktop application are unnecessary. Inspect scripts from others before running them.
+Open a reviewed annotation with two tracks visible together. In **File → Script**, enter their IDs in **Track IDs**, keep a range where both are present and select **Pairwise distances**. Keep reference results enabled and click **Export**. Copy the ZIP or the whole directory to the analysis computer. Extract a ZIP before running the command-line scripts. The original video, detector and desktop application are unnecessary. Inspect scripts from others before running them.
 
 In a fresh Python 3.11 or later environment, open a terminal in the folder and run
 
@@ -484,7 +484,7 @@ To try different output choices, edit `analysis_config.json` in a copy and run w
 
 ### 17.7.2 Inspect a package in the editor
 
-1. Open **File → Script → Import and replay**, select the extracted folder containing `manifest.json` and click **Import**. Reviewer checks files and reads data without executing package code or replacing the open project. Run command-line scripts only from trusted packages.
+1. Open **File → Script → Import and replay**, select the ZIP or the extracted folder containing `manifest.json` and click **Import**. Reviewer checks files and reads data without executing package code or replacing the open project. Run command-line scripts only from trusted packages.
 2. A reviewed snapshot supports browsing saved frames. Both replay modes support play, pause, stepping in either direction and jumping to a step or frame. Left shows the state before a change and right shows the result. Orange and teal mark changes. Dashed boxes are excluded. **Focus changes** magnifies the same region on both sides by default. Uncheck it to see the whole frame. Boxes and IDs appear in source coordinates, even without video. Earlier commands may already be folded into the starting state. Check the reason and coverage for steps with no box changes.
 3. For an independent check choose a **Starting file**. Its boxes must match the recorded starting state within the exported scope. Alternatively, run `python reproduce.py --apply-to "starting.sqlite"`. The script applies box changes and writes `replayed_boxes.csv` and a report while leaving the starting database intact. Clear this field to check the packaged starting state alone if the supplied file differs. Calibration and timing still come from the final snapshot.
 4. Review `quality.json` for timing evidence and Camera origin. Compare `admission_counts` with `metric_status_counts`. A box excluded by its analysis flag may still have valid coordinates. When an older database has anchors alone, export reconstructs motion with the shared backend and records the source. Review invalid stored solutions before exporting. Supply a constant frame rate and evidence only when independently confirmed. Unverified time leaves speeds blank. A result with no admitted positions fails `--verify` even with matching files. Check excluded rows when coverage is partial.

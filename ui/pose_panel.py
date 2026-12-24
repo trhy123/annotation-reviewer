@@ -261,7 +261,8 @@ class PosePanel(PoseEditMixin, QWidget):
         issue = self.issue.currentData()
         if 'pose_review' in rows:
             status = rows['pose_review']
-            mask = status.eq(issue) if issue else status.notna() & ~status.isin(['manual',''])
+            keys = [issue] if issue else [self.issue.itemData(i) for i in range(1,self.issue.count())]
+            mask = status.astype('string').str.contains(r'(?:^|,)(?:'+'|'.join(keys)+r')(?:,|$)',na=False)
             frames = rows.loc[mask,'frame']
             current = self.w.current_frame
             candidates = frames[frames>current] if forward else frames[frames<current]
@@ -290,7 +291,7 @@ class PosePanel(PoseEditMixin, QWidget):
         self.w.update_file_panel()
         self.w.canvas.update()
 
-    def open_import(self, source=None):
+    def open_import(self, source=None, *, boris=False):
         if not hasattr(self, 'import_dialog'):
             dialog = self.import_dialog = QDialog(self.w)
             dialog.setWindowTitle(tr('Import annotations'))
@@ -298,7 +299,7 @@ class PosePanel(PoseEditMixin, QWidget):
             grid.setColumnStretch(1, 1)
             grid.addWidget(QLabel(tr('Source file:')), 0, 0, alignment=Qt.AlignLeft)
             self.source = QLineEdit()
-            self.source.setPlaceholderText(tr('Select a Tracker file, 000000.npz, predictions.csv or SLP'))
+            self.source.setPlaceholderText(tr('Select a Tracker, NPZ, CSV, SLP or BORIS file'))
             self.pick_source = CompactTextButton(tr('Select'))
             self.pick_source.clicked.connect(self.choose_source)
             grid.addWidget(self.source, 0, 1)
@@ -309,6 +310,7 @@ class PosePanel(PoseEditMixin, QWidget):
             self.import_format.add_translated_item(tr('SLEAP project (.slp)'), 'slp')
             self.import_format.add_translated_item(tr('Pose CSV (frame0, box, keypoints)'), 'csv')
             self.import_format.add_translated_item(tr('Pose NPZ sequence (000000.npz)'), 'npz')
+            self.import_format.add_translated_item(tr('BORIS events (.boris)'), 'boris')
             self.import_format.setToolTip(tr('Detected from the source. Select another format to override.'))
             self.detect_format = CompactTextButton(tr('Detect again'))
             self.detect_format.clicked.connect(self.detect_source)
@@ -322,6 +324,18 @@ class PosePanel(PoseEditMixin, QWidget):
             grid.addWidget(self.output_label, 2, 0, alignment=Qt.AlignLeft)
             grid.addWidget(self.output, 2, 1)
             grid.addWidget(self.pick_output, 2, 2)
+            self.boris_label = QLabel(tr('Observation:'))
+            self.boris_observation = QComboBox()
+            self.boris_observation.setProperty('translateChoices',False)
+            self.boris_observation.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
+            self.boris_alignment = QComboBox()
+            self.boris_alignment.add_translated_item(tr('Event time'), 'time')
+            self.boris_alignment.add_translated_item(tr('Frame index'), 'frame')
+            grid.addWidget(self.boris_label, 2, 0, alignment=Qt.AlignLeft)
+            grid.addWidget(self.boris_observation, 2, 1)
+            grid.addWidget(self.boris_alignment, 2, 2)
+            self.boris_observation.currentIndexChanged.connect(self.preview_boris)
+            self.boris_alignment.currentIndexChanged.connect(self.preview_boris)
             self.import_hint = QLabel()
             self.import_hint.setWordWrap(True)
             self.import_hint.setMinimumHeight(self.import_hint.fontMetrics().lineSpacing() * 2 + 4)
@@ -329,6 +343,7 @@ class PosePanel(PoseEditMixin, QWidget):
             self.convert = CompactTextButton(tr('Import'))
             self.convert.clicked.connect(self.import_poses)
             self.report = QLabel()
+            self.report.setTextFormat(Qt.PlainText)
             self.report.setWordWrap(True)
             self.report.setTextInteractionFlags(Qt.TextSelectableByMouse)
             grid.addWidget(self.report, 4, 0, 1, 2)
@@ -340,8 +355,16 @@ class PosePanel(PoseEditMixin, QWidget):
         if self.convert.isEnabled():
             self.report.setText('')
             path = source or self.external_source or self.w.manual_track_path
-            if path:
+            if boris:
+                if self.import_format.currentData()!='boris':
+                    self.source.clear()
+                    self.import_format.setCurrentIndex(self.import_format.findData('boris'))
+                self.load_boris()
+            elif path:
                 self.source.setText(str(path))
+                self.detect_source()
+            elif self.import_format.currentData()=='boris':
+                self.load_boris()
         self.import_dialog.open()
 
     def source_changed(self, text):
@@ -357,9 +380,19 @@ class PosePanel(PoseEditMixin, QWidget):
 
     def import_format_changed(self):
         self.report.clear()
-        pose = self.import_format.currentData() != 'tracker'
+        kind = self.import_format.currentData()
+        boris = kind=='boris'
+        pose = kind not in ('tracker','boris')
         for widget in (self.output_label, self.output, self.pick_output):
+            widget.setVisible(not boris)
             widget.setEnabled(pose)
+        for widget in (self.boris_label,self.boris_observation,self.boris_alignment):
+            widget.setVisible(boris)
+        if boris:
+            self.convert.setText(tr('Import events'))
+            self.import_hint.setText(tr('Adds events to Edit → Events. Check the observation and alignment. Save annotations to keep them.'))
+            self.load_boris()
+            return
         source = Path(self.source.text().strip())
         if not pose:
             self.output.clear()
@@ -373,7 +406,7 @@ class PosePanel(PoseEditMixin, QWidget):
 
     def choose_source(self):
         source, _ = QFileDialog.getOpenFileName(self.import_dialog, tr('Import annotations'), self.source.text(),
-                                                'Annotations (*.trk *.txt *.tsv *.npz *.csv *.slp);;Tracker (*.trk *.csv *.txt *.tsv);;Pose (*.npz *.csv *.slp)')
+                                                'Annotations (*.trk *.txt *.tsv *.npz *.csv *.slp *.boris);;Tracker (*.trk *.csv *.txt *.tsv);;Pose (*.npz *.csv *.slp);;BORIS (*.boris)')
         if source:
             self.source.setText(source)
 
@@ -383,9 +416,78 @@ class PosePanel(PoseEditMixin, QWidget):
         if output:
             self.output.setText(output)
 
+    def load_boris(self):
+        from core.boris import load_project, media_name
+        video = Path(self.w.session.video_path or '').name.casefold()
+        combo = self.boris_observation
+        self.boris_project = None
+        with QSignalBlocker(combo):
+            combo.clear()
+            try:
+                project = load_project(Path(self.source.text().strip()))
+                matches = []
+                for key, obs in project['observations'].items():
+                    name = media_name(obs)
+                    if name:
+                        if name.casefold() == video:
+                            matches.append(combo.count())
+                        combo.addItem(f'{key} · {name}', key)
+                self.boris_project = project
+                combo.setCurrentIndex(matches[0] if len(matches)==1 else -1)
+            except (OSError, TypeError, ValueError, AttributeError) as exc:
+                self.report.setText(tr(str(exc)) if self.source.text().strip() else tr('Select a BORIS project.'))
+                return
+        self.preview_boris()
+
+    def preview_boris(self):
+        from core.boris import read_events, additions, media_name
+        w = self.w
+        self.report.clear()
+        key = self.boris_observation.currentData()
+        if not w.session.video_path:
+            self.report.setText(tr('Open a video first.'))
+            return
+        if not self.boris_project or key is None:
+            self.report.setText(tr('Select a matching single-video observation.'))
+            return
+        if w.video_index_pending():
+            self.report.setText(tr('Wait for video indexing and click Detect again.'))
+            return
+        total = w.session.total_frames
+        if not total or not w.session.fps:
+            self.report.setText(tr('Open a video first.'))
+            return
+        end = w.frame_elapsed_seconds(total)
+        duration = end + (end-w.frame_elapsed_seconds(total-1) if total>1 else 1/w.session.fps)
+        try:
+            events, differences = read_events(self.boris_project, key, self.source.text().strip(),
+                total=total, duration=duration, to_frame=w.elapsed_seconds_to_frame,
+                by_frame=self.boris_alignment.currentData()=='frame')
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError) as exc:
+            self.report.setText(tr(str(exc)))
+            return
+        current = w.normalized_info_events()
+        new = additions(current,events)
+        media = media_name(self.boris_project['observations'][key])
+        warning = '' if media.casefold()==Path(w.session.video_path).name.casefold() else tr('Different filename. Verify the video before importing.')+' '
+        self.report.setText(warning + tr('Add {v0} events · {v1} already imported · {v2} frame/time differences',
+            v0=len(new), v1=len(events)-len(new), v2=differences))
+        return current+new if new else None
+
+    def import_boris(self):
+        events = self.preview_boris()
+        if events and self.w.commit_info_events(events, note='Import BORIS events'):
+            self.import_dialog.accept()
+            self.w.command_mode_tabs.setCurrentWidget(self.w.edit_tab_widget)
+            self.w.edit_tabs.setCurrentWidget(self.w.events_tab_widget)
+            self.w.update_info_events_table()
+
     def import_poses(self):
         video = self.w.session.video_path
         kind = self.import_format.currentData()
+        if kind == 'boris':
+            self.import_boris()
+            return
         if kind == 'tracker':
             path = Path(self.source.text().strip())
             if path.is_file() and path.suffix.lower() in ('.trk', '.csv', '.tsv', '.txt'):
@@ -400,7 +502,7 @@ class PosePanel(PoseEditMixin, QWidget):
             return
         source, output = self.source.text().strip(), self.output.text().strip()
         if not Path(source).is_file():
-            self.report.setText(tr('Select a Tracker file, 000000.npz, predictions.csv or SLP'))
+            self.report.setText(self.source.placeholderText())
             return
         if not output or Path(output).suffix.lower() != '.sqlite' or Path(output).exists():
             self.report.setText(tr('Choose a new filename.'))
@@ -540,7 +642,8 @@ class PosePanel(PoseEditMixin, QWidget):
                 text += f" · {data['score']:.2%}"
             flag = row.get('pose_review')
             if isinstance(flag,str) and flag:
-                text += ' · '+flag
+                labels = {self.issue.itemData(i): self.issue.itemText(i) for i in range(1,self.issue.count())}
+                text += ' · '+', '.join(labels.get(k,k) for k in flag.split(','))
             if data.get('locked'):
                 text += '   '+tr('Locked')
         self.node.setToolTip(text)
@@ -624,6 +727,15 @@ class PosePanel(PoseEditMixin, QWidget):
         if w.apply_change_btn.isChecked():
             w.update_change_preview()
 
+    def drag_position(self, obj, pos):
+        # Only a deliberate drag of one point can snap to the image boundary.
+        clamp = self.drag and self.drag[3] is not None and self.drag[4]=='place'
+        if not clamp:
+            return obj.widget_to_source_float(pos)
+        from core.pose_edit import clamp_drag
+        x,y = obj.widget_to_source_float(pos,allow_outside=True)
+        return clamp_drag(x,y,self.w.session.width,self.w.session.height)
+
     def eventFilter(self,obj,event):
         w = self.w
         if obj is not w.canvas or event.type() not in (QEvent.MouseButtonPress,QEvent.MouseButtonRelease,QEvent.MouseMove):
@@ -631,7 +743,7 @@ class PosePanel(PoseEditMixin, QWidget):
         if event.type()==QEvent.MouseMove:
             if self.drag and self.drag[4]:
                 try:
-                    self.drag_xy = obj.widget_to_source_float(event.position())
+                    self.drag_xy = self.drag_position(obj,event.position())
                 except ValueError:
                     self.drag_xy = None
                 obj.update()
@@ -646,10 +758,13 @@ class PosePanel(PoseEditMixin, QWidget):
             self.drag = None
             return False
         try:
-            target = obj.widget_to_source_float(event.position())
+            target = self.drag_position(obj,event.position())
         except ValueError:
-            self.drag = None
-            return False
+            dragging = self.drag is not None
+            self.drag = self.drag_xy = None
+            if dragging:
+                obj.update()
+            return dragging
         if event.type()==QEvent.MouseButtonRelease:
             if self.drag is None:
                 return False

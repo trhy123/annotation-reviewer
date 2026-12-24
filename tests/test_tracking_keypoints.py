@@ -35,6 +35,23 @@ class TestPoseTrack(unittest.TestCase):
         self.assertEqual(point(stored_pose(b,1),'tail'),(65,95))
         self.assertEqual(b.command().params['added_rows'][0]['pose_json'],row['pose_json'])
 
+    def test_edit_anchor_and_auto_box_at_image_edge(self):
+        from core.pose import edit_point
+        from core.pose_edit import curve_result
+        buf,pose = fixture()
+        row = apply_points(buf,1,pose,'manual',240,150)
+        update = edit_point(row,'root','place',0,0,240,150)
+        self.assertEqual(update['box'],dict(x=50,y=40,w=0,h=0))
+        row = apply_points(buf,2,pose,'manual',240,150,box_nodes=['left','root'],padding=.1)
+        moved = curve_result(row,(0,0),'left','point',240,150)
+        self.assertEqual((moved['x'],moved['y'],moved['w'],moved['h']),(33,33,66,66))
+        hidden = edit_point(row,'root','remove',None,None,240,150)
+        self.assertEqual(hidden['box']['w'],0)
+        restored = edit_point(dict(row,**hidden),'root','place',60,60,240,150)
+        self.assertEqual(restored['box']['w'],row['w'])
+        with self.assertRaises(ValueError):
+            edit_point(row,'root','place',240,60,240,150)
+
     def test_ambiguity_and_missing(self):
         _,p=fixture()
         nearby=moved_pose(p,'root',62,63,240,150)

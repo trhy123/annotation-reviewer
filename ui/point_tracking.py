@@ -427,8 +427,11 @@ class PointTracking:
             return False
         if event.type()==QEvent.MouseButtonRelease:
             drag,self.drag=self.drag,None
-            if drag and xy and drag[1]==w.current_frame and (pos-drag[0]).manhattanLength()>=3:
-                self.mark(xy,drag=True)
+            if drag and drag[1]==w.current_frame and (pos-drag[0]).manhattanLength()>=3:
+                from core.pose_edit import clamp_drag
+                xy = xy or w.tracking_input.source_point(pos,allow_outside=True)
+                if xy:
+                    self.mark(clamp_drag(*xy,w.session.width,w.session.height),drag=True)
             return bool(drag)
         if not xy or c.busy and not c.running:
             return True
@@ -595,7 +598,8 @@ class PointTracking:
             if n.get('locked') or (not p.overwrite.isChecked() and (point(pose,key) or n.get('origin')=='manual')):
                 continue
             v=observations.get(key)
-            if v and (result['action']=='refine' or c.inside_region(v)):
+            if (v and 0 <= v['x'] < w.session.width and 0 <= v['y'] < w.session.height
+                    and (result['action']=='refine' or c.inside_region(v))):
                 pose['nodes'][key]=dict(v,locked=False)
                 found.append(key)
                 prev=point(self.previous,key)

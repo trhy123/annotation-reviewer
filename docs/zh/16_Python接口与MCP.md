@@ -228,6 +228,12 @@ thumb = request("image", format="jpeg", max_side=512)
 print(thumb["frame"], thumb["overlay_frame"], thumb["size"])
 ```
 
+### 16.10.1 追踪、导入与回放
+
+- 先用 `controls` 确认可见控件名，再用 `control` 操作。`tracking.box_mode` 的索引 0–5 按顺序为固定框、沿用前框、单点、多点、点 + 自动框、沿用点和框。`tracking.point_method` 的索引 0–2 为联合模板、独立模板、模型。用 `tracking.point_set` 打开点集，设置节点。用 `canvas` 在解码后的原图坐标发送 Alt 单击，核对待提交的点，调用 `tracking.finish` 后读取已提交的标注。
+- `open_file(kind="import", path=...)` 使用同一导入窗口。导入 BORIS 时先打开视频并等待索引就绪，核对 `pose.boris_observation`。将 `pose.boris_alignment` 设为 0 按时间对齐，设为 1 按帧索引对齐。检查预览后点击 `pose.convert`，用 `project(section="events")` 读回事件，另行保存标注。
+- 用 `python -m app.launch --replay edits.zip --replay-step 1` 检查已导出的修改。要按顺序操作界面，运行 `python docs/tutorials/record.py --steps steps.yaml`，加 `--output demo.mp4` 即可录制。每步等待任务完成。需要保持对话框打开时声明 `wait_for: dialog_open`。失败或超时会停止后续步骤。JSON、YAML 和确认框示例见[教程执行程序](../tutorials/README.md)。
+
 ## 16.11 批量操作、任务和核验
 
 外部写入都要带最新 `state.revision`。用 `request("tools")` 查询参数类型。以下示例仅用于临时副本，先确认 ID 和帧存在。每批支持 1–128 个独立的 `edit_range` 操作，按同一初始状态准备并合成一次撤销记录。若同一 ID 的区间重叠（包括交换和改号目标），请分批执行并重新读取状态。

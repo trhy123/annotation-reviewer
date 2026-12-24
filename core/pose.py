@@ -1,6 +1,7 @@
 """Portable per-instance keypoints in original decoded pixels. No model imports."""
 import json
 import math
+from statistics import median
 
 
 def names_for(model):
@@ -55,6 +56,29 @@ def point(pose, key, threshold=0.):
     if node.get('state') != 'visible' or (node.get('score') is not None and node['score'] < threshold):
         return None
     return node['x'], node['y']
+
+
+def point_geometry(pose, width, height):
+    """Only point-only rows and explicitly configured auto boxes follow their nodes."""
+    if pose.get('box_source') != 'none' and not pose.get('box_nodes'):
+        return {}
+    anchors = [v for k in pose.get('box_nodes', ()) if (v := point(pose, k))]
+    if len(anchors) >= 2:
+        xs, ys = zip(*anchors)
+        pad = max(max(xs)-min(xs), max(ys)-min(ys)) * pose['box_padding']
+        x0, y0 = max(0, min(xs)-pad), max(0, min(ys)-pad)
+        x1, y1 = max(xs)+pad, max(ys)+pad
+        if width and height:
+            x1, y1 = min(width, x1), min(height, y1)
+        if x1>x0 and y1>y0:
+            pose['box_source'] = 'derived'
+            return dict(x=(x0+x1)/2, y=(y0+y1)/2, w=x1-x0, h=y1-y0)
+    pose['box_source'] = 'none'
+    coords = [v for k in pose['nodes'] if (v := point(pose, k))]
+    if not coords:
+        return dict(w=0, h=0)
+    x, y = (median(axis) for axis in zip(*coords))
+    return dict(x=x, y=y, w=0, h=0)
 
 
 def validate_profiles(profiles):
@@ -151,4 +175,6 @@ def edit_point(row, key, action, x, y, width, height, other_node=None):
         p.update(origin='manual',score=None)
         for field in ('logit','anchors','copied_from'):
             p.pop(field, None)
+    if action != 'lock':
+        box = point_geometry(pose, width, height)
     return dict(box=box,pose_json=encode(pose))

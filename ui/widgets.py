@@ -71,6 +71,45 @@ class QPushButton(_LocalizedWidget, _QtWidgets.QPushButton):
     _initial_text = ('setText', 'text')
 
 
+class PlaybackButton(QPushButton):
+    """Keep the original label for controls and shortcuts, paint its transport glyph."""
+    def paintEvent(self, event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        text = option.text
+        symbol = next((s for s in ('|◀','▶|','|◁','▷|','▷','||') if s in text), None)
+        if not symbol:
+            return super().paintEvent(event)
+        label = text.replace(symbol, '').strip()
+        option.text = ''
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.CE_PushButton, option)
+        painter.setRenderHint(_QtGui.QPainter.Antialiasing)
+        color = option.palette.buttonText().color()
+        painter.setPen(_QtGui.QPen(color,1.5))
+        size = min(self.height()*.53, 17 if symbol in ('▷','||') else 12)
+        extra = self.fontMetrics().horizontalAdvance(label)+4 if label else 0
+        painter.translate(self.width()/2, self.height()/2+int(self.isDown()))
+        first = symbol.startswith('|')
+        if label:
+            painter.drawText(QRectF((size-extra)/2 if first else -(size+extra)/2, -self.height()/2,
+                                    extra,self.height()),Qt.AlignCenter,label)
+            painter.translate(-extra/2 if first else extra/2,0)
+        if symbol=='||':
+            for x in (-.32,.10):
+                painter.fillRect(QRectF(x*size,-size/2,.22*size,size),color)
+            return
+        if first:
+            painter.scale(-1,1)
+        if len(symbol)>1:
+            painter.drawLine(QPointF(.48*size,-size/2),QPointF(.48*size,size/2))
+            painter.translate(-.13*size,0)
+        if '◀' in symbol or '▶' in symbol:
+            painter.setBrush(color)
+        painter.drawPolygon(_QtGui.QPolygonF([QPointF(-.35*size,-.46*size),
+                                             QPointF(.4*size,0),QPointF(-.35*size,.46*size)]))
+
+
 class QRadioButton(_LocalizedWidget, _QtWidgets.QRadioButton):
     _initial_text = ('setText', 'text')
 

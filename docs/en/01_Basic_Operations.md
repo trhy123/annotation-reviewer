@@ -81,6 +81,20 @@ Reviewer --annotation "data/annotations.sqlite" --video "data/video.mp4" --raw-c
 
 On macOS, the system `open` command can also be used with the same parameter names; absolute paths are recommended: `open -n "/path/AnnotationReviewer.app" --args --review-queue "/data/review_queue.csv"`.
 
+#### 1.3.1.1 Import from another application
+
+Open the corresponding video. In **File → Import → Select**, choose the source file. Check the detected source type. Override it manually or click **Detect again** if needed.
+
+| Source | Result |
+| --- | --- |
+| Tracker project or table (TRK, CSV, TXT, TSV) | Read-only trajectories. Use **Match** for alignment |
+| Single-video SLEAP project (SLP) | New SQLite database. Check the identity of untracked instances separately from named tracks |
+| Prediction blocks starting with `000000.npz` | Keep consecutive blocks together in the same directory |
+| Pose CSV | One instance per row in frame order. Include `frame0,x1,y1,x2,y2,conf` and `name_x,name_y,name_score` for each named node. The first frame is 0 |
+| BORIS project (.boris) | Select an observation to add to **Edit → Events**. See chapter 11 |
+
+For pose conversion choose an unused SQLite path. The current project displays a read-only overlay. To edit, open that database as an annotation. Closing the import leaves both files intact. Select inference weights in **Inference → Model**.
+
 ### 1.3.2 Opening from Boutlist
 
 1. Configure column name mappings in Display → Boutlist fields first.
@@ -376,11 +390,19 @@ CSV is a compact interchange format for results. Use SQLite to keep raw detectio
 
 ### 1.5.7 Export a reproducible analysis
 
-Finish the current edit and open **File → Script**. Click **Export** to use the displayed ranges, all IDs and classes, the current Scale, Camera and timing, and a new folder beside the project. Edits already applied in the editor are included even if unsaved. Uncommitted tool previews are excluded. Wait for picture indexing to finish if the editor cannot yet map the edited pictures to source frames.
+Finish the current edit and open **File → Script**. Click **Export** to use the displayed ranges, all IDs and classes, the current Scale, Camera and timing, and a new ZIP file beside the project by default. Edits already applied in the editor are included even if unsaved. Uncommitted tool previews are excluded. Wait for picture indexing to finish if the editor cannot yet map the edited pictures to source frames.
 
-Use **Import and replay** in the same window, select the folder containing `manifest.json` and click **Import**. You can leave the current project open or start without a video. Chapter 17 covers starting annotations, browsing changes and interpreting results.
+Use **Import and replay** in the same window, select the ZIP file or the folder containing `manifest.json` and click **Import**. You can leave the current project open or start without a video. Chapter 17 covers starting annotations, browsing changes and interpreting results.
 
-- **New folder** must be unused. **Browse** chooses its parent. Export leaves the open project and its save state unchanged.
+Choose **Replay edit commands** at export to inspect individual edits. Step 0 shows the initial state. Step through the changes or play them. **Export comparison** saves a before-and-after video. The package omits video, weights and pointer movements. Extract the archive before running its analysis scripts.
+
+To start playback at step 1 from the source checkout, run the following command. Omit `--replay-play` to start paused. Keep replay separate from project and review queue arguments.
+
+```console
+python -m app.launch --replay "D:/practice/edits.zip" --replay-step 1 --replay-play
+```
+
+- Choose an unused path for **New ZIP or folder**. Export leaves the open project and its save state unchanged.
 - **Source frames** are one-based and inclusive. Check the prefilled analysis ranges or enter, for example, `100-180,220-300`. **Use selection** fills in the selected track IDs. A blank ID or class field includes all values. Separate values with commas.
 - **Reviewed annotations** runs the analysis from the current snapshot. All three modes use this same snapshot.
 - **Replay edit commands** additionally checks the available changes in order. Leave **Interpolation** on **Automatic** unless you know which rule the editor used. Legacy keeps inactive rows. Current can fill an inactive gap when overwriting is off.

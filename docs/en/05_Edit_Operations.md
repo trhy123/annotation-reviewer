@@ -84,6 +84,10 @@ Continuous and Auto next share one checkbox. Empty gives one edit, a dash keeps 
 
 **Pose annotations**　Open Pose on the Change position row. Auto translates points with the box center and preserves their spacing during width or height changes. Box only leaves the points fixed. Scale with box also scales the offsets. Locked points or coordinates outside the source image prevent the move.
 
+Enable **Edit** in **Edit → Pose**. Click a node to select its ID and point. Drag it to the image edge if necessary. Check locks and image boundaries before moving the group. To restore a missing observation, select its node name and click the image.
+
+**Missing point** is a review flag from inference postprocessing. With `pose_checks` enabled, **Previous flag / Next flag** finds detected instances with an unavailable node or a score below `POSE_MIN_SCORE`. A completely undetected instance has no row to flag. Hover over a node name to inspect its state and score. A row can carry both multiple-candidate and missing-point flags. SLP import and manual tracking alone do not run these checks.
+
 In Edit → Pose → Add / copy, check the ID and source frame. Empty pose accepts the current point list or comma-separated names. On a missing frame, draw the box and apply it, then place the points in sequence or mark them missing or occluded. An existing box can receive a point set directly. Copy aligns visible points by box center or a shared reference. Missing only preserves observed and manually marked points. Locked points stay fixed. Adjust and undo individual points after copying.
 
 In editing mode, clicking Apply before specifying the required position exits without creating an empty geometry change. ESC exits the interaction. Changing the Continuous checkbox during editing also ends the current editing mode. On exit, check which points have actually been applied; exiting an interaction must not be treated as undoing completed operations.
@@ -197,7 +201,7 @@ Find under Duplicate ID checks duplicate rows with the same ID in the same frame
 
 ## 5.5 Interpolate: endpoint geometry and interpolation
 
-A and B share a header. Use Target for Box and pose, Box only, All keypoints or Selected keypoints. Missing only uses the nearest valid observations of each named point independently, including frames with complete boxes and partial poses. Point-only modes keep existing boxes during interpolation and deletion. Review the counts before replacement. Manual A/B edits use the requested interval independently of automatic postprocessing duration limits.
+A and B share a header. Use Target for Box and pose, Box only, All keypoints or Selected keypoints. Missing only uses the nearest valid observations of each named point independently, including frames with complete boxes and partial poses. Point-only modes preserve existing detector boxes and can insert a point-only row in a gap. Review the counts before replacement. Manual A/B edits use the requested interval independently of automatic postprocessing duration limits.
 
 Interpolate between defaults to off in pose projects. When enabled, eligible gaps after an ID merge also use named point interpolation. Review the counts of manual and locked points before choosing which instance to keep.
 

@@ -32,7 +32,7 @@ def source_format(path):
     """Guess the reader only. The dialog lets the user override this choice."""
     path = Path(path)
     suffix = path.suffix.lower()
-    if suffix in ('.slp', '.npz'):
+    if suffix in ('.slp', '.npz', '.boris'):
         return suffix[1:]
     if suffix in ('.csv', '.txt', '.tsv') and path.is_file():
         try:

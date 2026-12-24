@@ -136,6 +136,15 @@ Click an event column to select it; clicking it again clears that selection with
 
 Each event occupies one table column. Columns share a width; resizing any column resizes them all. events containing the current frame are bold. Selected cells have a yellow background and the selected event(s) are centered; moving the timeline does not recenter away from a selection. Esc or a click on a column/row header clears selection. Double-click to jump to the nearest frame within the interval. Selected events' timeline strips have a thin contrast outline. The horizontal scrollbar stays visible, and the mouse wheel scrolls horizontally. Type Priority determines strip layering. Delete removes selected event records, not trajectory boxes or the original video. Event edits record changed interval(s) in History → Frames and the new type or old → new type in Details; unchanged events are excluded from this summary.
 
+### 11.6.3 Import BORIS events
+
+1. Open the matching video and any existing annotation. Wait for indexing. Choose the `.boris` project in **Edit → Events → BORIS** or **File → Import**. Import reads the project and uses the video already open.
+2. Check the observation. Only a unique filename match is preselected. Verify the observation ID, video content and duration, especially for moved or renamed media.
+3. **Event time** subtracts the observation time offset and finds the nearest video timestamp. Choose **Frame index** only if every event has a reliable zero-based index for this exact video. Reviewer adds one. The preview counts source records that map to different frames under the two methods. Check known events. Undo the import before switching methods.
+4. Click **Import events**, inspect the table and video, then save annotations. A batch supports undo and redo. Reimport skips matching observation, media path and original records, preserving manual changes. Changed source records are new entries. Review the previous entries separately.
+
+Point events occupy one frame. State events pair by subject, behavior code and modifier, retaining both endpoints. Two point codes named like start and stop stay independent. The event type is `BORIS · behavior code`. Notes combine subject, modifier and comments. SQLite also retains source details and original event records. Only single-video media observations are supported. Check the project first for multiple players, consecutive files, extra media time mappings, unmatched state events, out-of-range times or a known duration mismatch above 0.1 seconds.
+
 ## 11.7 Verify and Save Verification
 
 The Verify button in Display → Others → Save and the dialog before Save / Save as record the current bout's manual review. **Not reviewed** stores an empty value; `1` means pass and `0` means needs attention. Both numeric values mean the item was checked. Text fields accept free input. A checkbox has only checked/unchecked states and cannot represent an unreviewed blank; use a dropdown when that distinction matters.
