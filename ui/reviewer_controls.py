@@ -82,7 +82,8 @@ def check_surface(window, widget):
     hidden = []
     for child in widget.findChildren(QWidget):
         if child.window() is widget.window() and child.isVisible() and (
-                child.property('reviewerPrivate') or isinstance(child,QLineEdit) and child.echoMode()!=QLineEdit.Normal):
+                child.property('reviewerPrivate') or
+                isinstance(child, QLineEdit) and child.echoMode() != QLineEdit.Normal and child.text()):
             hidden.append(child.rect().translated(child.mapTo(widget,QPoint())))
     return hidden
 
@@ -156,7 +157,7 @@ def _public(widget, window):
         if isinstance(node, QDialogButtonBox) and node.property('reviewerChoices'):
             node = node.parentWidget()
             continue
-        if isinstance(node, _PRIVATE) or node.property('reviewerPrivate'):
+        if isinstance(node, _PRIVATE) or node.property('reviewerPrivate') or node.property('reviewerLocalOnly'):
             return False
         if node is not widget and isinstance(node, (QComboBox, QAbstractSpinBox, QTabBar, QTableView)):
             return False

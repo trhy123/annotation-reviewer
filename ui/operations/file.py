@@ -1275,21 +1275,34 @@ class OperationsFileMixin:
         return True
 
     def annotation_save_boutlist_fields(self, match_fields, camera_enabled):
-        """Offer only active calibration and alignment data during an annotation save."""
+        """Use mapped Boutlist columns even when the matching session is no longer open."""
         from core.boutlist_fields import MATCH_ALIGNMENT_FIELDS
 
+        columns = set(self.selected_boutlist_row_snapshot or {})
+        path = self.selected_boutlist_path or (None if columns else self.configured_boutlist_path())
+        camera_columns = bool(columns & {'camera_motion', 'camera_anchor_keyframes'})
+        if path:
+            # A disabled keyframes column is absent from the mapped snapshot but still
+            # identifies a list that uses camera motion. Never write disabled fields.
+            try:
+                header = pd.read_csv(path, nrows=0, encoding='utf-8-sig').columns
+            except (OSError, ValueError):
+                pass  # A missing optional list must not block the annotation save.
+            else:
+                columns = {key for key, name in self._boutlist_field_mapping.items() if name and name in header}
+                camera_columns = bool(columns & {'camera_motion', 'camera_anchor_keyframes'}
+                                      or {'camera_motion_enable', 'camera_anchor_keyframes'} & set(header))
         fields = self.current_marker_boutlist_fields()
-        ignored = set()
-        if camera_enabled:
-            fields['camera_motion'] = 1
+        ignored = set(MATCH_ALIGNMENT_FIELDS) - columns
+        if camera_enabled or camera_columns:
+            fields['camera_motion'] = int(camera_enabled)
         else:
-            ignored.update(('camera_motion', 'camera_anchor_keyframes'))
-        if self.manual_track_path and (self._manual_match_source_revision >= 0
-                                       or not self.manual_match_df.empty
-                                       or self.manual_binding_model.finalized_tracks):
-            fields.update(match_fields)
-        else:
-            ignored.update(MATCH_ALIGNMENT_FIELDS)
+            ignored.add('camera_motion')
+        if not camera_enabled and not ('camera_anchor_keyframes' in columns and self.camera_motion_keyframes):
+            ignored.add('camera_anchor_keyframes')
+        for key, value in self.current_manual_boutlist_fields().items():
+            if key in columns:
+                fields[key] = match_fields.get(key, value)
         points = fields['info_points']
         for key in ignored:
             fields.pop(key, None)

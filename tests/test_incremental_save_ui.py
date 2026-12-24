@@ -289,6 +289,7 @@ class SaveButtonsTests(unittest.TestCase):
                 store.save(rows().iloc[:1].assign(frame=10, track_id=7, x=100., y=120.))
             w.session.load_annotation(annotations)
             w.session.metadata.update(offsets, camera_motion=1, camera_anchor_keyframes={'enabled': True})
+            w.selected_boutlist_row_snapshot = {'bout_id': 'B1', 'origin_video_file': 'clip.avi'}
             w.camera_motion_enable_check.setChecked(False)
             self.assertFalse(set(proposed()) & {'camera_motion', 'camera_anchor_keyframes', *MATCH_ALIGNMENT_FIELDS})
             self.assertNotIn('info_events', proposed())
@@ -306,8 +307,50 @@ class SaveButtonsTests(unittest.TestCase):
             self.assertFalse(matches.empty)
             w.finish_manual_match(offsets, bundle, matches, bundle.manual_points_by_frame)
             values = proposed()
-            self.assertEqual({k: values[k] for k in offsets}, offsets)
+            self.assertFalse(set(values).intersection(MATCH_ALIGNMENT_FIELDS))
             self.assertNotIn('camera_motion', values)
+            w.selected_boutlist_row_snapshot = {'frame_offset': '', 'trk_reverse': '1'}
+            self.assertEqual(set(proposed()).intersection(MATCH_ALIGNMENT_FIELDS), {'frame_offset', 'trk_reverse'})
+
+    def test_existing_boutlist_columns_drive_save_without_active_tracking(self):
+        from test_settings_roundtrip import SettingsRoundtripTests
+        from core.boutlist_fields import MATCH_ALIGNMENT_FIELDS
+        with tempfile.TemporaryDirectory() as folder, SettingsRoundtripTests.window(
+                self, Path(folder) / 'settings.ini') as w:
+            path = Path(folder).resolve() / 'bouts.csv'
+            path.write_text('bout_id,stabilize,manual_track_file,shift,x_offset\n'
+                            'B1,1,old.trk,12,\n', encoding='utf-8')
+            w._boutlist_field_mapping.update(camera_motion='stabilize', frame_offset='shift', x_offset='x_offset')
+            w.default_boutlist_edit.setText(str(path))
+            w.camera_motion_enable_check.setChecked(False)
+            w.match_shift_spin.setValue(7)
+            self.assertIsNone(w.manual_track_path)
+            def proposed():
+                return w.annotation_save_boutlist_fields(w.saved_match_metadata(), False)
+            self.assertEqual(proposed()['camera_motion'], 0)
+            w.selected_boutlist_path = path
+            w.selected_boutlist_row_index = 0
+            w.selected_boutlist_row_snapshot = w.read_mapped_boutlist(path).iloc[0].to_dict()
+            values = proposed()
+            self.assertEqual(values['camera_motion'], 0)
+            self.assertEqual(set(values).intersection(MATCH_ALIGNMENT_FIELDS), {'frame_offset', 'x_offset'})
+            self.assertEqual((values['frame_offset'], values['x_offset']), (7, 0))
+            before = path.read_bytes()
+            with patch.object(w, 'confirm_boutlist_update', return_value=False) as ask:
+                self.assertFalse(w.prompt_update_boutlist_fields(values, reason='test', include_empty=True))
+                changes = ask.call_args.args[-1]
+                self.assertIn('stabilize (camera_motion)', changes)
+                self.assertIn('shift (frame_offset)', changes)
+                self.assertNotIn('y_offset', changes)
+            self.assertEqual(path.read_bytes(), before)
+            # Even an unmapped keyframe column signals use of camera motion.
+            path.write_text('bout_id,camera_anchor_keyframes,manual_track_file\nB1,{},old.trk\n', encoding='utf-8')
+            w._boutlist_field_mapping['camera_anchor_keyframes'] = ''
+            w.selected_boutlist_row_snapshot = w.read_mapped_boutlist(path).iloc[0].to_dict()
+            values = proposed()
+            self.assertEqual(values['camera_motion'], 0)
+            self.assertNotIn('camera_anchor_keyframes', values)
+            self.assertFalse(set(values).intersection(MATCH_ALIGNMENT_FIELDS))
 
     def test_saved_paths_are_selectable_and_scroll_horizontally(self):
         from PySide6.QtCore import QPoint, QPointF, Qt, QTimer

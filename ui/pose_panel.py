@@ -52,7 +52,7 @@ class PosePanel(PoseEditMixin, QWidget):
         self.links.clicked.connect(self.open_links)
         window.pose_display_layout.addWidget(self.links, 2, 1)
         self.names = QCheckBox(tr('Point names'))
-        self.scores = QCheckBox(tr('Point scores'))
+        self.scores = QCheckBox(tr('Point confidence'))
         for i, name in enumerate(self.display_flags):
             check = getattr(self,name)
             key = 'pose_display/'+name
@@ -295,30 +295,48 @@ class PosePanel(PoseEditMixin, QWidget):
             dialog = self.import_dialog = QDialog(self.w)
             dialog.setWindowTitle(tr('Import annotations'))
             grid = QGridLayout(dialog)
-            prompt = QLabel(tr('Read-only overlay. Pose data is converted to a separate SQLite file.'))
-            prompt.setWordWrap(True)
-            grid.addWidget(prompt, 0, 0, 1, 2)
+            grid.setColumnStretch(1, 1)
+            grid.addWidget(QLabel(tr('Source file')), 0, 0)
             self.source = QLineEdit()
-            self.output = QLineEdit()
             self.source.setPlaceholderText(tr('Select a Tracker file, 000000.npz, predictions.csv or SLP'))
-            self.output.setPlaceholderText(tr('Create a new result'))
             self.pick_source = CompactTextButton(tr('Select'))
-            self.pick_output = CompactTextButton(tr('Save as'))
             self.pick_source.clicked.connect(self.choose_source)
+            grid.addWidget(self.source, 0, 1)
+            grid.addWidget(self.pick_source, 0, 2)
+            grid.addWidget(QLabel(tr('Source type')), 1, 0)
+            self.import_format = QComboBox()
+            self.import_format.add_translated_item(tr('Tracker project or table (.trk, .csv, .txt, .tsv)'), 'tracker')
+            self.import_format.add_translated_item(tr('SLEAP project (.slp)'), 'slp')
+            self.import_format.add_translated_item(tr('Pose CSV (frame0, head, thorax, abdomen)'), 'csv')
+            self.import_format.add_translated_item(tr('Pose NPZ sequence (000000.npz)'), 'npz')
+            self.import_format.setToolTip(tr('Detected from the source. Select another format to override.'))
+            self.detect_format = CompactTextButton(tr('Detect again'))
+            self.detect_format.clicked.connect(self.detect_source)
+            grid.addWidget(self.import_format, 1, 1)
+            grid.addWidget(self.detect_format, 1, 2)
+            self.output_label = QLabel(tr('New SQLite file'))
+            self.output = QLineEdit()
+            self.output.setPlaceholderText(tr('Create a new result'))
+            self.pick_output = CompactTextButton(tr('Save as'))
             self.pick_output.clicked.connect(self.choose_output)
-            grid.addWidget(self.source, 1, 0)
-            grid.addWidget(self.pick_source, 1, 1)
-            grid.addWidget(self.output, 2, 0)
-            grid.addWidget(self.pick_output, 2, 1)
-            self.source.textChanged.connect(self.source_changed)
+            grid.addWidget(self.output_label, 2, 0)
+            grid.addWidget(self.output, 2, 1)
+            grid.addWidget(self.pick_output, 2, 2)
+            self.import_hint = QLabel()
+            self.import_hint.setWordWrap(True)
+            self.import_hint.setMinimumHeight(self.import_hint.fontMetrics().lineSpacing() * 2 + 4)
+            grid.addWidget(self.import_hint, 3, 0, 1, 3)
             self.convert = CompactTextButton(tr('Import'))
             self.convert.clicked.connect(self.import_poses)
             self.report = QLabel()
             self.report.setWordWrap(True)
             self.report.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            grid.addWidget(self.convert, 3, 1)
             grid.addWidget(self.report, 4, 0, 1, 2)
-            dialog.resize(480, dialog.sizeHint().height())
+            grid.addWidget(self.convert, 4, 2)
+            self.source.textChanged.connect(self.source_changed)
+            self.import_format.currentIndexChanged.connect(self.import_format_changed)
+            self.import_format_changed()
+            dialog.resize(570, dialog.sizeHint().height())
         if self.convert.isEnabled():
             self.report.setText('')
             path = source or self.external_source or self.w.manual_track_path
@@ -327,15 +345,31 @@ class PosePanel(PoseEditMixin, QWidget):
         self.import_dialog.open()
 
     def source_changed(self, text):
-        import csv
-        path = Path(text.strip())
-        pose = path.suffix.lower() in ('.npz', '.slp')
-        if path.suffix.lower() == '.csv' and path.is_file():
-            with path.open(encoding='utf-8-sig',errors='replace') as stream:
-                pose = {'frame0','head_x','thorax_x','abdomen_x'} <= set(next(csv.reader(stream), []))
-        self.output.setEnabled(pose)
-        self.pick_output.setEnabled(pose)
-        self.output.setText(str(path.with_suffix('.sqlite')) if pose else '')
+        self.output.clear()
+        self.detect_source()
+
+    def detect_source(self):
+        from inference.pose_import import source_format
+        kind = source_format(self.source.text().strip())
+        with QSignalBlocker(self.import_format):
+            self.import_format.setCurrentIndex(self.import_format.findData(kind))
+        self.import_format_changed()
+
+    def import_format_changed(self):
+        self.report.clear()
+        pose = self.import_format.currentData() != 'tracker'
+        for widget in (self.output_label, self.output, self.pick_output):
+            widget.setEnabled(pose)
+        source = Path(self.source.text().strip())
+        if not pose:
+            self.output.clear()
+        elif source.name and not self.output.text():
+            self.output.setText(str(source.with_suffix('.sqlite')))
+        self.output.setPlaceholderText(tr('Create a new result') if pose else tr('No conversion required'))
+        self.convert.setText(tr('Convert and import') if pose else tr('Import'))
+        self.import_hint.setText(
+            tr('Creates a new SQLite file and opens a read-only overlay. To edit it, open the new file as an annotation.')
+            if pose else tr('Opens a read-only Tracker overlay. Use Match to align the tracks.'))
 
     def choose_source(self):
         source, _ = QFileDialog.getOpenFileName(self.import_dialog, tr('Import annotations'), self.source.text(),
@@ -351,7 +385,8 @@ class PosePanel(PoseEditMixin, QWidget):
 
     def import_poses(self):
         video = self.w.session.video_path
-        if not self.output.isEnabled():
+        kind = self.import_format.currentData()
+        if kind == 'tracker':
             path = Path(self.source.text().strip())
             if path.is_file() and path.suffix.lower() in ('.trk', '.csv', '.tsv', '.txt'):
                 self.import_dialog.accept()
@@ -377,7 +412,8 @@ class PosePanel(PoseEditMixin, QWidget):
             return
         proc = QProcess(self)
         session = self.w.session
-        for control in (self.source,self.output,self.pick_output,self.pick_source):
+        controls = (self.source, self.output, self.pick_output, self.pick_source, self.import_format, self.detect_format)
+        for control in controls:
             control.setEnabled(False)
         self.convert.setEnabled(False)
         self.report.setText(tr('Importing poses…'))
@@ -395,13 +431,13 @@ class PosePanel(PoseEditMixin, QWidget):
                 status = 'cancelled' if job.get('status')=='cancel_requested' else 'failed'
                 job_end(self.w,job,status)
                 self.report.setText(message.decode('utf8','replace')[-500:] or proc.errorString())
-            for control in (self.source,self.output,self.pick_output,self.pick_source):
+            for control in controls:
                 control.setEnabled(True)
             self.convert.setEnabled(True)
             proc.deleteLater()
         proc.errorOccurred.connect(lambda error: finish(1) if error==QProcess.FailedToStart else None)
         proc.finished.connect(finish)
-        proc.start(program,[*args,'--video',str(video),'--import-pose',source,'--pose-output',output])
+        proc.start(program,[*args,'--video',str(video),'--import-pose',source,'--pose-format',kind,'--pose-output',output])
 
     def showEvent(self,event):
         super().showEvent(event)

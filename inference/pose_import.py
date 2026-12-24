@@ -2,7 +2,7 @@
 import csv
 import json
 from pathlib import Path
-from itertools import groupby
+from itertools import chain, groupby
 
 import cv2
 import numpy as np
@@ -14,6 +14,24 @@ from inference.raw_inference_cache import RawCacheWriter
 from inference import sleap_bridge
 
 NAMES = ('head','thorax','abdomen')
+PREDICTION_KEYS = ['x1','y1','x2','y2','conf'] + [k+'_'+s for k in NAMES for s in ('x','y','score')]
+
+
+def source_format(path):
+    """Guess the reader only. The dialog lets the user override this choice."""
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if suffix in ('.slp', '.npz'):
+        return suffix[1:]
+    if suffix in ('.csv', '.txt', '.tsv') and path.is_file():
+        try:
+            with path.open(encoding='utf-8-sig', errors='replace') as stream:
+                header = stream.readline(65536)
+            if {'frame0', *PREDICTION_KEYS} <= set(next(csv.reader([header]), [])):
+                return 'csv'
+        except (OSError, csv.Error):
+            pass
+    return 'tracker'
 
 
 def detection(values, kept):
@@ -45,10 +63,13 @@ def parts(first):
 
 
 def predictions(path):
-    keys = ['x1','y1','x2','y2','conf']+[k+'_'+s for k in NAMES for s in ('x','y','score')]
     with path.open(encoding='utf-8-sig',newline='') as stream:
-        for f,rows in groupby(csv.DictReader(stream),key=lambda r:int(r['frame0'])+1):
-            yield f,[detection([float(r[k]) for k in keys],True) for r in rows]
+        reader = csv.DictReader(stream)
+        missing = {'frame0', *PREDICTION_KEYS} - set(reader.fieldnames or ())
+        if missing:
+            raise ValueError('Missing Pose CSV columns: '+', '.join(sorted(missing)))
+        for f,rows in groupby(reader,key=lambda r:int(r['frame0'])+1):
+            yield f,[detection([float(r[k]) for k in PREDICTION_KEYS],True) for r in rows]
 
 
 def labels(path, *, pose_names=None):
@@ -92,7 +113,7 @@ def labels(path, *, pose_names=None):
         yield int(frame['frame_idx']) + 1, rows
 
 
-def import_project(source,video,output,arenas=False):
+def import_project(source,video,output,arenas=False,*,format_hint=None):
     source,video,output = map(Path,(source,video,output))
     cap = cv2.VideoCapture(str(video))
     width,height,total = (int(cap.get(prop)) for prop in
@@ -102,9 +123,15 @@ def import_project(source,video,output,arenas=False):
     if min(width,height,total,fps)<=0:
         raise ValueError('Open a video with known dimensions and frame count.')
     stat = video.stat()
-    suffix = source.suffix.lower()
+    suffix = '.'+format_hint if format_hint else source.suffix.lower()
+    if suffix not in ('.slp', '.npz', '.csv'):
+        raise ValueError('Expected SLP, NPZ or Pose CSV.')
     pose_names = {} if suffix == '.slp' else {'0': list(NAMES)}
     frames = labels(source, pose_names=pose_names) if suffix == '.slp' else {'.npz':parts,'.csv':predictions}[suffix](source)
+    # Parse the format before reserving the destination, so a wrong choice can be retried.
+    first = next(frames, None)
+    if first is None:
+        raise ValueError('No pose frames in this file.')
     label = 'instance' if suffix=='.slp' else 'bumblebee'
     meta = dict(video_path=str(video.resolve()),video_name=video.stem,width=width,height=height,
                 total_frames=total,fps=fps,source_fps=fps,model_task='pose',class_names={0:label},
@@ -130,7 +157,7 @@ def import_project(source,video,output,arenas=False):
             pending.clear()
         last = 0
         empty = dict(xywh=[],cls=[],conf=[])
-        for f,items in frames:
+        for f,items in chain((first,), frames):
             if not last < f <= total:
                 raise ValueError('Pose frame numbers must increase and fit the video.')
             if suffix=='.csv':

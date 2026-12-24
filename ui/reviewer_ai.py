@@ -129,7 +129,7 @@ def _context(state):
 class AssistantDock(QDockWidget):
     def __init__(self, window):
         super().__init__(window)
-        self.setProperty('reviewerPrivate', True)
+        self.setProperty('reviewerLocalOnly', True)
         self.setObjectName('reviewerAssistant')
         self.setWindowTitle(tr('Reviewer assistant'))
         bind_text(self, 'windowTitle', tr('Reviewer assistant'), 'setWindowTitle', 'windowTitle')
@@ -490,7 +490,7 @@ class AssistantDock(QDockWidget):
         if self.vector_dialog is None:
             panel = self.vector_dialog = QDialog(self)
             panel.setWindowTitle(tr('Embedding model'))
-            panel.setProperty('reviewerPrivate', True)
+            panel.setProperty('reviewerLocalOnly', True)
             panel.setMinimumWidth(385)
             form = QFormLayout(panel)
             info = QLabel(tr('Optional. Sends your question and up to eight older text exchanges in this project to this service. Messages may contain file paths. Enable search in the dock for each project.'))

@@ -1122,7 +1122,7 @@ class DataDisplayMixin:
         self.mcp_status = QLabel(tr("Disconnected"))
         self.mcp_btn = QPushButton(tr("Details"))
         for widget in (self.mcp_enable_check, self.mcp_status, self.mcp_btn):
-            widget.setProperty("reviewerPrivate", True)
+            widget.setProperty("reviewerLocalOnly", True)
         others.addWidget(QLabel("MCP:"), 7, 0)
         others.addWidget(self.mcp_enable_check, 7, 1)
         others.addWidget(self.mcp_status, 7, 2, 1, 2)

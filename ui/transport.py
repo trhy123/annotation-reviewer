@@ -144,7 +144,7 @@ class TransportMixin:
 
         from ui.reviewer_ai import show_assistant
         self.ai_btn = QPushButton("AI")
-        self.ai_btn.setProperty("reviewerPrivate", True)
+        self.ai_btn.setProperty("reviewerLocalOnly", True)
         self.ai_btn.setFixedWidth(self.ai_btn.fontMetrics().horizontalAdvance("AI") + 14)
         self.ai_btn.clicked.connect(lambda: show_assistant(self))
         right_row.addWidget(self.ai_btn)

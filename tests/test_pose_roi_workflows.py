@@ -26,6 +26,30 @@ class PoseWorkflowTests(unittest.TestCase):
     setUpClass = fixtures.ReviewerTests.__dict__['setUpClass']
     setUp = fixtures.ReviewerTests.setUp
 
+    def test_import_detect_override_and_restore(self):
+        panel, api = self.w.pose_panel, self.w.reviewer_api
+        panel.open_import('demo.slp')
+        self.addCleanup(panel.import_dialog.reject)
+        self.app.processEvents()
+        def control(name, verb='click', value=None):
+            api.call('control', name='pose.'+name, verb=verb, value=value,
+                     allow_actions=True, revision=api.revision())
+            self.app.processEvents()
+        self.assertEqual(panel.import_format.currentData(), 'slp')
+        self.assertEqual(panel.output.text(), 'demo.sqlite')
+        control('import_format', 'index', 0)
+        self.assertFalse(panel.output.isEnabled())
+        self.assertFalse(panel.output.text())
+        control('detect_format')
+        self.assertTrue(panel.output.isEnabled())
+        self.assertEqual(panel.import_format.currentData(), 'slp')
+        control('source', 'text', '000000.npz')
+        self.assertEqual(panel.import_format.currentData(), 'npz')
+        control('source', 'text', 'tracks.csv')
+        self.assertEqual(panel.import_format.currentData(), 'tracker')
+        control('import_format', 'index', panel.import_format.findData('csv'))
+        self.assertEqual(panel.output.text(), 'tracks.sqlite')
+
     def test_named_styles_survive_reopen_and_do_not_edit_class_or_coordinates(self):
         import test_settings_roundtrip
         from PySide6.QtWidgets import QDialogButtonBox
@@ -864,3 +888,12 @@ class PoseProcessingTests(unittest.TestCase):
             self.assertEqual(import_project(csv,video,root/'csv.sqlite'),1)
             self.assertEqual(preview_frame(root/'csv.sqlite',2)[0]['pose_json'],first)
             self.assertEqual(read_metadata(root/'csv.sqlite')['last_frame'],3)
+            from inference.pose_import import source_format
+            self.assertEqual(source_format(csv),'csv')
+            alternate = csv.rename(root/'predictions.txt')
+            self.assertEqual(import_project(alternate,video,root/'forced.sqlite',format_hint='csv'),1)
+            alternate.write_text('frame0,head_x,thorax_x,abdomen_x\n',encoding='utf8')
+            self.assertEqual(source_format(alternate),'tracker')
+            with self.assertRaisesRegex(ValueError,'Missing Pose CSV columns'):
+                import_project(alternate,video,root/'retry.sqlite',format_hint='csv')
+            self.assertFalse((root/'retry.sqlite').exists())

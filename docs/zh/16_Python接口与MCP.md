@@ -68,7 +68,7 @@ print([tool["name"] for tool in tools])
 
 - `state` 返回选中项、修订号、未保存状态、待确认框和 Script 导出或重放状态（步骤、帧号、历史覆盖和差异数）。`annotations` 每页最多读取 5,000 条当前工作标注，尚未应用的绘制预览单独保留。`image` 在进程内返回 PNG 或 JPEG 字节，在外部 Python 中返回 base64，经 MCP 返回图片内容。
 - `controls` 支持 `query`、`visible_only`、`offset` 和 `limit`。优先使用固定字段名。以 `@` 开头的临时名称在重建对话框后需要重新查询。`table` 每页最多读取 200 行。源帧号从 1 开始，控件和表格索引从 0 开始。
-- `window_info()` 读取主窗口的标题、逻辑尺寸和可见标签。`image(layer="window")` 截取主窗口，`layer="dialog"` 单独截取对话框，非模态对话框可用其中一个控件的 `name` 指定。`image(layer="control", name=...)` 只截取可见控件。`controls` 中的 `rect` 为所在窗口内的逻辑像素矩形。先裁剪，再按 `max_side` 缩放。截图可能包含项目路径和标注，请核对分享范围。
+- `window_info()` 读取主窗口的标题、逻辑尺寸和可见标签。`image(layer="window")` 截取主窗口，`layer="dialog"` 单独截取对话框，非模态对话框可用其中一个控件的 `name` 指定。`image(layer="control", name=...)` 只截取可见控件。`controls` 中的 `rect` 为所在窗口内的逻辑像素矩形。先裁剪，再按 `max_side` 缩放。截图与教程录制共用遮罩。已填写的密钥框会被遮住，普通设置、可见的助手对话、项目路径和标注会出现在画面中。分享前请核对内容。
 - 弹出已开放的业务确认框时，先读 `window_info(layer="dialog")`，核对 `message`，从 `choices` 取完整按钮名。将同次返回的 `prompt` 和 `revision` 连同 `choice` 传给 `dialog_choice`。提示改变后需重新读取。普通按钮仍用 `control`。在可见输入框中按键用 `shortcut(key="Return", target=控件名)`，省略 `target` 时发给主窗口。
 - `control` 接受 `name`、`verb` 和可选的 `value`。按钮用 `click`，菜单动作用 `trigger`，勾选用 `check`，选项卡与下拉框用 `index`，数值用 `value`，文本输入用 `text`，单行提交用 `submit`。表格的 `select` 和 `activate` 接受 `[行, 列]`。仅可见且启用的控件提供动作。会话授权、密码框、标准确认框和文件选择器不开放。
 

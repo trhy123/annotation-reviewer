@@ -86,8 +86,28 @@ class AutomationTests(unittest.TestCase):
         self.assertFalse(dock.options.isVisible())
         self.assertTrue(dock.prompt.isVisible())
         self.assertEqual(dock.address.text(), 'codex.exe')
+        from PySide6.QtCore import QSignalBlocker
+        from ui.reviewer_controls import check_surface
+
+        def masked(widget):
+            center = widget.mapTo(w, widget.rect().center())
+            return any(rect.contains(center) for rect in check_surface(w, w))
+
+        self.assertFalse(masked(w.ai_btn))
+        self.assertFalse(masked(dock.prompt))
+        self.assertNotIn(w.ai_btn, dict(discover(w)).values())
         dock.settings_btn.click()
+        self.app.processEvents()
         self.assertTrue(dock.options.isVisible())
+        self.assertFalse(masked(dock.key))
+        with QSignalBlocker(dock.key):
+            dock.key.setText('test-only')
+            self.assertTrue(masked(dock.key))
+            self.assertFalse(masked(dock.address))
+            self.assertFalse(masked(dock.prompt))
+            dock.settings_btn.click()
+            self.assertFalse(masked(dock.prompt))
+            dock.key.clear()
         dock.actions.setChecked(True)
         dock.prompt.setPlainText('Draft')
         dock.setFloating(True)

@@ -583,6 +583,7 @@ def main() -> int:
     parser.add_argument("--probe-device", action="store_true", help="Report worker device availability as JSON and exit.")
     parser.add_argument("--roi-server", action="store_true", help="Keep one model loaded for Track ROI requests on stdin.")
     parser.add_argument("--import-pose", type=Path)
+    parser.add_argument("--pose-format", choices=('slp', 'npz', 'csv'))
     parser.add_argument("--pack-sleap", type=Path, metavar="OUTPUT")
     parser.add_argument("--pose-output", type=Path)
     parser.add_argument("--two-arenas", action="store_true")
@@ -638,7 +639,8 @@ def main() -> int:
     if args.import_pose:
         from inference.pose_import import import_project
         try:
-            count = import_project(args.import_pose,args.video,args.pose_output,args.two_arenas)
+            count = import_project(args.import_pose,args.video,args.pose_output,args.two_arenas,
+                                   format_hint=args.pose_format)
             emit("done",rows=count)
             return 0
         except Exception as exc:
