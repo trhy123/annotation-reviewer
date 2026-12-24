@@ -79,6 +79,8 @@ class OperationInputHistory(QObject):
                       'trajectory':('reference','curve_scope')}.get(source)
             if fields:
                 values['pose'] = {k:copy.deepcopy(getattr(self.w.pose_panel,k)) for k in fields}
+        if source=='interpolate' and 'pose' in values:
+            values['pose']['endpoints'] = copy.deepcopy(self.w.pose_endpoints.drafts)
         if source == 'interpolate' and (scope := self.w.interpolation_range_draft()) is not None:
             values['selection_ranges'] = [list(pair) for pair in scope[1]]
             values['range'] = ranges_to_text(scope[1])
@@ -178,6 +180,7 @@ class OperationInputHistory(QObject):
             if 'range' in values and source!='match':self.w.range_text_edited()
             if source == 'interpolate':
                 self.w.restore_interpolation_range_draft(entry.get('ranges') if entry.get('interpolate_selection') else None)
+                self.w.pose_endpoints.restore(values.get('pose',{}))
             if source=='swap':
                 review=self.w.identity_review;review.mid_anchors=copy.deepcopy(values.get('mid_anchors',[]));review.invalidate()
                 if review.dialog is not None:

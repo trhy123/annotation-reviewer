@@ -24,10 +24,14 @@ import pandas as pd
 class OperationsInterpolateMixin:
     def clear_interpolation_fields(self) -> None:
         self.anchor_a = self.anchor_b = None
+        if hasattr(self,'pose_endpoints'):
+            self.pose_endpoints.clear_drafts()
         for fields in self.anchor_field_edits.values():
             for edit in fields.values():
                 with QSignalBlocker(edit):
                     edit.setText('')
+        if hasattr(self,'pose_endpoints'):
+            self.pose_endpoints.refresh()
         self.update_slider_marks()
 
     def clear_swap_fields(self) -> None:
@@ -177,6 +181,8 @@ class OperationsInterpolateMixin:
             else:
                 text = "" if value is None else str(value)
             edit.setText(text)
+        if hasattr(self,'pose_endpoints'):
+            self.pose_endpoints.refresh()
 
     def read_interpolation_anchor_fields(self, which: str) -> dict[str, Any] | None:
         fields = self.anchor_field_edits.get(which, {}) if hasattr(self, "anchor_field_edits") else {}
@@ -671,8 +677,9 @@ class OperationsInterpolateMixin:
             return False
         rows = self.session.track_rows(tid, kept_only=True)
         from core.pose import decode
-        from core.pose_edit import interpolate_nodes
-        if not any(decode(value) for value in rows.get('pose_json',())):
+        from core.pose_edit import blank, interpolate_nodes
+        template = next((p for value in rows.get('pose_json',()) if (p:=decode(value))),None)
+        if not template:
             if panel.interp_mode in ('points','selected'):
                 self.statusBar().showMessage(tr('No eligible gaps or keypoints.'),6000)
                 return True
@@ -731,8 +738,14 @@ class OperationsInterpolateMixin:
                 params['pose_action']='remove'
             if mode!='box':
                 try:
+                    endpoints = self.pose_endpoints.overrides(tid,(start,end)) if explicit and not remove else []
+                    if endpoints:
+                        params['pose_endpoints'] = endpoints
+                        if not any(decode(value) for value in span.pose_json):
+                            params['pose_template'] = blank(template)
                     changes = interpolate_nodes(span[['frame','pose_json']].to_dict('records'),intervals,
-                                                panel.interp_keys,replace,action='remove' if remove else 'fill')
+                                                panel.interp_keys,replace,action='remove' if remove else 'fill',
+                                                endpoints=endpoints,template=params.get('pose_template'))
                 except ValueError as exc:
                     self.statusBar().showMessage(tr(str(exc)),6000)
                     return True
@@ -752,6 +765,8 @@ class OperationsInterpolateMixin:
         label = tr('Remove points') if remove else (tr('Replace') if panel.replace else tr('Missing only'))
         text = tr('{v0} · ID {v1} · {v2}\nNew boxes: {v3} · Points: {v4} · Skipped intervals: {v5}',
                   v0=label,v1=tid,v2=ranges_to_text(ranges),v3=added,v4=filled,v5=skipped)
+        if any(c['params'].get('pose_endpoints') for c in commands):
+            text += '\n'+tr('Temporary coordinates for interpolation. A and B are not overwritten.')
         cmd.note = text
         self.confirm_and_apply(cmd,preview_override=text,confirm=True,use_ui_scope=False)
         return True

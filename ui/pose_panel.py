@@ -59,8 +59,8 @@ class PosePanel(PoseEditMixin, QWidget):
         self.instance = QComboBox()
         self.node = QComboBox()
         self.node.setProperty('translateChoices', False)
-        self.edit = QCheckBox(tr('Edit points'))
-        self.move = QCheckBox(tr('Move instance'))
+        self.edit = QCheckBox(tr('Edit'))
+        self.move = QCheckBox(tr('Move all'))
         self.move.toggled.connect(lambda checked: self.edit.setChecked(True) if checked else None)
         self.edit.toggled.connect(lambda checked: self.move.setChecked(False) if not checked else None)
         self.edit.toggled.connect(self.end_copy_group)
@@ -83,8 +83,8 @@ class PosePanel(PoseEditMixin, QWidget):
         self.add = CompactTextButton(tr('Add / copy'))
         self.add.clicked.connect(lambda:self.options('add'))
         selection.addWidget(self.add)
-        selection.addWidget(self.instance, 3)
-        selection.addWidget(self.node, 2)
+        selection.addWidget(self.instance, 6)
+        selection.addWidget(self.node, 5)
         selection.addWidget(self.edit)
         selection.addWidget(self.move)
         layout.addLayout(selection, 0, 0, 1, 5)
@@ -360,11 +360,14 @@ class PosePanel(PoseEditMixin, QWidget):
         if key!=self.edit_session:
             self.reset_edit_options()
             self.w.box_pose_btn.setText(tr("Pose"))
-            self.w.interp_pose_btn.setText(tr("Target"))
+            self.w.pose_endpoints.clear_drafts()
+            self.sync_edit_labels()
         is_pose = 'pose_json' in self.w.session.working_df
         if getattr(self,'_merge_session',None)!=(key,is_pose):
             self._merge_session = (key,is_pose)
             self.w.id_interpolate_between_check.setChecked(not is_pose)
+        if self.w.edit_tabs.currentWidget() is self.w.interpolate_tab_widget:
+            self.w.pose_endpoints.refresh()
         if not self.isVisible():
             return
         self.drag = None
@@ -380,7 +383,7 @@ class PosePanel(PoseEditMixin, QWidget):
                     uid = str(row['_review_uid'])
                     if uid == selected or (match < 0 and active is not None and safe_int(row['track_id'], None) == active):
                         match = self.instance.count()
-                    self.instance.addItem(f"{row['class']}  #{row['track_id']}", uid)
+                    self.instance.addItem(f"#{row['track_id']}  {row['class']}", uid)
         if match < 0 and active is None:
             match = max(0, self.instance.findData(old))
         self.instance.setCurrentIndex(match)

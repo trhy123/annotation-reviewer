@@ -85,7 +85,7 @@ def copy_points(source, target, *, replace=False, keys=None, reference=None, wid
     return encode(dst)
 
 
-def interpolate_nodes(rows, ranges, keys=None, replace=False, *, action='fill'):
+def interpolate_nodes(rows, ranges, keys=None, replace=False, *, action='fill', endpoints=(), template=None):
     """Plan independent bounded gaps. Existing observations split each series."""
     samples = {}
     for row in rows:
@@ -94,14 +94,29 @@ def interpolate_nodes(rows, ranges, keys=None, replace=False, *, action='fill'):
             raise ValueError('Resolve duplicate IDs before interpolating.')
         samples[f] = decode(row.get('pose_json'))
     poses = {f:p for f,p in samples.items() if p}
-    if not poses:
+    template = next(iter(poses.values()),template)
+    if not template:
         return {}
-    template = next(iter(poses.values()))
     names = template['nodes']
     if any(set(p['nodes']) != set(names) for p in poses.values()) or (keys and not set(keys) <= set(names)):
         raise ValueError('The point sets do not match.')
     if keys == []:
         raise ValueError('Select at least one keypoint.')
+    # Endpoint edits belong to this interpolation only. Never write them into
+    # observations or silently reattach a temporary coordinate to a live point.
+    fixed = set()
+    for anchor in endpoints:
+        f = int(anchor['frame'])
+        if f not in poses:
+            poses[f] = blank(template)
+        pose = poses[f]
+        for name, node in anchor['nodes'].items():
+            if name not in names:
+                raise ValueError('The point sets do not match.')
+            if pose['nodes'][name].get('locked'):
+                raise ValueError('Unlock the point first.')
+            pose['nodes'][name] = node
+            fixed.add((f,name))
     updates = {}
     for name in (keys or names):
         valid = sorted(f for f,p in poses.items() if point(p,name))
@@ -128,7 +143,9 @@ def interpolate_nodes(rows, ranges, keys=None, replace=False, *, action='fill'):
                     pa,pb = point(poses[a], name),point(poses[b], name)
                     t = (f-a)/(b-a)
                     x,y = (u+(v-u)*t for u,v in zip(pa,pb))
-                    new = dict(x=x,y=y,state='visible',origin='interpolated',score=None,anchors=[a,b])
+                    new = dict(x=x,y=y,state='visible',origin='interpolated',score=None)
+                    if (a,name) not in fixed and (b,name) not in fixed:
+                        new['anchors'] = [a,b]
                 if f not in updates:
                     updates[f] = deepcopy(existing) if existing else blank(template)
                 updates[f]['nodes'][name] = new

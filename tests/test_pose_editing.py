@@ -224,19 +224,70 @@ class PoseActionTests(unittest.TestCase):
             w.edit_tabs.setCurrentWidget(w.interpolate_tab_widget)
             for key,f in zip('ab',(6,4)):
                 w.set_anchor_from_row(key,s.frame_rows(f).iloc[0])
-            use('interp_pose_btn')
-            use('pose.options.target','index',3)
-            use('pose.options.write','index',1)
-            use('pose.options.points.left')
-            use('pose.options.ok')
+            use('interp_scope','index',1)
+            use('interp_replace','check',True)
+            use('interp_expand.a')
+            for i in (0,2,3):
+                use('pose_endpoints','check_cell',[i,0,False])
+            use('pose_endpoints','set_cell',[1,1,'34.5'])
+            use('interp_expand.a')
+            self.assertFalse(w.pose_endpoints.isVisible())
             use('interpolate_btn')
-            self.assertEqual(point(now(),'left'),(26,12))
+            self.assertEqual(point(now(),'left'),(29.25,12))
+            self.assertEqual(point(decode(s.frame_rows(6).iloc[0].pose_json),'left'),(28,12))
             self.assertEqual(point(now(),'center'),(37,20))
             self.assertEqual(s.frame_rows(5).iloc[0].x,37.)
             s.undo()
             self.assertEqual(point(now(),'left'),(14,10))
             s.redo()
-            self.assertEqual(point(now(),'left'),(26,12))
+            self.assertEqual(point(now(),'left'),(29.25,12))
+            self.assertEqual(point(decode(s.frame_rows(6).iloc[0].pose_json),'left'),(28,12))
+
+    def test_scrollable_endpoints_missing_lock_and_manual_pair(self):
+        w,s = self.w,self.w.session
+        w.show()
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentWidget(w.interpolate_tab_widget)
+        names = [f'p{i}' for i in range(15)]
+        pose = make_pose([(20+i,25) for i in range(15)],names,edges=[['p0',k] for k in names[1:]])
+        pose['nodes']['p0']['locked'] = True
+        s.base_df = pd.DataFrame([dict(record(f),pose_json=encode(pose) if f==1 else '') for f in range(1,6)])
+        s.rebuild()
+        for side,f in zip('ab',(1,5)):
+            w.set_anchor_from_row(side,s.frame_rows(f).iloc[0])
+        w.interp_expand['a'].click()
+        self.app.processEvents()
+        table = w.pose_endpoints
+        self.assertEqual(table.rowCount(),15)
+        self.assertGreater(table.verticalScrollBar().maximum(),0)
+        self.assertFalse(table.cellWidget(0,3).isEnabled())
+        table.cellWidget(1,3).setCurrentIndex(1)
+        self.assertEqual(table.item(1,1).text(),'')
+        w.set_anchor_from_row('a',s.frame_rows(3).iloc[0])
+        table.item(14,1).setText('19')
+        with self.assertRaises(ValueError):
+            table.overrides(1,(3,5))
+        table.item(14,2).setText('21')
+        table.item(14,4).setText('29')
+        table.item(14,5).setText('31')
+        w.interp_scope.setCurrentIndex(1)
+        w.interp_replace.setChecked(True)
+        draft = w.operation_input_history.values('interpolate')['pose']
+        w.clear_interpolation_fields()
+        self.assertFalse(table.drafts)
+        for side,f in zip('ab',(3,5)):
+            w.set_anchor_from_row(side,s.frame_rows(f).iloc[0])
+        table.restore(draft)
+        self.assertEqual(len(table.overrides(1,(3,5))),2)
+        with patch.object(w,'require_video_index',return_value=True), patch.object(w,'prepare_for_annotation_edit',return_value=True), \
+             patch.object(w,'sync_video_to_frame'),patch.object(w,'show_frame'),patch.object(w,'ask_confirm_edit',return_value='apply'):
+            w.interpolate_btn.click()
+        result = decode(s.frame_rows(4).iloc[0].pose_json)
+        self.assertEqual(point(result,'p14'),(24,26))
+        self.assertEqual(result['edges'],pose['edges'])
+        self.assertNotIn('anchors',result['nodes']['p14'])
+        for f in (3,5):
+            self.assertFalse(decode(s.frame_rows(f).iloc[0].pose_json))
 
     def test_pose_move_continuous_undo_and_detection_isolation(self):
         w,s=self.w,self.w.session

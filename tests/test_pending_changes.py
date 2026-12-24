@@ -17,6 +17,27 @@ from test_annotation_store import rows
 
 
 class PendingChangesTests(unittest.TestCase):
+    def test_redo_restores_materialized_marker_types_without_hiding_marker_edits(self):
+        from ui.data.history import DataHistoryMixin
+        types = [dict(key='ledge', kind='direction', name='Ledge')]
+        for changed in (False, True):
+            s = V5AnnotationSession()
+            s.annotation_metadata = {}
+            s.base_df = rows()
+            s.rebuild()
+            values = {'marker_types': types} if changed else {'review_notes': 'notes'}
+            s.add_command(EditCommand('set_info_points', {'values': values}))
+            state = dict(base_df=s.base_df, working_df=s.working_df, commands=list(s.commands),
+                         redo_commands=[], session_fields=dict(info_points={},
+                                                              working_info_points=dict(values)))
+            s.working_info_points['marker_types'] = types
+            DataHistoryMixin.restore_saved_undo_data(s, state, Path('saved.sqlite'),
+                                                     opening_metadata={'marker_types': types})
+            s.undo()
+            self.assertEqual(s.working_info_points.get('marker_types'), None if changed else types)
+            s.redo()
+            self.assertEqual(s.working_info_points['marker_types'], types)
+
     def test_file_switch_boutlist_and_index_have_correct_saved_state(self):
         from test_settings_roundtrip import SettingsRoundtripTests
         SettingsRoundtripTests.setUpClass()

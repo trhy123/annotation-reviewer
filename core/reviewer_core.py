@@ -2145,17 +2145,18 @@ class AnnotationSession:
                 template[key] = ""
         pose_mode = params.get("pose_mode","both")
         values = {}
-        if pose_mode != "box" and "pose_json" in span and not span.empty:
+        if pose_mode != "box" and "pose_json" in span and (not span.empty or params.get("pose_template")):
             from core.pose import decode
             active = span.loc[bool_keep_mask(span)]
-            if any(decode(value) for value in active.pose_json):
+            if params.get("pose_template") or any(decode(value) for value in active.pose_json):
                 intervals = gap_ranges or [(ordered_frames[0]+1,ordered_frames[-1]-1)]
                 intervals = [(max(a,ordered_frames[0]+1),min(b,ordered_frames[-1]-1)) for a,b in intervals]
                 if params.get("pose_action") == "remove":
                     intervals = gap_ranges
                 values = interpolate_nodes(active[["frame","pose_json"]].to_dict("records"), intervals,
                                            params.get("pose_keys"), override_existing,
-                                           action=params.get("pose_action","fill"))
+                                           action=params.get("pose_action","fill"),
+                                           endpoints=params.get("pose_endpoints",()), template=params.get("pose_template"))
                 changed = active.loc[active.frame.isin(values)]
                 if not changed.empty:
                     out.loc[changed.index,"pose_json"] = changed.frame.map(values)

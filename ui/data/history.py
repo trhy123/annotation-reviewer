@@ -559,6 +559,13 @@ class DataHistoryMixin(PendingChangesMixin):
             **{key: value for key, value in fields['working_info_points'].items() if key not in saved_keys},
             **{key: value for key, value in session.working_info_points.items() if key in saved_fields},
         }
+        # Saving can materialize the default marker catalog for the first time.
+        # A later rebuild starts from info_points, not working_info_points.
+        if ('marker_types' not in fields['info_points'] and 'marker_types' in fields['working_info_points']
+                and not any(c.op == 'set_info_points' and 'marker_types' in c.params.get('values', {})
+                            for c in state['commands'])):
+            fields['info_points'] = dict(fields['info_points'],
+                                         marker_types=copy.deepcopy(fields['working_info_points']['marker_types']))
         session.base_df = state['base_df']
         session.working_df = state['working_df']
         session.commands = state['commands']

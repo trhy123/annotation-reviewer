@@ -108,7 +108,7 @@ class OperationsEditMixin:
         self.all_frames_check = QCheckBox(tr("All frames"))
         self.all_frames_check.stateChanged.connect(self.all_frames_changed)
         grid.addWidget(QLabel(tr("ID:")), 0, 0)
-        grid.addWidget(self.id_edit, 0, 1, 1, 2)
+        grid.addWidget(self.id_edit, 0, 1)
         grid.addWidget(self.all_ids_check, 0, 3)
         self.range_current_btn = QPushButton(tr("Range:"))
         self.range_current_btn.setFlat(True)
@@ -117,7 +117,7 @@ class OperationsEditMixin:
         set_help(self.range_current_btn, tr('Reset Range to the current frame.'))
         self.range_current_btn.clicked.connect(self.reset_range_to_current)
         grid.addWidget(self.range_current_btn, 1, 0)
-        grid.addWidget(self.range_edit, 1, 1, 1, 2)
+        grid.addWidget(self.range_edit, 1, 1)
         grid.addWidget(self.all_frames_check, 1, 3)
 
         self.up_btn = QPushButton(tr("↑"))
@@ -353,52 +353,66 @@ class OperationsEditMixin:
         interp = QWidget()
         il = QGridLayout(interp)
         il.setContentsMargins(4, 3, 4, 3)
-        il.setHorizontalSpacing(5)
-        il.setVerticalSpacing(3)
+        il.setHorizontalSpacing(2)
+        il.setVerticalSpacing(2)
         self.anchor_field_edits: dict[str, dict[str, QLineEdit]] = {}
         for which in ("a", "b"):
             fields: dict[str, QLineEdit] = {}
-            for key, width in (("frame", 40), ("id", 40), ("x", 40), ("y", 40), ("w", 20), ("h", 20)):
+            for key, width in (("frame", 42), ("id", 33), ("x", 38), ("y", 38), ("w", 36), ("h", 36)):
                 edit = QLineEdit()
                 edit.setMinimumWidth(width)
+                edit.setAlignment(Qt.AlignCenter)
                 fields[key] = edit
             self.anchor_field_edits[which] = fields
             fields["frame"].textChanged.connect(lambda _text: self.update_slider_marks())
-        self.use_a_btn = QPushButton(tr("Selected as A"))
-        self.use_b_btn = QPushButton(tr("Selected as B"))
+        from ui.widgets import CompactTextButton
+        self.use_a_btn = CompactTextButton(tr("Set A"))
+        self.use_b_btn = CompactTextButton(tr("Set B"))
         self.clear_interpolate_btn = QPushButton(tr('C'))
         self.clear_interpolate_btn.setFixedSize(24,24)
         self.clear_interpolate_btn.clicked.connect(self.clear_interpolation_fields)
         set_help(self.clear_interpolate_btn,help_message('operations.interpolate.clear'))
-        self.interpolate_btn = QPushButton(tr("Interpolate interval"))
+        self.interpolate_btn = CompactTextButton(tr("Interpolate"))
         self.interpolate_delete_btn = QPushButton(tr("Delete"))
         self.interpolate_delete_btn.clicked.connect(self.command_delete_interpolation_interval)
         set_help(self.interpolate_delete_btn, help_message('operations.interpolate.delete_interval'))
         self.use_a_btn.clicked.connect(lambda: self.set_anchor("a"))
         self.use_b_btn.clicked.connect(lambda: self.set_anchor("b"))
         self.interpolate_btn.clicked.connect(self.command_interpolate)
-        self.interp_pose_btn = QPushButton(tr("Target"))
-        self.interp_pose_btn.clicked.connect(lambda: self.pose_panel.options("interpolate"))
+        self.interp_scope = QComboBox()
+        for key,label in [('both','Both'),('points','Points only'),('box','Box only')]:
+            self.interp_scope.add_translated_item(tr(label),key)
+        self.interp_scope.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.interp_scope.setMinimumContentsLength(6)
+        self.interp_scope.setMinimumWidth(100)
+        self.interp_replace = QCheckBox(tr('Replace'))
+        self.interp_replace.setToolTip(tr('Replace existing boxes or unlocked points in the selected scope.'))
+        self.interp_pose_label = QLabel(tr('Pose'))
+        self.interp_expand = {}
         il.addWidget(self.clear_interpolate_btn, 0, 0)
-        for i, key in enumerate(("Frame no.", "ID", "X", "Y", "W", "H"),1):
+        for i, key in enumerate(("Frame", "ID", "X", "Y", "W", "H"),1):
             il.addWidget(QLabel(tr(key)),0,i,alignment=Qt.AlignCenter)
-            il.setColumnStretch(i, 3 if i < 3 else 2)
-        il.addWidget(self.interp_pose_btn,0,7,1,2)
+            il.setColumnStretch(i, 5 if i==1 else 4)
+        il.addWidget(self.interp_pose_label,0,7,alignment=Qt.AlignCenter)
+        il.addWidget(self.interp_scope,0,8)
+        il.addWidget(self.interp_replace,0,9)
         self.anchor_jump_buttons = {}
         for row, which in enumerate(("a", "b")):
             button = QPushButton(tr('{v0}:', v0=(which.upper())))
             button.clicked.connect(lambda _checked=False,which=which:self.navigate_edit_endpoint('interpolate',which))
             set_help(button,help_message('operations.interpolate.goto'))
             self.anchor_jump_buttons[which] = button
-            button.setFixedWidth(24)
+            button.setFixedWidth(28)
             il.addWidget(button, row+1, 0)
             for column,key in enumerate(("frame", "id", "x", "y", "w", "h"),1):
                 il.addWidget(self.anchor_field_edits[which][key], row+1, column)
-        self.interpolate_btn.setText(tr("Interpolate"))
-        il.addWidget(self.use_a_btn, 1, 7)
-        il.addWidget(self.use_b_btn, 2, 7)
-        il.addWidget(self.interpolate_btn, 1, 8)
-        il.addWidget(self.interpolate_delete_btn, 2, 8)
+            expand = self.interp_expand[which] = CompactTextButton('—')
+            expand.setCheckable(True)
+            il.addWidget(expand,row+1,7)
+        il.addWidget(self.use_a_btn, 1, 8)
+        il.addWidget(self.use_b_btn, 2, 8)
+        il.addWidget(self.interpolate_btn, 1, 9)
+        il.addWidget(self.interpolate_delete_btn, 2, 9)
         self.interpolate_tab_widget = interp
         self.edit_tabs.addTab(interp, tr("Interpolate"))
 
@@ -412,6 +426,7 @@ class OperationsEditMixin:
         self.swap_tab_widget = swap
         self.edit_tabs.addTab(swap, tr("Swap"))
         self.trajectory_panel = self._build_trajectory_panel()
+        grid.addWidget(self.trajectory_panel.pose_fields, 0, 2, 2, 1)
         self.edit_tabs.addTab(self.trajectory_panel, tr("Trajectory"))
         self.edit_tabs.optional_page = self.trajectory_panel
 

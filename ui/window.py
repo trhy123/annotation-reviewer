@@ -781,6 +781,9 @@ class MainWindow(
         lower_layout.setContentsMargins(0, 0, 0, 0)
         lower_layout.addWidget(self.tabs, 2)
         lower_layout.addWidget(self._build_command_panel())
+        from ui.pose_endpoints import PoseEndpoints
+        self.pose_endpoints = PoseEndpoints(self)
+        lower_layout.addWidget(self.pose_endpoints)
         self.right_vertical_splitter.addWidget(lower_panel)
         info_height = max(80, safe_int(self.settings.value("ui/info_panel_height", "240"), 240) or 240)
         self.right_vertical_splitter.setSizes([info_height, max(300, self.height() - info_height - 120)])
@@ -904,10 +907,15 @@ class MainWindow(
 
     def edit_page_changed(self, _index: int) -> None:
         self.end_canvas_pick()
+        if hasattr(self,'pose_endpoints'):
+            self.pose_endpoints.refresh()
         if self.picking_marker_key and self.edit_tabs.currentWidget() is not self.markers_tab_widget:
             self.clear_marker_draft()
-        if hasattr(self, 'tracking_controller') and self.edit_tabs.currentWidget() is self.trajectory_panel:
-            self.update_trajectory_controls()
+        if hasattr(self, 'tracking_controller'):
+            if self.edit_tabs.currentWidget() is self.trajectory_panel:
+                self.update_trajectory_controls()
+            else:
+                self.trajectory_panel.pose_fields.hide()
         self.canvas.update()
         self.update_slider_marks()
         self.update_marker_table()
@@ -932,6 +940,8 @@ class MainWindow(
             self.command_mode_changed(self.command_mode_tabs.currentIndex())
 
     def command_mode_changed(self, _index: int) -> None:
+        if hasattr(self,'pose_endpoints'):
+            self.pose_endpoints.refresh()
         if hasattr(self, 'scale_draw_btn') and not self.scale_calibration_page_visible():
             self.scale_draw_btn.setChecked(False)
         if self.command_mode_tabs.currentWidget() is not self.edit_tab_widget:

@@ -953,6 +953,7 @@ class OperationsTrackingMixin:
         panel=ctrl.panel
         preview = ctrl.curve_preview
         tp = self.trajectory_panel
+        self.update_pose_trajectory()
         has_id = self.trajectory_target_id() is not None
         for button, checked in ((panel.edit_curve, preview is not None), (panel.apply_curve, preview is not None)):
             button.blockSignals(True)

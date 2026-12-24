@@ -1,10 +1,11 @@
 """Compact options for the existing Box, Pose, Interpolate and Trajectory tools."""
-from PySide6.QtWidgets import QFormLayout, QHBoxLayout, QScrollArea, QWidget, QVBoxLayout
+from PySide6.QtCore import QSignalBlocker
+from PySide6.QtWidgets import QFormLayout, QHBoxLayout
 from app.i18n import tr
 from core.pose import decode, encode, make_pose
 from core.pose_edit import blank, copy_points, transform
 from core.reviewer_core import EditCommand
-from ui.widgets import QCheckBox, QComboBox, QDialog, QPushButton, QLabel, QLineEdit
+from ui.widgets import QComboBox, QDialog, QPushButton, QLabel, QLineEdit
 
 
 def choices(items, current):
@@ -34,11 +35,12 @@ class PoseEditMixin:
 
     def sync_edit_labels(self):
         self.w.box_pose_btn.setText(tr({'auto':'Pose','box':'Box only','move':'Move','scale':'Scale'}[self.geometry_mode]))
-        mode = {'both':'Box and pose','box':'Box only','points':'All keypoints','selected':'Selected keypoints'}
-        self.w.interp_pose_btn.setText(tr(mode[self.interp_mode]))
-        self.w.interp_pose_btn.setToolTip(tr(mode[self.interp_mode])+' · '+tr('Replace' if self.replace else 'Missing only'))
-        self.w.trajectory_panel.pose_target.setToolTip((self.reference or tr('Box center'))+' · '+
-            tr({'whole':'Move instance','point':'Selected point','box':'Box only'}[self.curve_scope]))
+        with QSignalBlocker(self.w.interp_scope), QSignalBlocker(self.w.interp_replace):
+            self.w.interp_scope.setCurrentIndex(self.w.interp_scope.findData(
+                'points' if self.interp_mode=='selected' else self.interp_mode))
+            self.w.interp_replace.setChecked(self.replace)
+        self.w.update_pose_trajectory()
+        self.w.pose_endpoints.refresh(force=True)
 
     def selection(self, tid):
         w = self.w
@@ -99,9 +101,6 @@ class PoseEditMixin:
 
     def options(self, page):
         w = self.w
-        if page=='trajectory' and w.tracking_controller.curve_preview is not None:
-            w.statusBar().showMessage(tr('Apply or discard the preview first.'),5000)
-            return
         if self.previewing() or w.playback_is_running():
             w.statusBar().showMessage(tr('Pause playback and load the result before editing points.'),5000)
             return
@@ -124,7 +123,7 @@ class PoseEditMixin:
         if getattr(self,'edit_options',None):
             self.edit_options.deleteLater()
         d = self.edit_options = QDialog(w)
-        d.setWindowTitle(tr({'box':'Box and pose','add':'Add / copy pose','interpolate':'Interpolate','trajectory':'Trajectory'}[page]))
+        d.setWindowTitle(tr({'box':'Box and pose','add':'Add / copy pose'}[page]))
         d.setMinimumWidth(335)
         form = QFormLayout(d)
         d.info = QLabel(tr('ID {v0} · Frame {v1}',v0=tid,v1=frame))
@@ -142,84 +141,57 @@ class PoseEditMixin:
                 options[tuple(names)] = make_pose([(float('nan'),)*2]*len(names),names)
         pose = pose or next(iter(options.values()),{})
         labels = self.labels(pose) if pose else {}
-        if page in ('box','add'):
-            if page=='box':
-                d.mode = choices([('auto','Auto'),('box','Box only'),('move','Move instance'),('scale','Scale with box')],self.geometry_mode)
-                form.addRow(tr('Change position'),d.mode)
-            items = [('auto','Auto'),('box','Box only'),('empty','Empty pose')]
-            if page=='add':
-                items = [('empty','Empty pose'),('prev','Copy previous'),('next','Copy next'),('frame','Copy frame')]
-            d.source = choices(items,self.new_pose if page=='box' else ('prev' if has_source else 'empty'))
-            form.addRow(tr('New annotation') if page=='box' else tr('Source'),d.source)
-            d.names = QComboBox()
-            d.names.setEditable(True)
-            d.names.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            d.names.setMinimumContentsLength(14)
-            d.names.setProperty('translateChoices',False)
-            for names in options:
-                d.names.addItem(', '.join(names))
-            if self.template:
-                d.names.setCurrentText(', '.join(self.template['nodes']))
-            d.names.lineEdit().setPlaceholderText(tr('Point names, separated by commas'))
-            form.addRow(tr('Keypoints'),d.names)
-            if page=='add':
-                d.frame = QLineEdit()
-                form.addRow(tr('Frame no.'),d.frame)
-                d.write = choices([('missing','Missing only'),('one','Selected point'),('all','Replace unlocked points')],'missing')
-                d.write.setEnabled(row is not None)
-                form.addRow(tr('Apply to'),d.write)
-                d.ref = self.reference_box(labels,None)
-                form.addRow(tr('Align by'),d.ref)
-                def update_source():
-                    key = d.source.currentData()
-                    d.names.setEnabled(key=='empty')
-                    d.frame.setEnabled(key=='frame')
-                    d.ref.setEnabled(key!='empty' and row is not None)
-                    d.write.setEnabled(key!='empty' and row is not None)
-                    self.ghost = None
-                    if key in ('prev','next'):
-                        rows = w.session.track_rows(tid,kept_only=True)
-                        if not rows.empty and 'pose_json' in rows:
-                            rows = rows.loc[rows.pose_json.notna() & rows.pose_json.ne('')]
-                        frames = [] if rows.empty else (rows.frame[rows.frame<frame] if key=='prev' else rows.frame[rows.frame>frame])
-                        f = (max if key=='prev' else min)(frames,default=None)
-                        d.frame.setText(str(int(f)) if f is not None else '')
-                    elif key=='empty':
-                        d.frame.clear()
-                    self.source_preview(tid,d.frame.text())
-                d.frame.textChanged.connect(lambda text:self.source_preview(tid,text))
-                d.source.currentIndexChanged.connect(update_source)
-                update_source()
-                d.finished.connect(lambda *_:self.source_preview(tid,''))
-            else:
-                d.source.currentIndexChanged.connect(lambda *_:d.names.setEnabled(d.source.currentData()=='empty'))
-                d.names.setEnabled(d.source.currentData()=='empty')
-        elif page=='interpolate':
-            d.target = choices([('both','Box and pose'),('box','Box only'),('points','All keypoints'),
-                                ('selected','Selected keypoints')],self.interp_mode)
-            d.write = choices([(False,'Missing only'),(True,'Replace unlocked points')],self.replace)
-            form.addRow(tr('Target'),d.target)
-            form.addRow(tr('Write'),d.write)
-            d.points = {}
-            area = QScrollArea()
-            area.setWidgetResizable(True)
-            body = QWidget()
-            layout = QVBoxLayout(body)
-            for name,label in labels.items():
-                check = QCheckBox(label)
-                check.setChecked(name in (self.interp_keys or []))
-                d.points[name] = check
-                layout.addWidget(check)
-            area.setWidget(body)
-            area.setFixedHeight(min(220,body.sizeHint().height()+6))
-            form.addRow(area)
-            d.target.currentIndexChanged.connect(lambda *_:area.setVisible(d.target.currentData()=='selected'))
-            area.setVisible(d.target.currentData()=='selected')
+        if page=='box':
+            d.mode = choices([('auto','Auto'),('box','Box only'),('move','Move instance'),('scale','Scale with box')],self.geometry_mode)
+            form.addRow(tr('Change position'),d.mode)
+        items = [('auto','Auto'),('box','Box only'),('empty','Empty pose')]
+        if page=='add':
+            items = [('empty','Empty pose'),('prev','Copy previous'),('next','Copy next'),('frame','Copy frame')]
+        d.source = choices(items,self.new_pose if page=='box' else ('prev' if has_source else 'empty'))
+        form.addRow(tr('New annotation') if page=='box' else tr('Source'),d.source)
+        d.names = QComboBox()
+        d.names.setEditable(True)
+        d.names.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        d.names.setMinimumContentsLength(14)
+        d.names.setProperty('translateChoices',False)
+        for names in options:
+            d.names.addItem(', '.join(names))
+        if self.template:
+            d.names.setCurrentText(', '.join(self.template['nodes']))
+        d.names.lineEdit().setPlaceholderText(tr('Point names, separated by commas'))
+        form.addRow(tr('Keypoints'),d.names)
+        if page=='add':
+            d.frame = QLineEdit()
+            form.addRow(tr('Frame no.'),d.frame)
+            d.write = choices([('missing','Missing only'),('one','Selected point'),('all','Replace unlocked points')],'missing')
+            d.write.setEnabled(row is not None)
+            form.addRow(tr('Apply to'),d.write)
+            d.ref = self.reference_box(labels,None)
+            form.addRow(tr('Align by'),d.ref)
+            def update_source():
+                key = d.source.currentData()
+                d.names.setEnabled(key=='empty')
+                d.frame.setEnabled(key=='frame')
+                d.ref.setEnabled(key!='empty' and row is not None)
+                d.write.setEnabled(key!='empty' and row is not None)
+                self.ghost = None
+                if key in ('prev','next'):
+                    rows = w.session.track_rows(tid,kept_only=True)
+                    if not rows.empty and 'pose_json' in rows:
+                        rows = rows.loc[rows.pose_json.notna() & rows.pose_json.ne('')]
+                    frames = [] if rows.empty else (rows.frame[rows.frame<frame] if key=='prev' else rows.frame[rows.frame>frame])
+                    f = (max if key=='prev' else min)(frames,default=None)
+                    d.frame.setText(str(int(f)) if f is not None else '')
+                elif key=='empty':
+                    d.frame.clear()
+                self.source_preview(tid,d.frame.text())
+            d.frame.textChanged.connect(lambda text:self.source_preview(tid,text))
+            d.source.currentIndexChanged.connect(update_source)
+            update_source()
+            d.finished.connect(lambda *_:self.source_preview(tid,''))
         else:
-            d.ref = self.reference_box(labels,self.reference)
-            d.scope = choices([('whole','Move instance'),('point','Selected point'),('box','Box only')],self.curve_scope)
-            form.addRow(tr('Reference point'),d.ref)
-            form.addRow(tr('Apply to'),d.scope)
+            d.source.currentIndexChanged.connect(lambda *_:d.names.setEnabled(d.source.currentData()=='empty'))
+            d.names.setEnabled(d.source.currentData()=='empty')
         d.error = QLabel()
         d.error.setWordWrap(True)
         form.addRow(d.error)
@@ -234,37 +206,20 @@ class PoseEditMixin:
             try:
                 if w.reviewer_api.revision()!=revision or w.current_frame!=frame:
                     raise ValueError('Selection changed. Reopen the dialog.')
-                if page in ('box','add'):
-                    key = d.source.currentData()
-                    template = None
-                    if key=='empty':
-                        names = tuple(i.strip() for i in d.names.currentText().split(',') if i.strip())
-                        if not names or len(set(names))!=len(names):
-                            raise ValueError('Enter unique keypoint names.')
-                        template = options.get(names) or make_pose([(float('nan'),)*2]*len(names),names)
-                    if page=='box':
-                        self.geometry_mode = d.mode.currentData()
-                        self.new_pose,self.template = key,template
-                        self.sync_edit_labels()
-                    else:
-                        if self.create_or_copy(d,tid,row,template) is False:
-                            return
-                elif page=='interpolate':
-                    keys = [k for k,c in d.points.items() if c.isChecked()]
-                    if d.target.currentData()=='selected' and not keys:
-                        raise ValueError('Select at least one keypoint.')
-                    self.interp_mode = d.target.currentData()
-                    self.interp_keys = keys if self.interp_mode=='selected' else None
-                    self.replace = d.write.currentData()
+                key = d.source.currentData()
+                template = None
+                if key=='empty':
+                    names = tuple(i.strip() for i in d.names.currentText().split(',') if i.strip())
+                    if not names or len(set(names))!=len(names):
+                        raise ValueError('Enter unique keypoint names.')
+                    template = options.get(names) or make_pose([(float('nan'),)*2]*len(names),names)
+                if page=='box':
+                    self.geometry_mode = d.mode.currentData()
+                    self.new_pose,self.template = key,template
                     self.sync_edit_labels()
                 else:
-                    if d.scope.currentData()=='point' and d.ref.currentData() is None:
-                        raise ValueError('Select a reference keypoint.')
-                    if d.scope.currentData()=='box' and d.ref.currentData() is not None:
-                        raise ValueError('Select Box center for a box-only edit.')
-                    self.reference,self.curve_scope = d.ref.currentData(),d.scope.currentData()
-                    w.canvas.update()
-                    self.sync_edit_labels()
+                    if self.create_or_copy(d,tid,row,template) is False:
+                        return
                 d.accept()
             except (ValueError,RuntimeError) as exc:
                 d.error.setText(tr(str(exc)))

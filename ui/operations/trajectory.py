@@ -1,7 +1,7 @@
 from __future__ import annotations
 from app.i18n import tr
 from ui.help_text import help_message, set_help
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal, QSignalBlocker
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import QApplication
 from ui.widgets import QCheckBox
@@ -21,7 +21,7 @@ from ui.widgets import OptionalFrameEdit, QComboBox, QLineEdit, SimpleFloatEdit,
 def _size_action_button(button, *labels):
     metrics = button.fontMetrics()
     width = max(metrics.horizontalAdvance(text) for text in (button.text(), *labels))
-    button.setMinimumWidth(width + 8)
+    button.setMinimumWidth(width + 18)
     button.setMaximumWidth(width + 28)
 
 
@@ -269,11 +269,26 @@ class OperationsTrajectoryMixin:
         row.addWidget(panel.curve_end, 1)
         row.addWidget(panel.whole_curve, 0)
         row.addWidget(panel.tool, 0)
-        panel.pose_target = QPushButton(tr("Target"))
-        panel.pose_target.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        _size_action_button(panel.pose_target, 'Target')
-        panel.pose_target.clicked.connect(lambda: self.pose_panel.options("trajectory"))
-        row.addWidget(panel.pose_target, 0)
+        panel.pose_scope = QComboBox()
+        for key,label in [('whole','Both'),('point','Point only'),('box','Box only')]:
+            panel.pose_scope.add_translated_item(tr(label),key)
+        panel.pose_scope.setToolTip(tr('Apply trajectory edits to the instance, one keypoint or the box.'))
+        panel.pose_ref = QComboBox()
+        panel.pose_ref.setProperty('translateChoices',False)
+        panel.pose_ref.add_translated_item(tr('Box center'),None)
+        panel.pose_ref.setToolTip(tr('Reference point'))
+        panel.pose_scope.currentIndexChanged.connect(self.change_pose_trajectory)
+        panel.pose_ref.currentIndexChanged.connect(self.change_pose_trajectory)
+        panel.pose_fields = QWidget()
+        fields = QGridLayout(panel.pose_fields)
+        fields.setContentsMargins(0,0,0,0)
+        fields.setSpacing(2)
+        for i,(combo,label) in enumerate(((panel.pose_ref,'Reference'),(panel.pose_scope,'Target'))):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(10)
+            fields.addWidget(QLabel(tr(label)),i,0,alignment=Qt.AlignRight)
+            fields.addWidget(combo,i,1)
+        panel.pose_fields.hide()
         row.addWidget(panel.apply_curve, 0)
         row.addWidget(panel.edit_curve, 0)
         grid.addLayout(row, 0, 0, 1, 8)
@@ -288,6 +303,58 @@ class OperationsTrajectoryMixin:
         panel.tool.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         for column in range(8): grid.setColumnStretch(column,1)
         return panel
+
+    def update_pose_trajectory(self):
+        if not hasattr(self,'pose_panel'):
+            return
+        panel, pose = self.trajectory_panel,self.pose_panel
+        active = self.edit_tabs.currentWidget() is panel
+        tid = self.trajectory_target_id()
+        preview = self.tracking_controller.curve_preview
+        if not active:
+            panel.pose_fields.hide()
+            return
+        panel.pose_fields.setEnabled(preview is None)
+        if preview is not None:
+            panel.pose_fields.setVisible(panel.pose_ref.count()>1)
+            return
+        key = (self.session, self._annotation_revision, tid)
+        if getattr(panel,'pose_key',None)!=key:
+            from core.pose import decode
+            panel.pose_key = key
+            with QSignalBlocker(panel.pose_ref):
+                while panel.pose_ref.count()>1:
+                    panel.pose_ref.removeItem(1)
+                if tid is not None and 'pose_json' in self.session.working_df:
+                    rows = self.session.track_rows(tid,kept_only=True)
+                    template = next((p for s in rows.get('pose_json',()) if (p:=decode(s))),None)
+                    if template:
+                        for name,label in pose.labels(template).items():
+                            panel.pose_ref.addItem(label,name)
+        available = panel.pose_ref.count()>1
+        panel.pose_fields.setVisible(available)
+        if not available:
+            pose.reference,pose.curve_scope = None,'whole'
+            return
+        if panel.pose_ref.findData(pose.reference)<0:
+            pose.reference,pose.curve_scope = None,'whole'
+        with QSignalBlocker(panel.pose_ref), QSignalBlocker(panel.pose_scope):
+            panel.pose_scope.setCurrentIndex(panel.pose_scope.findData(pose.curve_scope))
+            panel.pose_ref.setCurrentIndex(panel.pose_ref.findData(pose.reference))
+            panel.pose_ref.model().item(0).setEnabled(pose.curve_scope!='point')
+        panel.pose_scope.setEnabled(True)
+        panel.pose_ref.setEnabled(pose.curve_scope!='box')
+
+    def change_pose_trajectory(self):
+        panel = self.trajectory_panel
+        scope,ref = panel.pose_scope.currentData(),panel.pose_ref.currentData()
+        if scope=='box':
+            ref = None
+        elif scope=='point' and ref is None:
+            ref = panel.pose_ref.itemData(1)
+        self.pose_panel.reference,self.pose_panel.curve_scope = ref,scope
+        self.update_pose_trajectory()
+        self.canvas.update()
 
     def trajectory_target_id(self):
         ids = self.parse_id_text(self.id_edit.text())
