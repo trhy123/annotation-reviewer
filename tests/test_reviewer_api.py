@@ -92,6 +92,76 @@ class ReviewerTests(unittest.TestCase):
         finally:
             dialog.reject()
 
+    def test_export_progress_is_a_reviewer_dialog(self):
+        from pathlib import Path
+        from ui.export_window import ExportProgressWindow
+        w = self.w
+        w.show()
+        api = w.reviewer_api
+        dialog = w.export_progress_dialog = ExportProgressWindow(Path("example.mp4"), w)
+        try:
+            dialog.show()
+            self.app.processEvents()
+            close = "export_progress.close_btn"
+            self.assertFalse(api.call("controls", query=close)[close]["enabled"])
+            dialog.mark_canceled()
+            info = api.call("window_info", layer="dialog", name=close)
+            self.assertEqual(info["title"], dialog.windowTitle())
+            self.assertTrue(api.call("image", layer="dialog", name=close)["png"])
+            api.call("control", name=close, verb="click", allow_actions=True)
+            self.assertFalse(dialog.isVisible())
+            self.assertNotIn(close, api.call("controls", query=close))
+        finally:
+            dialog.reject()
+
+    def test_window_images_inputs_and_bound_confirmations(self):
+        from PySide6.QtGui import QImage
+        w = self.w
+        api = w.reviewer_api
+        w.show()
+        w.number = QLineEdit(w)
+        w.number.setGeometry(30,30,125,32)
+        w.number.show()
+        self.app.processEvents()
+        self.assertEqual(api.call('controls',query='number')['number']['rect'],[30,30,125,32])
+        api.call('control',name='number',verb='text',value='15',allow_actions=True)
+        api.call('shortcut',key='Backspace',target='number',allow_actions=True)
+        self.assertEqual(w.number.text(),'1')
+        self.assertEqual(api.call('image',layer='control',name='number')['logical_size'],[125,32])
+        self.assertEqual(api.call('window_info')['size'],[w.width(),w.height()])
+        w.number.setEchoMode(QLineEdit.Password)
+        result = api.call('image',layer='window',crop=[30,30,125,32])
+        img = QImage.fromData(result['png'])
+        self.assertFalse(img.isNull())
+        self.assertEqual(img.pixelColor(img.width()//2,img.height()//2),w.palette().window().color())
+        self.assertNotIn('number',api.call('controls'))
+        private = QDialog(w)
+        private.setProperty('reviewerPrivate',True)
+        private.open()
+        self.app.processEvents()
+        with self.assertRaises(PermissionError):
+            api.call('image',layer='dialog')
+        private.close()
+        box = QMessageBox(QMessageBox.Question,'Edit','First?',QMessageBox.Yes|QMessageBox.No,w)
+        box.open()
+        self.app.processEvents()
+        with self.assertRaises(ValueError):
+            api.call('window_info',layer='dialog')
+        box.setProperty('reviewerPrompt',True)
+        old = api.call('window_info',layer='dialog')
+        self.assertTrue(api.call('image',layer='dialog')['png'])
+        box.setText('Second?')
+        kwargs = dict(choice=box.button(QMessageBox.No).text(),prompt=old['prompt'])
+        with self.assertRaises(ValueError):
+            api.call('dialog_choice',allow_actions=True,**kwargs)
+        self.assertTrue(box.isVisible())
+        kwargs['prompt'] = api.call('window_info',layer='dialog')['prompt']
+        with self.assertRaises(PermissionError):
+            api.call('dialog_choice',**kwargs)
+        api.call('dialog_choice',allow_actions=True,**kwargs)
+        self.assertEqual(box.result(),QMessageBox.No)
+        self.assertFalse(box.isVisible())
+
     def test_actions_and_script_dialog_share_live_controls(self):
         w = self.w
         w.show()
@@ -223,7 +293,7 @@ for name, args in [('snapshot', {}), ('seek', {'frame': 3, 'revision': request('
         dialog.readonly.click()
         self.run_client("""
 from scripts.reviewer_mcp import request
-assert len(request('tools')) == 11
+assert len(request('tools')) == 12
 try:
     request('seek', frame=1, revision=request('state')['revision'])
 except RuntimeError:
@@ -317,9 +387,9 @@ async def check():
         assert actions == {'control', 'open_file', 'save_as', 'canvas', 'edit', 'edit_range',
                            'seek', 'select', 'update_box', 'undo', 'redo', 'playback',
                            'tracking', 'trajectory', 'shortcut', 'batch', 'camera', 'events',
-                           'scale', 'inference', 'cancel_job', 'export_video'}
+                           'scale', 'inference', 'cancel_job', 'export_video', 'dialog_choice'}
         assert names - actions == {'jobs', 'scene', 'state', 'annotations', 'history', 'trajectory_state',
-                                   'project', 'controls', 'table', 'items', 'image'}
+                                   'project', 'controls', 'table', 'items', 'image', 'window_info'}
         assert {'state', 'annotations', 'project', 'controls', 'canvas', 'edit', 'image'} <= names
         assert 'snapshot' not in names
         assert {'items','history','save_as'} <= names

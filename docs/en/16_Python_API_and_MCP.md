@@ -17,9 +17,9 @@ External clients connect to this window through a local socket. The assistant se
 ## 16.2 Start and stop a session
 
 1. Open **Display → Others → MCP → Details**. Select **Disabled**, **Read only** or **Read and write** for this run. A fresh installation starts read only. Explicit off preferences are respected. Use the outer **Enable** checkbox and save Others or All to set startup access. Write permission always requires a new grant after restart.
-2. **Read only** permits 11 queries including frames, annotations, paths and unsaved changes. **Read and write** permits another 22 actions including edits, undo and file writes. A permission change immediately affects all external clients of this window. **Disabled** closes the listener and invalidates the session key. Closing the built-in assistant leaves MCP available.
+2. **Read only** permits 12 queries including frames, annotations, paths and unsaved changes. **Read and write** permits another 23 actions including edits, undo and file writes. A permission change immediately affects all external clients of this window. **Disabled** closes the listener and invalidates the session key. Closing the built-in assistant leaves MCP available.
 3. **Copy configuration** provides single-session JSON. Reviewer uses a local socket and a stdio adapter. The default command uses `uv` to run `scripts/reviewer_mcp.py` and may download dependencies on first use. Alternatively, specify a Python 3.11+ executable with `mcp>=1.20,<2` and `PySide6-Essentials>=6.7,<7`, pass only the absolute script path and retain the `AR_REVIEWER_SESSION` environment variable. Keep this configuration out of repositories, shared files and chat messages.
-4. Open a project copy. In the external client ask “Use reviewer state and scene to report the current frame, selected IDs and unsaved state without making changes.” To test writes, enable read and write, read the latest revision, change one box, check annotations and history, then undo. Wait for the overlay frame to match the target frame before interpreting images. Handle native file pickers and confirmation prompts locally. After a pending response or timeout check state before retrying. The first operation may still finish.
+4. Open a project copy. In the external client ask “Use reviewer state and scene to report the current frame, selected IDs and unsaved state without making changes.” To test writes, enable read and write, read the latest revision, change one box, check annotations and history, then undo. Wait for the overlay frame to match the target frame before interpreting images. Handle native pickers, permissions and unlisted confirmations locally. After a pending response or timeout check state before retrying. The first operation may still finish.
 
 ### External client setup
 
@@ -30,7 +30,7 @@ External clients connect to this window through a local socket. The assistant se
 | VS Code | Add the `reviewer` entry under `servers` in the user's MCP configuration. Set `"type":"stdio"`, keep `command`, `args` and `env`, then start the service. |
 | Other MCP clients and custom applications | Use the same stdio fields or call Python directly as shown in 16.3. HTTP-only clients require an adapter. |
 
-**Automatic reconnection.** The TOML entry `AR_REVIEWER_DISCOVERY` points to a local file for the current user. Reviewer refreshes the session key on each enabled startup. Codex can start first. Its next call connects once Reviewer is available. After a restart or re-enabling access, read `state.mcp_access` and pass the complete new `revision` for edits. Codex may list all 33 tools even while offline. Reviewer checks each call against the current permission. If windows share settings, only the window holding the file lock provides automatic access. Copy TOML again if you move the script or change settings paths.
+**Automatic reconnection.** The TOML entry `AR_REVIEWER_DISCOVERY` points to a local file for the current user. Reviewer refreshes the session key on each enabled startup. Codex can start first. Its next call connects once Reviewer is available. After a restart or re-enabling access, read `state.mcp_access` and pass the complete new `revision` for edits. Codex may list all 35 tools even while offline. Reviewer checks each call against the current permission. If windows share settings, only the window holding the file lock provides automatic access. Copy TOML again if you move the script or change settings paths.
 
 **Temporary access.** Replace the JSON value of `AR_REVIEWER_SESSION` after a restart or disabling access. Both connection methods are local. Keep the discovery file and session key private. Cloud clients may send content to their service. External chats work independently of the built-in assistant.
 
@@ -52,22 +52,24 @@ print([tool["name"] for tool in tools])
 
 ## 16.4 Discover state and available actions
 
-`request("tools")` returns the current tools and schemas. Read-only access includes `state`, `annotations`, `scene`, `image`, `project`, `controls`, `table`, `items`, `history`, `trajectory_state` and `jobs`. Enabling 22 actions gives 33 tools in total. Request one `project` section at a time using `section` with `points`, `events`, `event_types`, `scale`, `scale_draft`, `camera` or `timeline`. Inspect scale drafts separately from committed calibration.
+`request("tools")` returns the current tools and schemas. Read-only access includes `state`, `annotations`, `scene`, `image`, `window_info`, `project`, `controls`, `table`, `items`, `history`, `trajectory_state` and `jobs`. Enabling 23 actions gives 35 tools in total. Request one `project` section at a time using `section` with `points`, `events`, `event_types`, `scale`, `scale_draft`, `camera` or `timeline`. Inspect scale drafts separately from committed calibration.
 
-Open **Display → Others → MCP → Details → Tools** for all signatures, permissions and descriptions. A trailing question mark marks an optional parameter. The current MCP session executes only authorised calls. The extra in-process Python operation `snapshot` brings that total to 34.
+Open **Display → Others → MCP → Details → Tools** for all signatures, permissions and descriptions. A trailing question mark marks an optional parameter. The current MCP session executes only authorised calls. The extra in-process Python operation `snapshot` brings that total to 36.
 
 | Purpose | Tools |
 | --- | --- |
-| Window, annotations and project | `state`, `scene`, `image`, `annotations`, `project` |
+| Window, annotations and project | `window_info`, `state`, `scene`, `image`, `annotations`, `project` |
 | Controls and history | `controls`, `items`, `table`, `history`, `trajectory_state` |
 | Files, navigation and selection | `open_file`, `save_as`, `playback`, `seek`, `select` |
 | Edits and history navigation | `edit`, `edit_range`, `update_box`, `undo`, `redo` |
-| Interaction and tracking | `control`, `shortcut`, `canvas`, `tracking`, `trajectory` |
+| Interaction and tracking | `dialog_choice`, `control`, `shortcut`, `canvas`, `tracking`, `trajectory` |
 | Ranges and project edits | `batch`, `events`, `camera`, `scale` |
 | Tasks and output | `jobs` (read only), `cancel_job`, `export_video`, `inference` |
 
 - `state` reports selection, revision, unsaved status, any staged box and Script status. `annotations` reads up to 5,000 working rows per page. Uncommitted drawings are separate. `image` returns PNG or JPEG bytes in process, base64 in the external helper and image content over MCP.
 - `controls` accepts `query`, `visible_only`, `offset` and `limit`. Prefer stable attribute names. Rediscover names starting with `@` after rebuilding a dialog. `table` returns up to 200 rows per page. Source frames start at 1. Control and table indices start at 0.
+- `window_info()` reads the main title, logical size and visible labels. Use `image(layer="window")` for the main window, `layer="dialog"` for a dialog or `image(layer="control", name=...)` for a visible control. Identify a modeless dialog by naming one of its controls. The `rect` in `controls` uses logical pixels relative to the owning window. Cropping precedes resizing with `max_side`. Review paths and annotations before sharing captures.
+- For supported workflow prompts, read `window_info(layer="dialog")`, check `message` and choose the exact label from `choices`. Send that `choice` to `dialog_choice` with the same response’s `prompt` and `revision`. Read again if the prompt changes. Use `control` for regular buttons. Send a key to a visible input with `shortcut(key="Return", target=name)` or omit `target` for the main window.
 - `control` takes `name`, `verb` and optional `value`. Use `click` for buttons, `trigger` for actions, `check` for checkboxes, `index` for tabs and choices, `value` for numbers, `text` for input and `submit` for a line edit. Table `select` and `activate` take `[row, column]`. Only visible, enabled controls offer verbs. Session settings, password fields, standard confirmations and file pickers are excluded.
 
 - Read templates and filter trees with `items`. The path `[0,1]` denotes the second child of the first group. Pass a path to `control` with `choose` or `activate_item`. Use `[path,true]` or `[path,false]` for `expand` and `check_item`. In the batch table, `drop_videos` takes a list of absolute local paths. Discover available choices in tracking setup, overlap resolution and settings dialogs with `controls`.
@@ -174,7 +176,7 @@ HTTP services must support non-streaming requests. Use HTTPS for remote addresse
 
 ### Actions and images
 
-Choose one of **Read only**, **Ask first** (initial default) and **Auto**. Auto applies operations directly. Some file operations cannot be undone. Turn off **Allow canvas images on request** to prevent image requests. Codex and HTTP providers support up to 16 images per turn (long side up to 2048 pixels) with a compatible model. Claude Code and Harness use text only. **Stop** cancels pending operations. Use History for completed edits. External MCP has independent permissions.
+Choose one of **Read only**, **Ask first** (initial default) and **Auto**. Auto applies operations directly. Some file operations cannot be undone. Turn off **Allow video and window images on request** to prevent image requests. Codex and HTTP providers support up to 16 images per turn (long side up to 2048 pixels) with a compatible model. Claude Code and Harness use text only. **Stop** cancels pending operations. Use History for completed edits. External MCP has independent permissions.
 
 The initial message includes a snapshot of the frame, analysis boundaries, selection and revision. The model may request paths and unsaved data. It requests one tool per reply, for example `{"tool":"scene","arguments":{"limit":20}}`. Reliability depends on following this text protocol. Each turn allows up to 64 requests, each with a timeout of 120 seconds or 180 seconds for Codex. A successful single edit with `"finish":true` can display a new History command directly.
 

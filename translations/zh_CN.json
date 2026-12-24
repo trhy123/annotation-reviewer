@@ -3892,7 +3892,7 @@
     "API base / executable": "API 基址或可执行文件",
     "Send shares your question and current state with the selected provider. It can request project data, including paths and unsaved edits. Only use trusted services or programs.": "发送后，所选服务会收到问题和当前状态，并可请求项目数据，包括路径与未保存的编辑。请只使用可信的服务或程序。",
     "Propose actions for individual approval": "允许提出操作建议，逐项确认后执行",
-    "Allow canvas images on request": "允许按需发送画布图像",
+    "Allow video and window images on request": "允许按需发送视频帧和窗口截图",
     "Ask about the current frame or request an edit.": "询问当前帧或提出编辑要求。",
     "Apply once": "执行一次",
     "Clear chat": "清空对话",

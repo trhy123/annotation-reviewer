@@ -316,7 +316,7 @@ class OperationsTrajectoryMixin:
             return
         panel.pose_fields.setEnabled(preview is None)
         if preview is not None:
-            panel.pose_fields.setVisible(panel.pose_ref.count()>1)
+            panel.pose_fields.show()
             return
         key = (self.session, self._annotation_revision, tid)
         if getattr(panel,'pose_key',None)!=key:
@@ -332,7 +332,8 @@ class OperationsTrajectoryMixin:
                         for name,label in pose.labels(template).items():
                             panel.pose_ref.addItem(label,name)
         available = panel.pose_ref.count()>1
-        panel.pose_fields.setVisible(available)
+        panel.pose_fields.show()
+        panel.pose_fields.setEnabled(available)
         if not available:
             pose.reference,pose.curve_scope = None,'whole'
             return

@@ -243,6 +243,17 @@ class PoseActionTests(unittest.TestCase):
             self.assertEqual(point(now(),'left'),(29.25,12))
             self.assertEqual(point(decode(s.frame_rows(6).iloc[0].pose_json),'left'),(28,12))
 
+    def test_interpolation_entry_stays_visible_without_pose(self):
+        w = self.w
+        w.show()
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentWidget(w.interpolate_tab_widget)
+        self.app.processEvents()
+        for button in [*w.interp_expand.values(),w.interp_scope,w.interp_replace]:
+            self.assertTrue(button.isVisible())
+            self.assertFalse(button.isEnabled())
+        self.assertFalse(w.pose_endpoints.isVisible())
+
     def test_scrollable_endpoints_missing_lock_and_manual_pair(self):
         w,s = self.w,self.w.session
         w.show()

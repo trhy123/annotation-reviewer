@@ -119,8 +119,8 @@ class PoseEndpoints(QTableWidget):
             panel.interp_keys = None
         self.names = list(labels)
         self.nodes = poses
-        for widget in (w.interp_scope,w.interp_replace,w.interp_pose_label,*w.interp_expand.values()):
-            widget.setVisible(enabled)
+        for widget in (w.interp_scope,w.interp_replace,w.interp_pose_label):
+            widget.setEnabled(enabled)
         editable = enabled and bool(labels) and panel.interp_mode!='box'
         for side,button in w.interp_expand.items():
             button.setEnabled(editable)

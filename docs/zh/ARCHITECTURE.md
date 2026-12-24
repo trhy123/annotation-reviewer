@@ -121,7 +121,7 @@ Codex 的 `AR_REVIEWER_DISCOVERY` 按设置路径区分，连接文件由 `QLock
 
 在隔离配置和离屏平台上测试 `AssistantDock`。核对 **AI** 位于 **Open Boutlist** 左侧，验证浮动、停靠及收起设置。浮动时 `discover` 也应排除助手和凭证。测试有条件控件时先准备项目、草稿、工作进程或预览状态。不可用的控件应测试操作被拒绝。阻断信号的派发只验证调用路径，另在副本上执行真实修改、撤销并比对。导出后端跟随预览，Auto 和 OpenGL 可调批量和队列。
 
-`ReviewerAPI.tools` 从同一注册表生成 MCP 参数。11 项只读和 22 项可写操作在测试中按名称比对，进程内 `snapshot` 不跨进程。新增对话框仅对已核实用途的按钮组设置 `reviewerChoices`。授权、密码、原生文件对话框及通用确认保持隔离。检查 `image(layer="source")` 时先核对解码帧，移动锚点时明确坐标系。无头测试用临时配置，等待保存线程和延迟通知处理完成后再关闭窗口，最后删除临时文件。运行完整测试时用 `python -B -m pytest tests` 兼顾函数式用例，保留 Git 历史及 `docs/build` 脚本。
+`ReviewerAPI.tools` 从同一注册表生成 MCP 参数。测试按名称核对读写工具，进程内 `snapshot` 不跨进程。新增对话框仅对已核实用途的按钮组设置 `reviewerChoices`。仅对经过审查的业务确认框设置 `reviewerPrompt`，通过 `window_info` 读取提示并用 `dialog_choice` 核对令牌和选项。授权、密码、原生文件对话框及通用确认保持隔离。窗口截图要遮盖 `reviewerPrivate` 区域。检查 `image(layer="source")` 时先核对解码帧，移动锚点时明确坐标系。无头测试用临时配置，等待保存线程和延迟通知处理完成后再关闭窗口，最后删除临时文件。运行完整测试时用 `python -B -m pytest tests` 兼顾函数式用例，保留 Git 历史及 `docs/build` 脚本。
 
 **新增功能的复用规则**
 

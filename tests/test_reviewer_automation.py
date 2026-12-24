@@ -169,7 +169,7 @@ class AutomationTests(unittest.TestCase):
         d = w.mcp_dialog
         d.show_tools.click()
         self.assertTrue(d.catalogue.isVisible())
-        self.assertEqual(len(w.reviewer_api.tools(True)), 33)
+        self.assertEqual(len(w.reviewer_api.tools(True)), 35)
         for spec in w.reviewer_api.tools(True):
             self.assertIn(spec['name'] + '(', d.catalogue.toPlainText())
         d.readonly.click()
@@ -633,7 +633,7 @@ else:
             self.assertNotIn(temporary['env']['AR_REVIEWER_SESSION'], text)
             old = json.loads(file.read_bytes())
             self.assertEqual(old['session'], temporary['env']['AR_REVIEWER_SESSION'])
-            self.assertEqual(len(old['tools']), 33)
+            self.assertEqual(len(old['tools']), 35)
             other = ReviewerBridge(w.reviewer_api)
             other.profile = file
             other.start()

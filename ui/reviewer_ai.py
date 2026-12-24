@@ -219,7 +219,7 @@ class AssistantDock(QDockWidget):
         for choice in (self.readonly, self.actions, self.always):
             permissions.addWidget(choice)
         options.addLayout(permissions)
-        self.images = QCheckBox(tr('Allow canvas images on request'))
+        self.images = QCheckBox(tr('Allow video and window images on request'))
         self.reuse = QCheckBox(tr('Reuse Codex server for 2 min after each reply'))
         self.save_chat = QCheckBox(tr('Save chat for this project'))
         self.save_chat.setToolTip(tr('Stores local text history. Reusable Codex sessions also save a CLI thread, including tool results and images.'))

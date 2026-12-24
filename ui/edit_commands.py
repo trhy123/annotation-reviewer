@@ -39,9 +39,11 @@ class Edit_CommandsMixin:
                          default_yes: bool = False, default_range: bool = False) -> str:
         explanation = ('Current Range is not All frames.\n' if allow_all else 'Current scope is All frames.\n' if allow_range else '') + 'Apply this command?'
         if not (allow_all or allow_range) and message.count('\n') < 12 and len(message) < 1600:
-            answer = QMessageBox.question(self, tr('Confirm edit'), tr(message) + tr('\n\n') + tr(explanation))
+            from ui.reviewer_controls import review_question
+            answer = review_question(self, tr('Confirm edit'), tr(message) + tr('\n\n') + tr(explanation))
             return 'apply' if answer == QMessageBox.StandardButton.Yes else 'cancel'
         dialog = QDialog(self)
+        dialog.setProperty('reviewerPrompt',True)
         dialog.setWindowTitle(tr('Confirm edit'))
         layout = QVBoxLayout(dialog)
         text = QPlainTextEdit()

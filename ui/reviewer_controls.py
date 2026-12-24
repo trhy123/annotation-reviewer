@@ -1,10 +1,11 @@
 """Discover and operate Reviewer widgets without moving the desktop pointer."""
 import math
+import secrets
 
 from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, QPoint, QPointF, Qt
 from PySide6.QtGui import QAction, QMouseEvent, QWheelEvent
 from PySide6.QtWidgets import (
-    QAbstractButton, QSlider, QAbstractSpinBox, QApplication, QComboBox,
+    QLabel, QScrollArea, QAbstractButton, QSlider, QAbstractSpinBox, QApplication, QComboBox,
     QDialogButtonBox, QDoubleSpinBox, QFileDialog, QInputDialog, QLineEdit,
     QMessageBox, QPlainTextEdit, QSpinBox, QTabBar, QTableView, QTabWidget, QListWidget, QTreeWidget,
     QTextEdit, QWidget, QTableWidget, QCheckBox, QMenu, QDialog, QStackedWidget,
@@ -17,6 +18,105 @@ from ui.tables import DropVideoTableWidget
 _WIDGETS = (QAction, QAbstractButton, QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox,
             QSlider, QTabWidget, QTableView, QPlainTextEdit, QTextEdit, TemplatePreview, QListWidget, QTreeWidget)
 _PRIVATE = (QFileDialog, QInputDialog, QMessageBox, QDialogButtonBox)
+
+
+def review_question(window, title, text):
+    """Explicitly expose only project workflow prompts to the local bridge."""
+    box = QMessageBox(QMessageBox.Question, title, text, QMessageBox.Yes | QMessageBox.No, window)
+    box.setProperty('reviewerPrompt', True)
+    return box.exec()
+
+
+def _detached_dialogs(window):
+    # These Reviewer dialogs intentionally have no Qt parent on Windows.
+    dialogs = (('postprocess', getattr(getattr(window, 'inference_ui', None), 'dialog', None)),
+               ('export_progress', getattr(window, 'export_progress_dialog', None)))
+    return {d: name for name, d in dialogs if d is not None and isValid(d)
+            and d.isVisible() and not d.property('reviewerPrivate')}
+
+
+def _prompt(window, dialog):
+    if dialog.property('reviewerPrompt'):
+        return True
+    # A save receipt only has an acknowledgement. Other system prompts stay private.
+    from app.i18n import tr
+    return (isinstance(dialog,QMessageBox) and dialog.parentWidget() is window
+            and dialog.icon()==QMessageBox.Information and dialog.standardButtons()==QMessageBox.Ok
+            and dialog.windowTitle()==tr('Saved'))
+
+
+def review_surface(window, layer, target=None):
+    if layer == 'window':
+        return window
+    dialog = QApplication.activeModalWidget()
+    if target is not None:
+        if not isinstance(target,QWidget) or not target.isVisible() or dialog and target.window() is not dialog:
+            raise ValueError('Choose an available dialog control.')
+        dialog = target.window()
+    if dialog is None:
+        dialog = QApplication.activeWindow()
+        if dialog is None or dialog is window:
+            available = [d for d in window.findChildren(QDialog) if d.isVisible() and d.isWindow()]
+            available.extend(_detached_dialogs(window))
+            if len(available)==1:
+                dialog = available[0]
+    if (not isinstance(dialog, QDialog) or dialog is window
+            or not dialog.isVisible() or isinstance(dialog, (QFileDialog, QInputDialog))
+            or isinstance(dialog, QMessageBox) and not _prompt(window,dialog)):
+        raise ValueError('No available Reviewer dialog.')
+    check_surface(window, dialog)
+    return dialog
+
+
+def check_surface(window, widget):
+    """Keep protected UI out of screenshots, including nested pages and editors."""
+    if not isinstance(widget, QWidget) or not widget.isVisible():
+        raise ValueError('Choose a visible widget.')
+    node = widget
+    while node is not window:
+        if node is None or node.property('reviewerPrivate') or isinstance(node, (QFileDialog, QInputDialog)):
+            raise PermissionError('Private window.')
+        if node.isWindow() and node in _detached_dialogs(window):
+            break
+        node = node.parentWidget()
+    hidden = []
+    for child in widget.findChildren(QWidget):
+        if child.window() is widget.window() and child.isVisible() and (
+                child.property('reviewerPrivate') or isinstance(child,QLineEdit) and child.echoMode()!=QLineEdit.Normal):
+            hidden.append(child.rect().translated(child.mapTo(widget,QPoint())))
+    return hidden
+
+
+def window_info(window, layer, target=None):
+    if layer not in ('window', 'dialog'):
+        raise ValueError('Choose window or dialog.')
+    surface = review_surface(window, layer, target)
+    if layer=='window':
+        check_surface(window, surface)
+    info = dict(title=surface.windowTitle(), size=[surface.width(),surface.height()],
+                labels=[label.text()[:512] for label in surface.findChildren(QLabel)
+                        if label.isVisible() and label.window() is surface and label.text() and _public(label,window)][:100])
+    if layer == 'dialog' and _prompt(window,surface):
+        buttons = [button for button in surface.findChildren(QAbstractButton) if button.isVisible() and button.isEnabled()]
+        text = ([surface.text(),surface.informativeText()] if isinstance(surface,QMessageBox)
+                else info['labels']+[w.toPlainText() for w in surface.findChildren(QPlainTextEdit) if w.isVisible() and _public(w,window)])
+        options = [button.text() for button in buttons]
+        signature = (surface.windowTitle(),text,options)
+        if getattr(surface,'_review_signature',None)!=signature:
+            surface._review_signature = signature
+            surface._review_token = secrets.token_hex(12)
+        info.update(prompt=surface._review_token,message='\n'.join(text),choices=options)
+    return info
+
+
+def dialog_choice(window, prompt, choice):
+    info = window_info(window,'dialog')
+    if not prompt or info.get('prompt')!=prompt or info.get('choices',[]).count(choice)!=1:
+        raise ValueError('Dialog changed or unavailable. Read window_info again.')
+    box = review_surface(window,'dialog')
+    button, = [b for b in box.findChildren(QAbstractButton) if b.isVisible() and b.isEnabled() and b.text()==choice]
+    box._review_signature = None
+    button.click()
 
 
 def _control_path(widget, window, names):
@@ -49,6 +149,8 @@ def _public(widget, window):
     if isinstance(widget, QLineEdit) and widget.echoMode() != QLineEdit.EchoMode.Normal:
         return False
     node = widget
+    if widget.window() is not window and widget.window() in _detached_dialogs(window):
+        window = widget.window()
     while node is not None and node is not window:
         # Expose individual workflow choices without enabling generic confirmations.
         if isinstance(node, QDialogButtonBox) and node.property('reviewerChoices'):
@@ -77,6 +179,10 @@ def _names(namespace, prefix='', depth=0):
 def discover(window):
     """Prefer window attributes. Use a stable parent path for anonymous controls."""
     names = dict(_names(vars(window)))
+    detached = _detached_dialogs(window)
+    for dialog, prefix in detached.items():
+        names[dialog] = prefix
+        names.update(_names(vars(dialog), prefix + '.'))
     for prefix, obj in (('tracking', window.tracking_controller.panel),
                         ('inference.details', getattr(window, 'inference_details', None)),
                         ('roi', getattr(window, 'region_panel', None)),
@@ -98,8 +204,14 @@ def discover(window):
             for widget, name in _names(vars(obj), prefix + '.'):
                 names.setdefault(widget, name)
     modal = QApplication.activeModalWidget()
-    for widget in window.findChildren(QObject):
-        popup = isinstance(widget, (QMenu, QDialog)) and widget.isVisible() and widget.property('reviewerChoices')
+    widgets = window.findChildren(QObject)
+    for dialog in detached:
+        widgets.extend([dialog, *dialog.findChildren(QObject)])
+    for widget in widgets:
+        popup = widget in detached or isinstance(widget, (QMenu, QDialog)) and widget.isVisible() and widget.property('reviewerChoices')
+        if widget is getattr(window,'performance_monitor',None) and widget.isVisible():
+            names[widget] = 'performance_monitor'
+            popup = True
         if not popup and not isinstance(widget, _WIDGETS):
             continue
         owner = widget
@@ -121,6 +233,9 @@ def describe(widget):
     owner = widget.parent() if isinstance(widget, QAction) else widget
     item = dict(type=type(widget).__name__, enabled=widget.isEnabled() and owner.isEnabled(),
                 visible=widget.isVisible() and owner.isVisible(), window=owner.window().windowTitle(), verbs=[])
+    if isinstance(widget,QWidget) and item['visible']:
+        pos = widget.mapTo(widget.window(),QPoint())
+        item['rect'] = [pos.x(),pos.y(),widget.width(),widget.height()]
     if hint := widget.property('helpText'):
         item['help'] = str(hint)[:512]
     path = tab_path(owner)
@@ -310,6 +425,12 @@ def reveal(widget):
         if not isValid(tab) or not tab.isVisible() or not tab.isEnabled() or not tab.isTabEnabled(index) or not tab.isTabVisible(index):
             break
         tab.setCurrentIndex(index)
+    if isValid(owner) and owner.isVisible():
+        parent = owner.parentWidget()
+        while parent is not None:
+            if isinstance(parent,QScrollArea):
+                parent.ensureWidgetVisible(owner)
+            parent = parent.parentWidget()
     return describe(widget) if isValid(widget) else None
 
 

@@ -24,11 +24,11 @@ class ReviewerAPI(QObject, WorkflowActions):
     def __init__(self, window):
         super().__init__(window)
         self._request.connect(self._dispatch, Qt.ConnectionType.QueuedConnection)
-        self._read = dict(scene=self._scene, trajectory_state=self._trajectory_state,
+        self._read = dict(window_info=self._window_info, scene=self._scene, trajectory_state=self._trajectory_state,
                           state=self._state, annotations=self._annotations, controls=self._controls,
                           image=self._image, snapshot=self._snapshot, project=self._project, table=self._table,
                           items=self._items, history=self._history)
-        self._actions = dict(edit_range=self._edit_range, open_file=self._open_file, save_as=self._save_as,
+        self._actions = dict(dialog_choice=self._dialog_choice, edit_range=self._edit_range, open_file=self._open_file, save_as=self._save_as,
                              trajectory=self._trajectory, tracking=self._tracking, shortcut=self._shortcut,
                              seek=self._seek, select=self._select, playback=self._playback,
                              update_box=self._update_box, edit=self._edit, control=self._control,
@@ -102,9 +102,10 @@ class ReviewerAPI(QObject, WorkflowActions):
                 raise KeyError(operation)
             if not allow_actions:
                 raise PermissionError(operation)
-            if operation != 'cancel_job':
+            if operation not in ('cancel_job','dialog_choice'):
                 self._check_ready()
-            if operation not in ('control', 'cancel_job') and QApplication.activeModalWidget() is not None:
+            if (operation not in ('control','cancel_job','dialog_choice') and QApplication.activeModalWidget() is not None
+                    and not (operation=='shortcut' and args.get('target'))):
                 raise RuntimeError('Close the active dialog first.')
             if 'revision' in args:
                 if args['revision'] != self.revision():
@@ -248,6 +249,16 @@ class ReviewerAPI(QObject, WorkflowActions):
         return dict(frame=int(frame), revision=self.revision(), source_size=[w.session.width, w.session.height],
                     columns=columns, total=len(rows), boxes=json.loads(page.to_json(orient='values', double_precision=2)))
 
+    def _window_info(self, layer: str = 'window', name: str = ''):
+        """Read window or dialog title, logical size, visible labels and approved prompt choices. Use controls for fields and rects. Optional name identifies a control in a modeless dialog."""
+        if name and layer!='dialog':
+            raise ValueError('Use name only to identify a dialog.')
+        return dict(controls.window_info(self.parent(),layer,self._widget(name) if name else None),revision=self.revision())
+
+    def _dialog_choice(self, prompt: str, choice: str):
+        """Click one exact choice from window_info(layer='dialog') with its current prompt token. For normal buttons use control."""
+        controls.dialog_choice(self.parent(),prompt,choice)
+
     def _controls(self, query: str = '', visible_only: bool = False, offset: int = 0, limit: int = 1000):
         """Find controls by name or label. Use visible_only and small pages for long lists."""
         if offset < 0 or not 1 <= limit <= 5000:
@@ -333,8 +344,8 @@ class ReviewerAPI(QObject, WorkflowActions):
         return dict(saving=getattr(w, 'annotation_save_worker', None) is not None,
                     job_id=self.job_serial if self.job_serial > start else None)
 
-    def _shortcut(self, key: str, modifiers: list = ()):
-        """Reviewer key: Return, Escape, Delete, Space, arrows (Left/Right/Up/Down), Home, End or one letter/digit. ctrl/shift/alt."""
+    def _shortcut(self, key: str, modifiers: list = (), target: str = ''):
+        """Send to the main window or a named visible input (target). Prefer control text/value for filling fields. Reviewer key: Return, Escape, Delete, Space, arrows (Left/Right/Up/Down), Home, End or one letter/digit. ctrl/shift/alt."""
         from PySide6.QtCore import QEvent
         from PySide6.QtGui import QKeyEvent
         if key not in ('Return', 'Escape', 'Delete', 'Space', 'Left', 'Right', 'Up', 'Down', 'Home', 'End',
@@ -346,6 +357,12 @@ class ReviewerAPI(QObject, WorkflowActions):
         for mod in modifiers:
             mods |= {'ctrl': Qt.ControlModifier, 'shift': Qt.ShiftModifier, 'alt': Qt.AltModifier}[mod]
         w = self.parent()
+        if target:
+            from PySide6.QtWidgets import QLineEdit, QAbstractSpinBox, QComboBox
+            w = self._widget(target)
+            if not isinstance(w,(QLineEdit,QAbstractSpinBox,QComboBox)) or not w.isVisible() or not w.isEnabled():
+                raise ValueError('Choose a visible input.')
+            w.setFocus()
         for kind in (QEvent.KeyPress, QEvent.KeyRelease):
             QApplication.sendEvent(w, QKeyEvent(kind, code, mods, key if len(key) == 1 else ''))
 
@@ -484,13 +501,15 @@ class ReviewerAPI(QObject, WorkflowActions):
         self.parent().redo()
 
     def _image(self, format: str = 'png', max_side: int = 0, crop: list = None, quality: int = 85,
-               layer: str = 'canvas', frames: list = None):
-        """PNG or JPEG. frames=[...] returns a labelled source contact sheet (1–12 frames). layer=canvas shows overlays. layer=source reads the paused cached video frame without overlays. crop [left,top,width,height] uses canvas or source pixels before max_side resize."""
+               layer: str = 'canvas', frames: list = None, name: str = ''):
+        """PNG or JPEG of layer=window (main), dialog (active), control (visible name), canvas or source. UI crops use logical pixels. frames=[...] returns a labelled source contact sheet (1–12 frames). layer=canvas shows overlays. layer=source reads the paused cached video frame without overlays. crop [left,top,width,height] uses canvas or source pixels before max_side resize."""
         w = self.parent()
         canvas = w.canvas
         if format not in ('png', 'jpeg') or not 0 <= max_side <= 8192 or not 1 <= quality <= 100:
             raise ValueError('Use png or jpeg, max_side 0–8192 and quality 1–100.')
         sheet = {}
+        if name and layer not in ('control','dialog') or frames is not None and layer not in ('source','canvas'):
+            raise ValueError('Use name with control or dialog, frames with source.')
         if frames is not None:
             self._check_ready()
             layer = 'source'
@@ -503,8 +522,14 @@ class ReviewerAPI(QObject, WorkflowActions):
             height, width = frame.shape[:2]
         elif layer == 'canvas':
             width, height = canvas.width(), canvas.height()
+        elif layer in ('window','dialog','control'):
+            target = self._widget(name) if name else None
+            surface = target if layer=='control' else controls.review_surface(w,layer,target)
+            hidden = controls.check_surface(w,surface)
+            width,height = surface.width(),surface.height()
+            sheet['logical_size'] = [width,height]
         else:
-            raise ValueError('Choose canvas or source.')
+            raise ValueError('Choose window, dialog, control, canvas or source.')
         if crop is None:
             crop = [0, 0, width, height]
         if len(crop) != 4 or any(type(v) is not int for v in crop):
@@ -520,6 +545,23 @@ class ReviewerAPI(QObject, WorkflowActions):
                 grid, sheet = frame_sheet(w, frames, crop, max_side)
                 image = bgr_to_qimage(grid)
             ratio = 1
+        elif layer!='canvas':
+            image = surface.grab().toImage()
+            # QWidget.grab can omit the GL pose and HUD layers on Windows.
+            overlay = (layer=='window' and canvas.isVisible() and hasattr(canvas,'grabFramebuffer')
+                       and canvas.isValid())
+            if hidden or overlay:
+                from PySide6.QtCore import QPoint
+                from PySide6.QtGui import QPainter
+                with QPainter(image) as painter:
+                    if overlay:
+                        rect = canvas.rect().translated(canvas.mapTo(w,QPoint()))
+                        painter.drawImage(rect,canvas.grabFramebuffer())
+                    for rect in hidden:
+                        painter.fillRect(rect.adjusted(-1,-1,1,1),surface.palette().window())
+            ratio = image.devicePixelRatio()
+            if crop != [0,0,width,height]:
+                image = image.copy(*(round(v*ratio) for v in crop))
         else:
             image = (canvas.grabFramebuffer() if hasattr(canvas, 'grabFramebuffer') and canvas.isValid()
                      else canvas.grab().toImage())

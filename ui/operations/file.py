@@ -508,6 +508,7 @@ class OperationsFileMixin:
             self.load_annotation(path)
             return
         box = QMessageBox(self)
+        box.setProperty('reviewerPrompt',True)
         box.setWindowTitle(tr("Import annotation database"))
         box.setText(tr('Import {v0} into this review?', v0=(path.name)))
         box.setInformativeText(tr("Append keeps current annotations and assigns new IDs to conflicts. "
@@ -1554,7 +1555,8 @@ class OperationsFileMixin:
                             opening_meta[key] = annotation_meta[key]
             configured={name.casefold() for name in self.class_names}
             missing=[name for name in loaded.annotation_classes if name.casefold() not in configured]
-            if missing and QMessageBox.question(self,tr('Missing annotation classes'),
+            from ui.reviewer_controls import review_question
+            if missing and review_question(self,tr('Missing annotation classes'),
                     tr('Add these classes to settings.ini?\n') + ', '.join(missing) + tr('\n\n'
                     'New classes use the next unused model numbers. Edit the mapping in Display > Others if needed. '
                     'Choosing No keeps the current configuration and displays unknown classes in Other.'))==QMessageBox.StandardButton.Yes:
