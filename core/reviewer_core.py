@@ -474,6 +474,11 @@ class EditCommand:
     interpolation_rule: str | None = field(default='current', repr=False, compare=False)
 
     def describe(self) -> str:
+        children = self.params.get('commands')
+        if self.note and ('pose_json' in self.params or (
+                self.op == 'change_position' and isinstance(children, list) and children
+                and 'pose_json' in children[0].get('params', {}))):
+            return f"{self.created_at} {self.op}: {self.note}"
         if 'filter_query' in self.params:
             query = json.dumps(self.params['filter_query'],ensure_ascii=False,default=str)
             summary = self.note or f"{len(self.params.get('target_uids',[]))} annotation row(s)"

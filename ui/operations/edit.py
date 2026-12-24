@@ -219,7 +219,7 @@ class OperationsEditMixin:
         self.change_cycle.checkStateChanged.connect(self.set_change_cycle)
         self.change_continuous_check.toggled.connect(self.sync_change_cycle)
         self.change_next_frame_check.toggled.connect(self.sync_change_cycle)
-        self.box_pose_btn = QPushButton(tr("Pose…"))
+        self.box_pose_btn = QPushButton(tr("Pose"))
         self.box_pose_btn.clicked.connect(lambda: self.pose_panel.options("box"))
         self.change_confirm_check = CyclicTriStateCheckBox(tr("Confirm"))
         self.change_confirm_check.setCheckState(Qt.CheckState.PartiallyChecked)
@@ -377,7 +377,7 @@ class OperationsEditMixin:
         self.use_a_btn.clicked.connect(lambda: self.set_anchor("a"))
         self.use_b_btn.clicked.connect(lambda: self.set_anchor("b"))
         self.interpolate_btn.clicked.connect(self.command_interpolate)
-        self.interp_pose_btn = QPushButton(tr("Target…"))
+        self.interp_pose_btn = QPushButton(tr("Target"))
         self.interp_pose_btn.clicked.connect(lambda: self.pose_panel.options("interpolate"))
         il.addWidget(self.clear_interpolate_btn, 0, 0)
         for i, key in enumerate(("Frame no.", "ID", "X", "Y", "W", "H"),1):
@@ -2843,7 +2843,8 @@ class OperationsEditMixin:
             if self.pending_draw_box is None:
                 self.statusBar().showMessage(tr("No position change: draw a replacement box first."), 5000)
                 return False
-            if row is not None:
+            typed = self.parse_id_text(self.id_edit.text())
+            if row is not None and (len(typed) != 1 or row.get("track_id") in typed):
                 old_box = {key: safe_float(row.get(key), math.nan) for key in ["x", "y", "w", "h"]}
                 tid = safe_int(row.get("track_id"), self.selected_or_field_id())
                 preview = (

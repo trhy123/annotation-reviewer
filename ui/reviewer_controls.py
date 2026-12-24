@@ -138,6 +138,8 @@ def describe(widget):
         verbs.extend(['menu', 'dismiss'])
     elif isinstance(widget, QAbstractButton):
         item.update(label=widget.text(), checked=widget.isChecked())
+        if isinstance(widget, QCheckBox) and widget.isTristate():
+            item['check_state'] = widget.checkState().value
         menu = widget.menu() if hasattr(widget, 'menu') else None
         if menu is not None:
             item['menu'] = {str(i): action.text() for i, action in enumerate(menu.actions())
@@ -351,7 +353,9 @@ def operate(widget, verb, value):
     elif verb == 'check':
         if not isinstance(value, bool):
             raise TypeError('Use a boolean.')
-        if widget.isChecked() != value:
+        if isinstance(widget, QCheckBox) and widget.isTristate():
+            widget.setCheckState(Qt.Checked if value else Qt.Unchecked)
+        elif widget.isChecked() != value:
             widget.click()
     elif verb == 'index':
         if type(value) is not int or not 0 <= value < widget.count():

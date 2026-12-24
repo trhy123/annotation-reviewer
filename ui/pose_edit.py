@@ -17,9 +17,11 @@ def choices(items, current):
 
 class PoseEditMixin:
     def reset_edit_options(self):
+        self.copy_group = None
         self.geometry_mode = 'auto'
         self.new_pose = 'auto'
         self.template = None
+        self.pending_template = None
         self.reference = None
         self.curve_scope = 'whole'
         self.interp_mode = 'both'
@@ -31,7 +33,7 @@ class PoseEditMixin:
         self.edit_session = (self.w.session, getattr(self.w,'_document_load_generation',0))
 
     def sync_edit_labels(self):
-        self.w.box_pose_btn.setText(tr({'auto':'Pose…','box':'Box only','move':'Move','scale':'Scale'}[self.geometry_mode]))
+        self.w.box_pose_btn.setText(tr({'auto':'Pose','box':'Box only','move':'Move','scale':'Scale'}[self.geometry_mode]))
         mode = {'both':'Box and pose','box':'Box only','points':'All keypoints','selected':'Selected keypoints'}
         self.w.interp_pose_btn.setText(tr(mode[self.interp_mode]))
         self.w.interp_pose_btn.setToolTip(tr(mode[self.interp_mode])+' · '+tr('Replace' if self.replace else 'Missing only'))
@@ -61,9 +63,13 @@ class PoseEditMixin:
             params['target_uids'] = [str(row['_review_uid'])]
             params.update(transform(row, params['box'], self.geometry_mode, w.session.width,w.session.height))
             return
-        if self.new_pose=='box':
+        pending = self.pending_template
+        if pending and pending[:2]==(tid,w.current_frame):
+            template = pending[2]
+        elif self.new_pose=='box':
             return
-        template = self.template if self.new_pose=='empty' else None
+        else:
+            template = self.template if self.new_pose=='empty' else None
         if 'pose_json' in w.session.working_df:
             rows = w.session.track_rows(tid,kept_only=True)
             if not rows.empty:
@@ -75,6 +81,7 @@ class PoseEditMixin:
             params['pose_json'] = encode(blank(template))
 
     def start_placing(self, tid):
+        self.pending_template = None
         w = self.w
         row = self.selection(tid)
         if row is not None:
@@ -126,6 +133,7 @@ class PoseEditMixin:
         if not pose and 'pose_json' in w.session.working_df:
             rows = w.session.track_rows(tid,kept_only=True)
             pose = next((p for v in rows.get('pose_json',()) if (p:=decode(v))),{})
+        has_source = bool(pose)
         options = {}
         if pose:
             options[tuple(pose['nodes'])] = pose
@@ -141,7 +149,7 @@ class PoseEditMixin:
             items = [('auto','Auto'),('box','Box only'),('empty','Empty pose')]
             if page=='add':
                 items = [('empty','Empty pose'),('prev','Copy previous'),('next','Copy next'),('frame','Copy frame')]
-            d.source = choices(items,self.new_pose if page=='box' else ('prev' if pose else 'empty'))
+            d.source = choices(items,self.new_pose if page=='box' else ('prev' if has_source else 'empty'))
             form.addRow(tr('New annotation') if page=='box' else tr('Source'),d.source)
             d.names = QComboBox()
             d.names.setEditable(True)
@@ -174,8 +182,8 @@ class PoseEditMixin:
                         if not rows.empty and 'pose_json' in rows:
                             rows = rows.loc[rows.pose_json.notna() & rows.pose_json.ne('')]
                         frames = [] if rows.empty else (rows.frame[rows.frame<frame] if key=='prev' else rows.frame[rows.frame>frame])
-                        f = frames.max() if key=='prev' else frames.min()
-                        d.frame.setText(str(int(f)) if len(frames) else '')
+                        f = (max if key=='prev' else min)(frames,default=None)
+                        d.frame.setText(str(int(f)) if f is not None else '')
                     elif key=='empty':
                         d.frame.clear()
                     self.source_preview(tid,d.frame.text())
@@ -239,7 +247,8 @@ class PoseEditMixin:
                         self.new_pose,self.template = key,template
                         self.sync_edit_labels()
                     else:
-                        self.create_or_copy(d,tid,row,template)
+                        if self.create_or_copy(d,tid,row,template) is False:
+                            return
                 elif page=='interpolate':
                     keys = [k for k,c in d.points.items() if c.isChecked()]
                     if d.target.currentData()=='selected' and not keys:
@@ -287,7 +296,7 @@ class PoseEditMixin:
         f = int(w.current_frame)
         if template:
             if row is None:
-                self.new_pose,self.template = 'empty',template
+                self.pending_template = (tid,f,template)
                 w.id_edit.setText(str(tid))
                 w.edit_tabs.setCurrentIndex(0)
                 w.change_mode_combo.setCurrentIndex(w.change_mode_combo.findData('draw_change'))
@@ -315,5 +324,31 @@ class PoseEditMixin:
         else:
             params.update(target_uids=[str(row['_review_uid'])],box={})
             cmd = EditCommand('update_box',params)
-        if w.confirm_and_apply(cmd,confirm=False,use_ui_scope=False):
-            self.start_placing(tid)
+        if template:
+            summary = tr('Add empty pose · ID {id} · Frame {frame}', id=tid,frame=f)
+        else:
+            summary = tr('Copy pose · ID {id} · Frame {src} → {frame}', id=tid,src=int(src['frame']),frame=f)
+            if row is not None:
+                summary += '\n'+d.write.currentText()+' · '+d.ref.currentText()
+        cmd.note = summary
+        if not w.confirm_and_apply(cmd,preview_override=summary,use_ui_scope=False):
+            return False
+        self.start_placing(tid)
+        if not template:
+            self.copy_group = (self.placing_uid,w.reviewer_api.revision(),cmd,[cmd])
+
+    def apply_adjustment(self, command, uid, action):
+        w = self.w
+        group = self.copy_group
+        combine = None
+        if (group and action in ('place','move') and self.edit.isChecked()
+                and group[:2]==(uid,w.reviewer_api.revision()) and self.instance.currentData()==uid
+                and w.session.dirty and not getattr(w,'annotation_save_worker',None)):
+            combine = group[2:]
+        applied = w.confirm_and_apply(command,confirm=False,sync_boutlist=False,
+                                      use_ui_scope=False,combine_with=combine)
+        if applied:
+            self.copy_group = None
+            if combine and w.session.commands[-1] is not command:
+                self.copy_group = (uid,w.reviewer_api.revision(),w.session.commands[-1],[*combine[1],command])
+        return applied

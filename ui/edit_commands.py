@@ -96,7 +96,7 @@ class Edit_CommandsMixin:
 
     def confirm_and_apply(self, command: EditCommand, *, confirm: bool = True,
                           preview_override: str | None = None, sync_boutlist: bool = True,
-                          use_ui_scope: bool = True) -> bool:
+                          use_ui_scope: bool = True, combine_with=None) -> bool:
         if self.annotation_commit_busy() or not self.require_video_index():
             return False
         if getattr(self,'_preview_native_edit',False):
@@ -131,6 +131,18 @@ class Edit_CommandsMixin:
             self.begin_processing()
             previous_capture_frame=self.session.working_capture_frame
             self.session.add_command(command)
+            history = self.session.commands
+            if (combine_with and len(history)>=2 and history[-2] is combine_with[0]
+                    and history[-1] is command):
+                # Only join adjacent edits from the same live copy. Replay retains each child.
+                children = combine_with[1]
+                combined = self.combined_change_command([*children, command])
+                combined.note = children[0].note
+                combined.history_order = command.history_order
+                from media.video_timeline import capture_command_pictures
+                capture_command_pictures(self.session, combined)
+                history[-2:] = [combined]
+                command = combined
             self.after_model_changed(
                 command.describe(),
                 selection_remap=self.edit_selection_remap_for_command(command),

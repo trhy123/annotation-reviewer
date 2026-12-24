@@ -600,7 +600,7 @@ class ReviewerAPI(QObject, WorkflowActions):
                 raise ValueError('Pause playback and load the result before editing points.')
             params.update(edit_point(row, node, action, x, y, w.session.width, w.session.height, other_node))
             note = f'Pose · {node} ↔ {other_node}' if action == 'swap' else 'Pose · '+node
-            return self._apply_explicit(EditCommand('update_box', params, note=note))
+            return w.pose_panel.apply_adjustment(EditCommand('update_box', params, note=note),uid,action)
         if kind in {'add', 'set_id'}:
             if type(track_id) is not int or not 0 <= track_id <= 2147483647:
                 raise ValueError('Invalid track ID.')

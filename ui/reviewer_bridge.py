@@ -9,7 +9,7 @@ import secrets
 import shutil
 import tempfile
 
-from PySide6.QtCore import QLockFile, QStandardPaths, QTimer, Signal
+from PySide6.QtCore import QLockFile, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QVBoxLayout
 from shiboken6 import isValid
@@ -117,8 +117,12 @@ class ReviewerBridge(QLocalServer):
             timeout.setSingleShot(True)
             timeout.timeout.connect(client.abort)
             timeout.start(30000)
-            client.readyRead.connect(lambda c=client, t=timeout: self._read(c, t))
-            self._read(client, timeout)
+            # A modal edit can send "pending" and dispose of its socket before
+            # returning. Leave the native readyRead stack before entering that loop.
+            dispatch = lambda c=client, t=timeout: self._read(c, t)
+            client.readyRead.connect(dispatch, Qt.ConnectionType.QueuedConnection)
+            if client.bytesAvailable():
+                QTimer.singleShot(0, self, dispatch)
 
     def _read(self, client, timeout):
         if not isValid(client) or client not in self._clients or client.property('handled'):

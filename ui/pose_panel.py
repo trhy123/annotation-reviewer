@@ -39,13 +39,13 @@ class PosePanel(PoseEditMixin, QWidget):
         self.edges = QCheckBox(tr('Skeleton'))
         self.arrow = QCheckBox(tr('Direction'))
         self.arrow_style = direction_style(window.settings)
-        self.arrow_btn = CompactTextButton(tr('Arrow style…'))
+        self.arrow_btn = CompactTextButton(tr('Arrow style'))
         self.arrow_btn.clicked.connect(self.edit_arrow)
         window.pose_display_layout.addWidget(self.arrow_btn, 2, 2)
-        self.definitions = CompactTextButton(tr('Keypoint setup…'))
+        self.definitions = CompactTextButton(tr('Keypoint setup'))
         self.definitions.clicked.connect(self.open_definitions)
         window.pose_display_layout.addWidget(self.definitions, 2, 0)
-        self.links = CompactTextButton(tr('Connections…'))
+        self.links = CompactTextButton(tr('Connections'))
         self.links.clicked.connect(self.open_links)
         window.pose_display_layout.addWidget(self.links, 2, 1)
         self.names = QCheckBox(tr('Point names'))
@@ -63,9 +63,10 @@ class PosePanel(PoseEditMixin, QWidget):
         self.move = QCheckBox(tr('Move instance'))
         self.move.toggled.connect(lambda checked: self.edit.setChecked(True) if checked else None)
         self.edit.toggled.connect(lambda checked: self.move.setChecked(False) if not checked else None)
+        self.edit.toggled.connect(self.end_copy_group)
         self.edit.setToolTip(tr('Pause playback. Drag a point, or select its name and click to place it.'))
         self.move.setToolTip(tr('Move the box and all its points together. Locked points prevent the move.'))
-        self.swap = CompactTextButton(tr('Swap points…'))
+        self.swap = CompactTextButton(tr('Swap points'))
         self.swap.setToolTip(tr('Swap two points on this instance. Skeleton links stay fixed.'))
         self.remove = CompactTextButton(tr('Missing'))
         self.occlude = CompactTextButton(tr('Occluded'))
@@ -79,7 +80,7 @@ class PosePanel(PoseEditMixin, QWidget):
         self.instance.setPlaceholderText(tr('Instance'))
         self.node.setPlaceholderText(tr('Keypoint'))
         selection = QHBoxLayout()
-        self.add = CompactTextButton(tr('Add / copy…'))
+        self.add = CompactTextButton(tr('Add / copy'))
         self.add.clicked.connect(lambda:self.options('add'))
         selection.addWidget(self.add)
         selection.addWidget(self.instance, 3)
@@ -338,7 +339,11 @@ class PosePanel(PoseEditMixin, QWidget):
         super().showEvent(event)
         self.refresh()
 
+    def end_copy_group(self):
+        self.copy_group = None
+
     def hideEvent(self,event):
+        self.end_copy_group()
         self.drag = None
         super().hideEvent(event)
 
@@ -354,8 +359,8 @@ class PosePanel(PoseEditMixin, QWidget):
         key = (self.w.session,getattr(self.w,'_document_load_generation',0))
         if key!=self.edit_session:
             self.reset_edit_options()
-            self.w.box_pose_btn.setText(tr("Pose…"))
-            self.w.interp_pose_btn.setText(tr("Target…"))
+            self.w.box_pose_btn.setText(tr("Pose"))
+            self.w.interp_pose_btn.setText(tr("Target"))
         is_pose = 'pose_json' in self.w.session.working_df
         if getattr(self,'_merge_session',None)!=(key,is_pose):
             self._merge_session = (key,is_pose)
@@ -379,6 +384,8 @@ class PosePanel(PoseEditMixin, QWidget):
         if match < 0 and active is None:
             match = max(0, self.instance.findData(old))
         self.instance.setCurrentIndex(match)
+        if self.copy_group and self.instance.currentData()!=self.copy_group[0]:
+            self.end_copy_group()
         if self.advance_points and self.instance.currentData()!=self.placing_uid:
             self.advance_points = self.advance_frame = False
         self.instance.blockSignals(False)
@@ -386,6 +393,8 @@ class PosePanel(PoseEditMixin, QWidget):
 
     def select_instance(self, *_):
         uid = self.instance.currentData()
+        if self.copy_group and uid!=self.copy_group[0]:
+            self.end_copy_group()
         if uid and uid != self.w.active_uid and not self.previewing():
             self.w.select_uid(uid)
         self.sync_nodes()
@@ -489,7 +498,7 @@ class PosePanel(PoseEditMixin, QWidget):
                     pt = point(pose,name)
                     if pt:
                         hits.append(((pixel(obj,*pt)-event.position()).manhattanLength(), str(row['_review_uid']), name))
-            if hits and min(hits)[0]<16:
+            if not self.advance_points and hits and min(hits)[0]<16:
                 _,uid,name = min(hits)
                 if uid == self.instance.currentData():
                     self.select_instance()

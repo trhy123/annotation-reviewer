@@ -136,6 +136,48 @@ class PoseActionTests(unittest.TestCase):
     setUpClass = fixtures.ReviewerTests.__dict__['setUpClass']
     setUp = fixtures.ReviewerTests.setUp
 
+    def test_new_id_without_frames_and_confirm_state(self):
+        w = self.w
+        w.show()
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentWidget(w.pose_panel)
+        w.id_edit.setText('99')
+        w.pose_panel.project_names = lambda: {'bee': ['center','left','right','rear']}
+        w.pose_panel.options('add')
+        dialog = w.pose_panel.edit_options
+        self.assertEqual(dialog.source.currentData(), 'empty')
+        dialog.source.setCurrentIndex(dialog.source.findData('prev'))
+        self.assertEqual(dialog.frame.text(), '')
+        dialog.reject()
+        w.edit_tabs.setCurrentIndex(0)
+        self.app.processEvents()
+        from ui.reviewer_controls import describe, operate
+        check = w.change_confirm_check
+        for value, state in ((True, 2), (False, 0), (True, 2)):
+            operate(check, 'check', value)
+            self.assertEqual(describe(check)['check_state'], state)
+            self.assertEqual(w.edit_confirmation_required('change_position'), value)
+
+    def test_draw_for_new_pose_uses_typed_id_and_one_shot_template(self):
+        w,s = self.w,self.w.session
+        s.base_df = pd.DataFrame([record(5)])
+        s.rebuild()
+        w.id_edit.setText('99')
+        w.change_draw_check.setChecked(True)
+        w.pending_draw_box = dict(x=25,y=20,w=12,h=10)
+        with patch.object(w,'current_active_row',return_value=s.frame_rows(5).iloc[0]), \
+             patch.object(w,'command_update_box',return_value=False) as change:
+            w.command_apply_change()
+            self.assertIsNone(change.call_args.kwargs['preview_override'])
+        panel = w.pose_panel
+        panel.pending_template = (99,5,animal(5))
+        cmd = EditCommand('add',{})
+        panel.prepare_box(cmd,99)
+        self.assertEqual(len(decode(cmd.params['pose_json'])['nodes']),4)
+        cmd = EditCommand('add',{})
+        panel.prepare_box(cmd,100)
+        self.assertNotIn('pose_json',cmd.params)
+
     def test_selection_copy_then_adjust_and_interpolate_by_named_point(self):
         w,s=self.w,self.w.session
         w.show()
@@ -164,6 +206,21 @@ class PoseActionTests(unittest.TestCase):
             uid=s.frame_rows(5).iloc[0]._review_uid
             api.call('edit',kind='pose',uid=uid,node='left',action='place',x=14.,y=10.,
                      allow_actions=True,revision=api.revision())
+            api.call('edit',kind='pose',uid=uid,node='right',action='place',x=33.,y=15.,
+                     allow_actions=True,revision=api.revision())
+            self.assertEqual(len(s.commands),1)
+            self.assertEqual(len(s.commands[0].params['commands']),3)
+            self.assertNotIn('pose_json',s.commands[0].describe())
+            self.assertIn('Copy pose', w.command_history_details_text(s.commands[0]))
+            s.undo()
+            self.assertTrue(s.frame_rows(5).empty)
+            s.redo()
+            self.assertEqual(point(now(),'left'),(14,10))
+            self.assertEqual(point(now(),'right'),(33,15))
+            w.pose_panel.edit.setChecked(False)
+            api.call('edit',kind='pose',uid=uid,node='right',action='place',x=31.,y=16.,
+                     allow_actions=True,revision=api.revision())
+            self.assertEqual(len(s.commands),2)
             w.edit_tabs.setCurrentWidget(w.interpolate_tab_widget)
             for key,f in zip('ab',(6,4)):
                 w.set_anchor_from_row(key,s.frame_rows(f).iloc[0])
