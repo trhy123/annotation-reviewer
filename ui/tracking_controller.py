@@ -95,6 +95,8 @@ class TrackingController(QObject):
         from tracking.trajectory_worker import TrajectoryWorker
         self.curve_worker = TrajectoryWorker(self)
         self.curve_worker.completed.connect(self.accept_curve)
+        from ui.point_tracking import PointTracking
+        self.points = PointTracking(self)
 
     def status(self, text, *, frame_only=False):
         text=tr(text)
@@ -182,7 +184,7 @@ class TrackingController(QObject):
             self.status(tr("Open a video first."))
             return False
         track_id = 0 if self.camera_anchor is not None else window.confirm_tracking_id(
-            setup=mode in ('Manual', 'Auto'), confirm_existing=mode != 'Delete')
+            setup=mode in ('Manual', 'Auto') and not self.points.active, confirm_existing=mode != 'Delete')
         if track_id is None:
             return False
         self.sync_idle_templates()
@@ -221,6 +223,8 @@ class TrackingController(QObject):
         return True
 
     def start_manual(self):
+        if self.points.active:
+            return self.points.begin()
         if self.buffer and self.buffer.mode == "Manual" and self.manual_active:
             self.manual_active = False
             self.pause()
@@ -294,6 +298,8 @@ class TrackingController(QObject):
         return seed, nearest
 
     def arm_keyframe(self, *, reuse_existing=True):
+        if self.points.active:
+            return self.points.start(seed_only=True)
         if self.curve_preview is not None:
             self.status(tr("Apply or discard the curve preview first."))
             return
@@ -341,6 +347,8 @@ class TrackingController(QObject):
         if self.curve_preview is not None:
             self.status(tr("Apply or discard the curve preview before running Auto."))
             return
+        if self.points.active:
+            return self.points.start()
         new_session = self.buffer is None
         if new_session and not self.begin('Auto'):
             return
@@ -486,6 +494,9 @@ class TrackingController(QObject):
                 self.accept(result, paced=True)
             return
         if not self.running or self.busy or not self.buffer:
+            return
+        if self.points.active:
+            self.points.tick()
             return
         if self.panel.guided.isChecked() and (not self.held or self.cursor is None):
             self.pause()
@@ -670,6 +681,8 @@ class TrackingController(QObject):
         self.window.schedule_tracking_overlay_refresh()
 
     def manual_point(self, x, y, *, advance=None, recover=True):
+        if self.points.active:
+            return self.points.mark((x,y))
         if self.window.playback_is_running():
             self.window.toggle_play()
         frame = self.window.current_frame
@@ -824,6 +837,10 @@ class TrackingController(QObject):
                 and self.path == str(self.window.session.video_path))
 
     def accept_refine(self, result):
+        if result.get('pose_target'):
+            if self.valid(result):
+                self.points.accept(result)
+            return
         if not self.valid(result) or result.get("assist") != self.panel.assist.currentText():
             return
         self.window.set_background_progress('tracking-refine')
@@ -908,6 +925,9 @@ class TrackingController(QObject):
             if self.alt_release_pending:self.end_alt(resume=False)
             return
         action, frame = result["action"], result["frame"]
+        if action.startswith('pose_'):
+            self.points.accept(result)
+            return
         if action == 'weights':
             self.engine = result['engine']
             self.window.show_tracking_weights()
@@ -1169,6 +1189,10 @@ class TrackingController(QObject):
         self.pause()
         frame = self.buffer.undo(redo=redo)
         if frame is not None:
+            if self.points.active:
+                self.points.engines.clear()
+                if self.points.drawer.isVisible():
+                    self.points.refresh_table()
             self.refresh_camera_preview()
             row = self.buffer.merged_rows().get(frame)
             if row and self.engine:
@@ -1189,6 +1213,10 @@ class TrackingController(QObject):
             self.status(tr("Apply or discard the curve preview before deleting a point."))
             return True
         self.pause()
+        if self.points.active and self.points.key:
+            if self.points.current().get('nodes',{}).get(self.points.key,{}).get('state')=='visible':
+                self.points.mark(state='missing',drag=True)
+            return True
         self.buffer.delete(self.window.current_frame)
         self.refresh_camera_preview()
         self.window.schedule_recovery_snapshot("tracking-local-delete")
@@ -1707,6 +1735,10 @@ class TrackingController(QObject):
         return True
 
     def clear(self):
+        self.points.engines.clear()
+        self.points.drag = None
+        self.points.pending.clear()
+        self.panel.point_set.setChecked(False)
         self.retain_templates()
         self.window.tracking_input.set_preview_hover(None)
         self.alt_state = None

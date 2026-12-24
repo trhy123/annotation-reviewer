@@ -73,13 +73,16 @@ class YoloROIClient(QObject):
             return
         self.inflight, self.pending = self.pending, None
         request = self.inflight
+        if request.get('pose_target') and self.classes == {'instance'}:
+            # SLEAP has a single generic model class. Keep the user's class on the track.
+            request['class_name'] = 'instance'
         if self.classes is not None and request["class_name"].strip().casefold() not in self.classes:
             self.inflight = None
             self.completed.emit(dict(request, box=None, error="Selected class is not present in the loaded model"))
             self.busyChanged.emit(False)
             return
         payload = {key: request[key] for key in ("action", "path", "frame", "box", "class_name", "request_id")}
-        for key in ('picture_seconds', 'inference_roi', 'pose_profiles'):
+        for key in ('picture_seconds', 'inference_roi', 'pose_profiles', 'pose_target'):
             if key in request:
                 payload[key] = request[key]
         # Metadata stays in this process; the worker only receives source-frame input.
@@ -131,6 +134,9 @@ class YoloROIClient(QObject):
         self.fail("InferenceWorker ROI request timed out; fixed boxes retained.")
 
     def fail(self, message):
+        request = self.pending or self.inflight
+        if request and request.get('pose_target') and request['request_id'] == self.serial:
+            self.completed.emit(dict(request, box=None, error=message))
         self.status.emit("YOLO unavailable: " + message)
         self.stop_then()
 

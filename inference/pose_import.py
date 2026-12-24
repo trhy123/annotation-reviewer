@@ -14,7 +14,18 @@ from inference.raw_inference_cache import RawCacheWriter
 from inference import sleap_bridge
 
 NAMES = ('head','thorax','abdomen')
-PREDICTION_KEYS = ['x1','y1','x2','y2','conf'] + [k+'_'+s for k in NAMES for s in ('x','y','score')]
+BOX_KEYS = ['x1','y1','x2','y2','conf']
+
+
+def csv_layout(fields):
+    names = list(dict.fromkeys(k.rsplit('_',1)[0] for k in fields if k.endswith(('_x','_y','_score'))))
+    keys = BOX_KEYS + [k+'_'+s for k in names for s in ('x','y','score')]
+    missing = {'frame0', *keys} - set(fields)
+    if missing or not names or not all(names):
+        raise ValueError('Missing Pose CSV columns: '+(', '.join(sorted(missing)) or '<name>_x, <name>_y, <name>_score'))
+    if len(fields)!=len(set(fields)):
+        raise ValueError('Duplicate Pose CSV column.')
+    return names,keys
 
 
 def source_format(path):
@@ -27,19 +38,19 @@ def source_format(path):
         try:
             with path.open(encoding='utf-8-sig', errors='replace') as stream:
                 header = stream.readline(65536)
-            if {'frame0', *PREDICTION_KEYS} <= set(next(csv.reader([header]), [])):
-                return 'csv'
-        except (OSError, csv.Error):
+            csv_layout(next(csv.reader([header]), []))
+            return 'csv'
+        except (OSError, csv.Error, ValueError):
             pass
     return 'tracker'
 
 
-def detection(values, kept):
+def detection(values, kept, names=NAMES):
     x1,y1,x2,y2,score,*points = map(float,values)
     if not (x1 < x2 and y1 < y2 and np.isfinite(values[:5]).all()):
         raise ValueError('Invalid box or confidence.')
     box = [(x1+x2)/2,(y1+y2)/2,x2-x1,y2-y1]
-    pose = make_pose(np.asarray(points).reshape(3,3), NAMES)
+    pose = make_pose(np.asarray(points).reshape(len(names),3), names)
     return box,score,encode(pose),kept,None,'model'
 
 
@@ -62,14 +73,14 @@ def parts(first):
             i += int(n)
 
 
-def predictions(path):
+def predictions(path, *, pose_names=None):
     with path.open(encoding='utf-8-sig',newline='') as stream:
         reader = csv.DictReader(stream)
-        missing = {'frame0', *PREDICTION_KEYS} - set(reader.fieldnames or ())
-        if missing:
-            raise ValueError('Missing Pose CSV columns: '+', '.join(sorted(missing)))
+        names,keys = csv_layout(reader.fieldnames or ())
+        if pose_names is not None:
+            pose_names['0'] = names
         for f,rows in groupby(reader,key=lambda r:int(r['frame0'])+1):
-            yield f,[detection([float(r[k]) for k in PREDICTION_KEYS],True) for r in rows]
+            yield f,[detection([float(r[k]) if r[k] or k in BOX_KEYS else float('nan') for k in keys],True,names) for r in rows]
 
 
 def labels(path, *, pose_names=None):
@@ -127,12 +138,12 @@ def import_project(source,video,output,arenas=False,*,format_hint=None):
     if suffix not in ('.slp', '.npz', '.csv'):
         raise ValueError('Expected SLP, NPZ or Pose CSV.')
     pose_names = {} if suffix == '.slp' else {'0': list(NAMES)}
-    frames = labels(source, pose_names=pose_names) if suffix == '.slp' else {'.npz':parts,'.csv':predictions}[suffix](source)
+    frames = parts(source) if suffix == '.npz' else {'.slp':labels,'.csv':predictions}[suffix](source,pose_names=pose_names)
     # Parse the format before reserving the destination, so a wrong choice can be retried.
     first = next(frames, None)
     if first is None:
         raise ValueError('No pose frames in this file.')
-    label = 'instance' if suffix=='.slp' else 'bumblebee'
+    label = 'instance' if suffix=='.slp' or tuple(pose_names['0'])!=NAMES else 'bumblebee'
     meta = dict(video_path=str(video.resolve()),video_name=video.stem,width=width,height=height,
                 total_frames=total,fps=fps,source_fps=fps,model_task='pose',class_names={0:label},
                 video_fingerprint=dict(size=stat.st_size,mtime_ns=stat.st_mtime_ns),

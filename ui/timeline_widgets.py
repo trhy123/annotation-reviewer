@@ -411,10 +411,10 @@ class SeekSlider(QSlider):
             if symbol:
                 placement(frame, symbol, self.selection_band_color(rgb))
             else:
-                from ui.marker_style_preview import origin_symbol
+                from ui.marker_style_preview import ORIGIN_SYMBOL
                 font = QFont(camera_font)
                 font.setPointSize(camera_font.pointSize()+2)
-                placement(frame, origin_symbol(font), bracket_rgb, font)
+                placement(frame, ORIGIN_SYMBOL, bracket_rgb, font)
         for label, frame in self.interpolation_anchors:
             add(frame, label, (-QFontMetrics(base_font).horizontalAdvance(label)/2,), center, (70, 110, 210), tight=True)
         swap_font = QFont(base_font)

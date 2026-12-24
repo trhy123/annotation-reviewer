@@ -112,6 +112,12 @@ class TrackingWorker(QObject):
                         # Accepted frame state still evolves in order.
                         result["box"], result["match"], result["stop"] = engine.step(image, frame, request.get("cursor"), executor)
                         result["engine"] = engine
+                    elif action in ('pose_seed', 'pose_step'):
+                        from tracking.pose_tracking import template_step
+                        result['point_engines'],result['observations'] = template_step(
+                            request['point_engines'],image,frame,request['settings'],request['pose'],
+                            request['keys'],request['size'],request['linked'],seed=action=='pose_seed',
+                            executor=executor)
                     elif action == "refine":
                         provider = self.providers.get(request["assist"])
                         result["box"] = provider.refine(image, request["box"]) if provider else None

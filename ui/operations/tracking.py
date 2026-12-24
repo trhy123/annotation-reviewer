@@ -843,6 +843,8 @@ class OperationsTrackingMixin:
         signature = (id(self.session), int(self._annotation_revision), track_id)
         if confirm_existing and self._tracking_approved_id != signature and track_id in self.session.track_index:
             answer = QMessageBox.question(self, tr("Existing Track ID"),
+                tr('Track ID {v0} already exists. Continue editing its points? Locked points are protected. Undo restores the entire session.', v0=track_id)
+                if self.tracking_controller.points.active else
                 tr('Track ID {v0} already exists.\n\nContinue tracking this ID? Manual corrections replace its boxes on overlapping frames. Auto pauses before existing positions unless Overwrite is enabled. One Undo restores the previous boxes.\n\nChoose No to clear the ID field and enter another ID.', v0=(track_id)),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes:
@@ -944,6 +946,7 @@ class OperationsTrackingMixin:
             panel.template_list.blockSignals(False)
             panel._template_signature = signature
             self.preview_tracking_template()
+        ctrl.points.update_controls()
         self.update_trajectory_controls()
         self.command_mode_tabs.updateGeometry()
         panel.subtabs.updateGeometry()

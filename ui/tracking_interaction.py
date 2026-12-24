@@ -501,7 +501,7 @@ class TrackingCanvasInteraction(QObject):
             return self.gl_packet
         parts = []  # Independent edit-box strokes; trajectories have their own coverage channel.
         rects = np.empty((0, 4), np.float32)
-        if row:
+        if row and row['w']>0 and row['h']>0:
             x, y, w, h = (row[k] for k in ('x', 'y', 'w', 'h'))
             rects = np.array([[x-w/2, y-h/2, x+w/2, y+h/2]], np.float32)
             for indices in ([0,1,2,1], [2,1,2,3], [2,3,0,3], [0,3,0,1]):
@@ -793,6 +793,12 @@ class TrackingCanvasInteraction(QObject):
         ctrl = getattr(self.window, 'tracking_controller', None)
         if ctrl is None:
             return False
+        if (kind == QEvent.Type.MouseButtonPress and ctrl.panel.point_set.isChecked()
+                and isinstance(watched,QWidget) and watched.window() is self.window
+                and watched is not ctrl.panel.point_set and not ctrl.points.drawer.isAncestorOf(watched)
+                and watched is not ctrl.points.drawer
+                and not ctrl.points.drawer.rect().contains(ctrl.points.drawer.mapFromGlobal(event.globalPosition().toPoint()))):
+            ctrl.panel.point_set.setChecked(False)
         if kind == QEvent.Type.WindowDeactivate and watched is self.window:
             ctrl.stop_rapid_manual()
         if (kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and isinstance(watched, QWidget)
@@ -907,7 +913,7 @@ class TrackingCanvasInteraction(QObject):
                 self.set_preview_hover(*control)
             else:
                 self.set_preview_hover(self.preview_hit(pos))
-            if ctrl.armed or ctrl.held or ctrl.manual_active:
+            if ctrl.armed or ctrl.held or ctrl.manual_active or ctrl.points.active:
                 self.window.canvas.update()
             return bool(ctrl.held)
         if (event.button() == Qt.MouseButton.RightButton and self.window.change_continuous_check.isChecked()
@@ -923,6 +929,8 @@ class TrackingCanvasInteraction(QObject):
             return self.tracking_input_active()
         if self.window.change_continuous_check.isChecked() and self.window.apply_change_btn.isChecked():
             return False
+        if ctrl.points.active and track_page and not self.window.canvas.draw_mode:
+            return ctrl.points.click(event,pos,source)
         if ctrl.curve_preview is None and not (ctrl.manual_active or ctrl.running or ctrl.armed or
                 ctrl.panel.edit_template.isChecked() or ctrl.panel.edit_search.isChecked() or
                 ctrl.panel.mark_offset.isChecked() or event.modifiers() & Qt.KeyboardModifier.AltModifier):
@@ -1091,6 +1099,8 @@ class TrackingCanvasInteraction(QObject):
                 painter.setPen(QPen(QColor(190,110,245),1,Qt.PenStyle.DashLine))
                 self.paint_box(painter,ctrl.background_box)
             self.paint_range_selection(painter)
+            if ctrl.points.active:
+                ctrl.points.paint(painter)
             if ctrl.buffer is None:
                 return
             canvas = self.window.canvas
@@ -1102,7 +1112,7 @@ class TrackingCanvasInteraction(QObject):
             self.paint_curve(painter)
             row = ctrl.buffer.rows.get(self.window.current_frame)
             editing_template = ctrl.armed or ctrl.panel.edit_template.isChecked() or (ctrl.busy and not ctrl.template_ready)
-            if row and not editing_template and not gl_drawn:
+            if row and row['w']>0 and row['h']>0 and not editing_template and not gl_drawn:
                 painter.setPen(QPen(QColor(0, 200, 0), 2, Qt.PenStyle.DashLine))
                 self.paint_box(painter, row)
                 painter.setPen(QPen(QColor(0, 200, 0), 2))
@@ -1110,7 +1120,7 @@ class TrackingCanvasInteraction(QObject):
                                  self.point(row['x']+row['w']/2, row['y']+row['h']/2))
                 painter.drawLine(self.point(row['x']-row['w']/2, row['y']+row['h']/2),
                                  self.point(row['x']+row['w']/2, row['y']-row['h']/2))
-            if ctrl.manual_active and ctrl.cursor and not editing_template:
+            if ctrl.manual_active and ctrl.cursor and not editing_template and not ctrl.points.active:
                 painter.setPen(QPen(QColor(0, 200, 0), 2, Qt.PenStyle.DashLine))
                 self.paint_box(painter, ctrl.box(*ctrl.cursor, *ctrl.manual_box_size()))
             failed_pose = ctrl.failure is not None and ctrl.failure['frame']==self.window.current_frame

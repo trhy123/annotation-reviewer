@@ -12,10 +12,10 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 os.environ['QT_SCALE_FACTOR'] = '1'
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QFont, QFontDatabase, QImage, QPainter, QPen, QColor, QPolygon
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QTabWidget, QMessageBox
+from PySide6.QtWidgets import QApplication, QComboBox, QTabWidget, QMessageBox
 
 from app import config
 from app.i18n import install
@@ -31,7 +31,12 @@ class Recorder:
         self.pointer = QPoint(60, 40)
         self.down = False
         self.caption = ''
-        self.frame = QImage(window.width(), window.height()+54, QImage.Format_RGB32)
+        self.title_height = 28
+        self.popup = None
+        self.encoder = None
+        if path is None:
+            return
+        self.frame = QImage(window.width(), window.height()+self.title_height+54, QImage.Format_RGB32)
         self.encoder = subprocess.Popen(['ffmpeg','-v','error','-n','-f','rawvideo','-s',
             f'{self.frame.width()}x{self.frame.height()}','-pix_fmt','bgra','-r','20','-i','pipe:0',
             '-c:v','libx264','-threads','5','-preset','veryfast','-crf','16','-pix_fmt','yuv420p',
@@ -49,7 +54,10 @@ class Recorder:
         return self.api.call(op, **params)
 
     def offset(self, win):
-        return self.w.rect().center()-win.rect().center()
+        if self.popup and win is self.popup[0]:
+            return self.popup[1]
+        pos=self.w.rect().center()-win.rect().center()
+        return QPoint(max(0,pos.x()),max(0,pos.y())+self.title_height)
 
     def capture(self):
         target = int((time.monotonic()-self.start)*20)
@@ -78,13 +86,21 @@ class Recorder:
                 hidden = check_surface(self.w,surface)
                 pos = self.offset(surface)
                 if surface is not self.w:
-                    p.fillRect(self.w.rect(),QColor(0,0,0,70))
+                    p.fillRect(0,0,self.w.width(),self.frame.height()-54,QColor(0,0,0,70))
+                bar = QRect(pos.x(),pos.y()-self.title_height,surface.width(),self.title_height)
+                p.fillRect(bar,QColor('#dde6ef'))
+                p.setPen(QColor('#172a3c'))
+                title = p.fontMetrics().elidedText(surface.windowTitle(),Qt.ElideRight,max(1,bar.width()-48))
+                p.drawText(bar.adjusted(9,0,-34,0),Qt.AlignVCenter|Qt.AlignLeft,title)
+                p.drawText(bar.adjusted(0,0,-10,0),Qt.AlignVCenter|Qt.AlignRight,'×')
                 p.drawPixmap(pos,surface.grab())
                 for rect in hidden:
                     p.fillRect(rect.translated(pos),Qt.black)
+            if self.popup and self.popup[0].isVisible():
+                p.drawPixmap(self.popup[1],self.popup[0].grab())
             p.setPen(Qt.white)
             p.setFont(QFont('Microsoft YaHei',15))
-            p.drawText(0,self.w.height(),self.w.width(),54,Qt.AlignCenter,self.caption)
+            p.drawText(0,self.frame.height()-54,self.w.width(),54,Qt.AlignCenter,self.caption)
             p.translate(self.pointer)
             p.setRenderHint(QPainter.Antialiasing)
             p.setPen(QPen(QColor('#fcac16'),3 if self.down else 1))
@@ -98,6 +114,8 @@ class Recorder:
             self.count += 1
 
     def finish(self):
+        if self.encoder is None:
+            return
         self.timer.stop()
         self.encoder.stdin.close()
         if self.encoder.wait():
@@ -117,31 +135,65 @@ class Recorder:
     def say(self, text):
         print(text,flush=True)
         self.caption = text
-        self.wait(.65)
+        if self.encoder:
+            self.wait(.65)
 
     def move(self, widget, pt=None):
+        if self.encoder is None:
+            return
         dest = self.offset(widget.window())+widget.mapTo(widget.window(),pt or widget.rect().center())
         start = self.pointer
         for i in range(1,13):
             x = i/12
             self.pointer = start+(dest-start)*(x*x*(3-2*x))
             self.wait(.031)
+        if widget is not self.w.canvas:
+            QTest.mouseMove(widget,pt or widget.rect().center())
+
+    def show_choices(self, widget, index):
+        if not widget.isEnabled() or not 0<=index<widget.count():
+            raise ValueError('Unavailable combo choice.')
+        widget.showPopup()
+        try:
+            view=widget.view()
+            item=widget.model().index(index,widget.modelColumn(),widget.rootModelIndex())
+            view.scrollTo(item)
+            popup=view.window()
+            pos=self.offset(widget.window())+widget.mapTo(widget.window(),QPoint(0,widget.height()))
+            if pos.y()+popup.height()>self.frame.height()-54:
+                pos.setY(max(0,pos.y()-popup.height()-widget.height()))
+            pos.setX(max(0,min(pos.x(),self.frame.width()-popup.width())))
+            self.popup=(popup,pos)
+            self.wait(.28)
+            self.move(view.viewport(),view.visualRect(item).center())
+            view.setCurrentIndex(item)
+            self.wait(.35)
+        finally:
+            self.popup=None
+            widget.hidePopup()
 
     def control(self, name, verb='click', value=None):
         print(name,flush=True)
         widget = self.api._widget(name)
         if not widget.isVisible():
             self.call('control',name=name,verb='reveal')
-            self.wait(.4)
+            QTest.qWait(25)
+        if self.encoder is None:
+            return self.call('control',name=name,verb=verb,value=value)
         if isinstance(widget,QTabWidget):
             self.move(widget.tabBar(),widget.tabBar().tabRect(value).center())
         else:
             self.move(widget)
+        if isinstance(widget,QComboBox) and verb=='index':
+            self.show_choices(widget,value)
         self.down = True
         self.wait(.15)
-        self.call('control',name=name,verb=verb,value=value)
-        self.down = False
+        try:
+            result = self.call('control',name=name,verb=verb,value=value)
+        finally:
+            self.down = False
         self.wait(.55)
+        return result
 
     def seek(self, frame):
         self.call('seek',frame=frame)
@@ -156,7 +208,7 @@ class Recorder:
             QTest.mousePress(canvas,Qt.LeftButton,pos=pixel(canvas,x,y).toPoint())
             for i in range(1,16):
                 pos = pixel(canvas,x+dx*i/15,y+dy*i/15).toPoint()
-                self.pointer = canvas.mapTo(self.w,pos)
+                self.pointer = self.offset(self.w)+canvas.mapTo(self.w,pos)
                 QTest.mouseMove(canvas,pos)
                 self.wait(.04)
             QTest.mouseRelease(canvas,Qt.LeftButton,pos=pos)
@@ -173,13 +225,19 @@ def main():
     source.add_argument('--annotation', type=Path)
     source.add_argument('--model', type=Path)
     source.add_argument('--replay', type=Path)
-    parser.add_argument('--output',type=Path,required=True)
+    source.add_argument('--steps', type=Path)
+    parser.add_argument('--output',type=Path,help='New MP4. Omit with --steps for execution only.')
     args = parser.parse_args()
-    if not args.replay and not (args.video and (args.annotation or args.model)):
-        parser.error('Use --replay or --video with --model or --annotation.')
-    if args.output.exists() or not shutil.which('ffmpeg'):
-        parser.error('Install FFmpeg and choose a new MP4 path.')
-    args.output.parent.mkdir(exist_ok=True,parents=True)
+    if not args.steps and not args.replay and not (args.video and (args.annotation or args.model)):
+        parser.error('Use --steps, --replay or --video with --model or --annotation.')
+    if not args.steps and not args.output:
+        parser.error('Choose an MP4 output with --output.')
+    if not all(shutil.which(k) for k in ('ffprobe','ffmpeg')):
+        parser.error('Install FFmpeg and FFprobe.')
+    if args.output:
+        if args.output.exists():
+            parser.error('Choose a new MP4 path.')
+        args.output.parent.mkdir(exist_ok=True,parents=True)
     with tempfile.TemporaryDirectory() as scratch:
         config.SETTINGS_INI_PATH = Path(scratch)/'settings.ini'
         source = (ROOT/'settings.windows.ini').read_text(encoding='utf-8-sig')
@@ -190,6 +248,7 @@ def main():
             source = source.replace('runtime/bin/'+program+'.exe',Path(shutil.which(program)).as_posix())
         config.SETTINGS_INI_PATH.write_text(source,encoding='utf-8')
         app = QApplication([])
+        app.setStyle('Fusion')
         QFontDatabase.addApplicationFont('C:/Windows/Fonts/msyh.ttc')
         app.setFont(QFont('Microsoft YaHei',9))
         install(app,'zh_CN')
@@ -201,7 +260,10 @@ def main():
         QTest.qWait(300)
         rec = Recorder(w,args.output)
         try:
-            if args.replay:
+            if args.steps:
+                from steps import run_steps
+                run_steps(rec,args.steps)
+            elif args.replay:
                 rec.say('只读回放   ·   左侧为操作前，右侧为操作后')
                 dialog = open_replay(w,['--replay',str(args.replay.resolve()),'--replay-play'])
                 rec.wait(90,lambda:dialog.worker is None)

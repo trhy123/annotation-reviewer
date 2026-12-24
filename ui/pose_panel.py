@@ -296,30 +296,30 @@ class PosePanel(PoseEditMixin, QWidget):
             dialog.setWindowTitle(tr('Import annotations'))
             grid = QGridLayout(dialog)
             grid.setColumnStretch(1, 1)
-            grid.addWidget(QLabel(tr('Source file')), 0, 0)
+            grid.addWidget(QLabel(tr('Source file:')), 0, 0, alignment=Qt.AlignLeft)
             self.source = QLineEdit()
             self.source.setPlaceholderText(tr('Select a Tracker file, 000000.npz, predictions.csv or SLP'))
             self.pick_source = CompactTextButton(tr('Select'))
             self.pick_source.clicked.connect(self.choose_source)
             grid.addWidget(self.source, 0, 1)
             grid.addWidget(self.pick_source, 0, 2)
-            grid.addWidget(QLabel(tr('Source type')), 1, 0)
+            grid.addWidget(QLabel(tr('Source type:')), 1, 0, alignment=Qt.AlignLeft)
             self.import_format = QComboBox()
             self.import_format.add_translated_item(tr('Tracker project or table (.trk, .csv, .txt, .tsv)'), 'tracker')
             self.import_format.add_translated_item(tr('SLEAP project (.slp)'), 'slp')
-            self.import_format.add_translated_item(tr('Pose CSV (frame0, head, thorax, abdomen)'), 'csv')
+            self.import_format.add_translated_item(tr('Pose CSV (frame0, box, keypoints)'), 'csv')
             self.import_format.add_translated_item(tr('Pose NPZ sequence (000000.npz)'), 'npz')
             self.import_format.setToolTip(tr('Detected from the source. Select another format to override.'))
             self.detect_format = CompactTextButton(tr('Detect again'))
             self.detect_format.clicked.connect(self.detect_source)
             grid.addWidget(self.import_format, 1, 1)
             grid.addWidget(self.detect_format, 1, 2)
-            self.output_label = QLabel(tr('New SQLite file'))
+            self.output_label = QLabel(tr('Convert to annotation (.sqlite):'))
             self.output = QLineEdit()
             self.output.setPlaceholderText(tr('Create a new result'))
             self.pick_output = CompactTextButton(tr('Save as'))
             self.pick_output.clicked.connect(self.choose_output)
-            grid.addWidget(self.output_label, 2, 0)
+            grid.addWidget(self.output_label, 2, 0, alignment=Qt.AlignLeft)
             grid.addWidget(self.output, 2, 1)
             grid.addWidget(self.pick_output, 2, 2)
             self.import_hint = QLabel()
@@ -336,7 +336,7 @@ class PosePanel(PoseEditMixin, QWidget):
             self.source.textChanged.connect(self.source_changed)
             self.import_format.currentIndexChanged.connect(self.import_format_changed)
             self.import_format_changed()
-            dialog.resize(570, dialog.sizeHint().height())
+            dialog.resize(630, dialog.sizeHint().height())
         if self.convert.isEnabled():
             self.report.setText('')
             path = source or self.external_source or self.w.manual_track_path
@@ -749,6 +749,14 @@ class PosePanel(PoseEditMixin, QWidget):
                             row.update(transform(row,w.canvas.pending_box,self.box_transform(),w.session.width,w.session.height))
                         except ValueError:
                             pass
+        ctrl = getattr(w,'tracking_controller',None)
+        if not exporting and ctrl and ctrl.buffer and ctrl.points.active:
+            buf = ctrl.buffer
+            pending = buf.rows.get(w.current_frame)
+            if pending or w.current_frame in buf.deleted:
+                rows = [r for r in rows if r.get('track_id')!=buf.track_id]
+                if pending:
+                    rows.append(pending)
         return rows
 
     def display_options(self, profiles):

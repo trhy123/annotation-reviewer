@@ -1,7 +1,7 @@
 """Display the same marker symbols and styles in both marker tables."""
 
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QBrush, QColor, QFontMetrics, QPainterPath, QPen
+from PySide6.QtGui import QBrush, QColor, QPainterPath, QPen
 from PySide6.QtWidgets import QStyle, QStyleOptionViewItem
 
 from app.i18n import tr
@@ -49,8 +49,7 @@ def marker_label(key):
     return tr(DEFAULT_TYPES.get(key, (key,))[0], context='Marker')
 
 
-def origin_symbol(font):
-    return '⁜' if QFontMetrics(font).inFont('⁜') else '+'
+ORIGIN_SYMBOL = '十'
 
 
 def show_marker_symbol(item, key, kind, style):
@@ -67,7 +66,7 @@ def show_marker_symbol(item, key, kind, style):
         font = item.font()
         font.setBold(True)
         item.setFont(font)
-        symbol = origin_symbol(font)
+        symbol = ORIGIN_SYMBOL
     elif kind == 'coordinate':
         border = (style or {}).get('border')
         if border:

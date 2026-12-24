@@ -6,7 +6,7 @@ from media.video_frame_reader import OrdinalVideoCapture
 import numpy as np
 
 
-def refine_roi(model, image, box, class_name, *, device, half=False, class_names=None, region=None):
+def refine_roi(model, image, box, class_name, *, device, half=False, class_names=None, region=None, pose_target=None):
     """Return a nearby same-class box, or None to retain the manual point."""
     height, width = image.shape[:2]
     x, y, w, h = (float(box[key]) for key in ("x", "y", "w", "h"))
@@ -25,7 +25,13 @@ def refine_roi(model, image, box, class_name, *, device, half=False, class_names
     crop = image[top:bottom, left:right]
     if region and region.mask_input:
         crop = region.masked(crop, left=left, top=top)
-    results = model.predict(crop, device=device, half=half, classes=classes, conf=.25, verbose=False)
+    predict = {}
+    if pose_target:
+        # Preserve the training scale when inference is restricted to a local crop.
+        side = pose_target.get('imgsz', 0)
+        if side:
+            predict['imgsz'] = max(256,32*math.ceil(side*max(crop.shape[:2])/max(width,height)/32))
+    results = model.predict(crop, device=device, half=half, classes=classes, conf=.25, verbose=False, **predict)
     candidates = []
     for result in results:
         if result.boxes is None:
@@ -34,7 +40,7 @@ def refine_roi(model, image, box, class_name, *, device, half=False, class_names
         scores = result.boxes.conf.cpu().numpy()
         labels = result.boxes.cls.cpu().numpy()
         poses = None
-        if region and region.keypoint:
+        if pose_target or region and region.keypoint:
             from core.pose import names_for
             from inference.model_adapters import result_poses
             poses = result_poses(result, names_for(model))
@@ -59,7 +65,24 @@ def refine_roi(model, image, box, class_name, *, device, half=False, class_names
                     candidate['roi_point'] = [local[0] + left, local[1] + top]
                 if not region.group(candidate.get('roi_point', (cx, cy))):
                     continue
-            candidates.append(((not contains, distance, -float(confidence)), candidate))
+            if pose_target:
+                from core.pose import decode, encode
+                pose = decode(poses[i]) if poses is not None else {}
+                if not pose:
+                    continue
+                for node in pose['nodes'].values():
+                    if node.get('x') is not None:
+                        node['x'] += left
+                        node['y'] += top
+                candidate['pose_json'] = encode(pose)
+                candidates.append(candidate)
+            else:
+                candidates.append(((not contains, distance, -float(confidence)), candidate))
+    if pose_target:
+        from tracking.pose_tracking import choose_instance
+        return choose_instance(candidates, pose_target['previous'], pose_target['radius'],
+                               motion=pose_target.get('motion',(0.,0.)), previous_box=pose_target.get('previous_box'),
+                               keys=pose_target.get('keys'))
     return min(candidates, key=lambda item: item[0])[1] if candidates else None
 
 
@@ -120,7 +143,8 @@ def serve_roi(model, requests, emit, *, device, half=False, class_names=None):
                               if config and config.get('enabled') else None)
                     region_key = key
                 box = refine_roi(model, image, request["box"], request["class_name"], device=device,
-                                 half=half, class_names=class_names, region=region)
+                                 half=half, class_names=class_names, region=region,
+                                 pose_target=request.get('pose_target'))
                 emit("roi_result", request_id=request["request_id"], box=box,
                      device=str(getattr(model, "device", device)))
             except Exception as exc:

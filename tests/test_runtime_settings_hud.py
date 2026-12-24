@@ -230,7 +230,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             w.edit_tabs.setCurrentWidget(w.markers_tab_widget)
             symbols = [s.text for s in w.slider.symbol_layout() if s.frame == 2]
             self.assertEqual(symbols[0], '★')
-            self.assertIn(symbols[-1], ('⁜', '+'))
+            self.assertEqual(symbols[-1], '十')
             self.assertNotIn('|', symbols)
 
     def test_close_returns_to_empty_canvas_without_a_synthetic_hud(self):
