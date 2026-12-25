@@ -581,7 +581,7 @@ class OperationsMetadataMixin:
                         or key in DEFAULT_TYPES.keys() - {'origin', 'hive'}):
                     continue
                 try:
-                    value = parse_marker_value(row['kind'], source[key], 1)
+                    value = parse_marker_value(row['kind'], source[key], 1, style=row.get('style'))
                 except ValueError:
                     continue
                 if value is not None:
@@ -674,6 +674,7 @@ class OperationsMetadataMixin:
                 start, end = end, start
             events.append({"type": event_type, "start": int(start), "end": int(end),
                            **({"note": str(event["note"])} if event.get("note") else {}),
+                           **({"event_kind":"interval"} if event.get("event_kind")=="interval" else {}),
                            **({"boris": event["boris"]} if isinstance(event.get("boris"), dict) else {})})
         events.sort(
             key=lambda event: (
@@ -1128,6 +1129,8 @@ class OperationsMetadataMixin:
             record = {"type": event_type, "start": start, "end": end}
             if event.get("note"):
                 record["note"] = str(event["note"])
+            if event.get('event_kind') == 'interval':
+                record['event_kind'] = 'interval'
             if isinstance(event.get('boris'),dict):
                 record['boris'] = event['boris']
             normalized.append(record)
@@ -1145,10 +1148,10 @@ class OperationsMetadataMixin:
         from collections import Counter
         definitions = self.event_type_map()
         def changed(items, other):
-            counts = Counter((event["type"],event["start"],event["end"],event.get("note", "")) for event in other)
+            counts = Counter((event["type"],event["start"],event["end"],event.get("note", ""),event.get("event_kind")) for event in other)
             result = []
             for event in items:
-                key = event["type"],event["start"],event["end"],event.get("note", "")
+                key = event["type"],event["start"],event["end"],event.get("note", ""),event.get("event_kind")
                 if counts[key]:
                     counts[key] -= 1
                 else:
@@ -1220,7 +1223,11 @@ class OperationsMetadataMixin:
             frame_text = str(event["start"]) if event["start"] == event["end"] else f"{event['start']}-{event['end']}"
             table.setItem(1, column, QTableWidgetItem(frame_text))
             note = QTableWidgetItem(event.get("note", ""))
-            note.setToolTip(note.text() or tr("Click to pick a box or marker. Double-click to type a note."))
+            interval = (event["start"] != event["end"] or event.get("event_kind") == "interval"
+                        or event.get("boris",{}).get("kind","").startswith("State"))
+            note.setData(Qt.UserRole, tr("Interval") if interval else tr("Point"))
+            note.setToolTip('\n'.join(filter(None, (note.text(), tr("Click to pick a box or marker. Double-click to type a note."),
+                                                       tr("Right-click to set the event duration type.")))))
             table.setItem(2, column, note)
             if column >= native_count:
                 type_item.setForeground(QColor('#008B91'))
@@ -1311,6 +1318,33 @@ class OperationsMetadataMixin:
         target = int(round((float(left) + float(right)) / 2.0 - table.viewport().width() / 2.0))
         scroll.setValue(max(scroll.minimum(), min(scroll.maximum(), target)))
         self._info_event_center_key = focus_key
+
+    def event_kind_menu(self, pos):
+        from PySide6.QtWidgets import QMenu
+        table = self.info_events_table
+        item = table.itemAt(pos)
+        events = self.normalized_info_events()
+        if not item or item.row() != 2 or item.column() >= len(events):
+            return
+        col = item.column()
+        event = events[col]
+        self.end_canvas_pick()
+        menu = QMenu(self)
+        point = menu.addAction(tr('Point event'))
+        interval = menu.addAction(tr('Interval event'))
+        point.setEnabled(event['start'] == event['end'])
+        current = interval if not point.isEnabled() or event.get('event_kind') == 'interval' else point
+        current.setCheckable(True)
+        current.setChecked(True)
+        choice = menu.exec(table.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+        if choice is None or choice == current or self.normalized_info_events() != events:
+            return
+        if choice == interval:
+            event['event_kind'] = 'interval'
+        else:
+            event.pop('event_kind', None)
+        self.commit_info_events(events, note="Edit event duration type", edited_indices=(col,))
 
     def info_event_cell_clicked(self, _row: int, column: int) -> None:
         events = self.normalized_info_events()

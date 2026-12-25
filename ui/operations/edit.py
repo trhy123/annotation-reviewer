@@ -6,7 +6,7 @@ from PySide6.QtCore import QPoint, QEventLoop, QEvent, QSignalBlocker
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QAbstractItemView
+from PySide6.QtWidgets import QAbstractItemView, QStyledItemDelegate
 from PySide6.QtWidgets import QApplication
 from ui.widgets import QCheckBox
 from ui.widgets import QDialog
@@ -46,6 +46,14 @@ from ui.tables import ToggleSelectionTable
 from ui.type_settings import show_event_types
 from media.mpv import PlaybackState
 from ui.widgets import ContentSizedTabs, CyclicTriStateCheckBox, QComboBox, QLineEdit
+
+
+class EventNoteDelegate(QStyledItemDelegate):
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        label = index.data(Qt.UserRole)
+        if label:
+            option.text = ' · '.join(filter(None, (label, option.text)))
 
 
 class EventTable(ToggleSelectionTable):
@@ -142,7 +150,7 @@ class OperationsEditMixin:
         grid.addWidget(self.id_jump_btn, 1, 5)
         grid.addWidget(self.right_btn, 1, 6)
         grid.addWidget(self.down_btn, 2, 5)
-        self.operation_stash_btn = QPushButton(tr('R'))
+        self.operation_stash_btn = QPushButton(tr('O'))
         self.operation_stash_btn.setFixedSize(*quick_button_size)
         self.operation_stash_btn.clicked.connect(self.open_operation_stash)
         set_help(self.operation_stash_btn,help_message('stash.open'))
@@ -223,7 +231,9 @@ class OperationsEditMixin:
         self.box_pose_mode = QComboBox()
         for key, label in [('auto','Auto'),('move','Move'),('scale','Scale with box')]:
             self.box_pose_mode.add_translated_item(tr(label),key)
-        self.box_pose_mode.setToolTip(tr('Move the skeleton with the box or scale it when resizing.'))
+        self.box_pose_mode.add_translated_item(tr('Add / copy pose'),'add')
+        self.box_pose_mode.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.box_pose_mode.setToolTip(tr('Auto and Move translate points with the center. Scale with box also scales their offsets. Add / copy pose starts a new point set or copies one.'))
         self.box_pose_mode.currentIndexChanged.connect(self.change_pose_geometry)
         self.change_confirm_check = CyclicTriStateCheckBox(tr("Confirm"))
         self.change_confirm_check.setCheckState(Qt.CheckState.PartiallyChecked)
@@ -469,6 +479,9 @@ class OperationsEditMixin:
         self.info_event_end_btn.clicked.connect(lambda: self.set_selected_info_event_boundary("end"))
         self.info_event_delete_btn.clicked.connect(self.delete_selected_info_events)
         self.info_events_table = EventTable(3, 0)
+        self.info_events_table.setItemDelegateForRow(2, EventNoteDelegate(self.info_events_table))
+        self.info_events_table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.info_events_table.customContextMenuRequested.connect(self.event_kind_menu)
         self.info_events_table.setVerticalHeaderLabels(["Event", "Frame", "Note"])
         self.info_events_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.info_events_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectColumns)
@@ -1662,7 +1675,7 @@ class OperationsEditMixin:
             if self.pending_draw_context is None:
                 self.canvas.set_pending_box(None)
             return
-        if getattr(self,'pose_panel',None) and self.pose_panel.reference and self.edit_tabs.currentIndex()==0:
+        if getattr(self,'pose_panel',None) and self.pose_panel.reference:
             self.clear_linear_change_preview()
             self.canvas.set_pending_box(None)
             return
@@ -2176,6 +2189,11 @@ class OperationsEditMixin:
         self.sync_box_edit_modes()
 
     def change_pose_geometry(self):
+        if self.box_pose_mode.currentData()=='add':
+            with QSignalBlocker(self.box_pose_mode):
+                self.box_pose_mode.setCurrentIndex(self.box_pose_mode.findData(self.pose_panel.geometry_mode))
+            self.pose_panel.options()
+            return
         self.pose_panel.geometry_mode = self.box_pose_mode.currentData()
         self.canvas.update()
 
@@ -2470,6 +2488,8 @@ class OperationsEditMixin:
     def set_change_edit_active(self, active: bool) -> None:
         if not active and self.finalize_continuous_change() is False:
             return False
+        if not active and hasattr(self,'pose_panel'):
+            self.pose_panel.pending_template = None
         mode = str(self.change_mode_combo.currentData() or "xy")
         checks = {
             "xy": self.change_xy_check,
@@ -2872,7 +2892,7 @@ class OperationsEditMixin:
 
     def command_apply_change(self) -> bool:
         pose = self.pose_panel
-        if pose.reference and self.edit_tabs.currentIndex()==0 and not self.change_draw_check.isChecked():
+        if pose.reference and not self.change_draw_check.isChecked():
             tid = self.trajectory_target_id()
             try:
                 row = pose.selection(tid) if tid is not None else None

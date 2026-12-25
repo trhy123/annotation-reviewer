@@ -78,6 +78,24 @@ You can also enter characters and short labels such as `+`, `×`, `★`, `H`, or
 3. Add a Direction field for the platform and pick from its left end (100, 200) to its right end (300, 200). This vector can serve as a bearing reference. Check `direction_status`. To orient the entire measurement system along the platform, place this vector in +X.
 4. Move Origin, observe the change in global coordinates, then undo. Pairwise distances in one frame should stay constant under the same calibration.
 
+### 11.3.3 Measurements and typed markers
+
+Add a field in Markers → Types and choose a key, name and input type. Select its value cell and click Set. Each field stores one observation. Add separate fields for several measurements. Double-click the value cell to edit or clear it.
+
+| Type | Input and result |
+| --- | --- |
+| Polyline | Click the start and end or drag the first segment. Click to append vertices. Apply or right-click to finish and read total length |
+| Polygon | Place at least three non-collinear vertices in boundary order. Apply or right-click to close and read perimeter and area. Avoid self-intersections |
+| Angle | Click A, B, C with B as the vertex. Alternatively drag from A to B and click C. The third point completes an angle between 0° and 180° |
+| Oriented angle | Use the same points. The shortest turn from BA to BC is positive counterclockwise and negative clockwise. Swap A and C to reverse it |
+| Number | Double-click Style to set a unit. Enter a finite number. The unit is descriptive |
+| Choice | Double-click Style to enter one option per line. Choose a value from the list |
+| Timestamp | Enter `13:05:20.250` or `2026-12-25T13:05:20+08:00`. Use Frame for navigation |
+
+Direction uses two ordered endpoints and reports a heading relative to image right. Dragging also works. If A is right of B and C below B, Angle gives 90° and Oriented angle gives −90°. Measuring an angle leaves the axes unchanged.
+
+Geometry appears on its source frame in Markers. Esc cancels a draft. Double-click the value to enter coordinates such as `10,10; 16,18 (Frame=5)`. The marker stores image vertices and a frame number. The table shows pixel measurements. Hover for coordinates and, with a valid committed planar calibration, measurements in cm or cm². Straight segments join mapped vertices. Sample long edges more densely when local scale varies. Angles use image coordinates.
+
 ## 11.4 Standard Procedure
 
 1. **Correct key subjects' annotations.** Review the sequence, confirm the hornet and honeybee identities, and fix missing or duplicate boxes and ID switches before recording role IDs.
@@ -135,6 +153,10 @@ Click an event’s **Note** cell, then pick a box or coordinate marker in the im
 Click an event column to select it; clicking it again clears that selection without navigating. Ctrl/Shift support multiple selections. Change the type dropdown to update selected events, or navigate to a boundary frame and use Start/End. Use F2 to edit a table cell directly. With multiple events selected, boundary or type changes may affect all selected events; verify selection before proceeding.
 
 Each event occupies one table column. Columns share a width; resizing any column resizes them all. events containing the current frame are bold. Selected cells have a yellow background and the selected event(s) are centered; moving the timeline does not recenter away from a selection. Esc or a click on a column/row header clears selection. Double-click to jump to the nearest frame within the interval. Selected events' timeline strips have a thin contrast outline. The horizontal scrollbar stays visible, and the mouse wheel scrolls horizontally. Type Priority determines strip layering. Delete removes selected event records, not trajectory boxes or the original video. Event edits record changed interval(s) in History → Frames and the new type or old → new type in Details; unchanged events are excluded from this summary.
+
+**Points and intervals**　The Note prefix defaults to Point on one frame and Interval over multiple frames. Both endpoints are inclusive. Right-click Note to mark a single frame as an interval if a short state fell within that frame. Select Point event to clear the exception. Shorten a multi-frame interval before assigning Point. Matched BORIS states and paired endpoints retain interval semantics even on one frame.
+
+**ID notes**　Click a Note cell and then a box or coordinate marker. Repeat to append another ID or marker name. Double-click to enter text such as `ID 3 ID 7`. F2 edits only the note. The prefix stays separate. Check text references after a merge or ID change because they do not automatically follow renumbering.
 
 ### 11.6.3 BORIS references and event type matching
 

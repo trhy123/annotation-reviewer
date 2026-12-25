@@ -326,6 +326,10 @@ class OperationsTrajectoryMixin:
                         for name,label in pose.labels(template).items():
                             panel.pose_ref.addItem(label,name)
         available = panel.pose_ref.count()>1
+        self.box_pose_mode.setEnabled(True)
+        for i in range(self.box_pose_mode.count()):
+            item = self.box_pose_mode.model().item(i)
+            item.setEnabled(self.box_pose_mode.itemData(i)=='add' or not available or pose.curve_scope=='whole')
         if not available:
             pose.reference,pose.curve_scope = None,'whole'
             with QSignalBlocker(panel.pose_scope):
@@ -339,7 +343,6 @@ class OperationsTrajectoryMixin:
             panel.pose_ref.model().item(0).setEnabled(pose.curve_scope!='point')
         panel.pose_scope.setEnabled(True)
         panel.pose_ref.setEnabled(pose.curve_scope!='box')
-        self.box_pose_mode.setEnabled(pose.curve_scope=='whole')
         panel.pose_ref.setToolTip(panel.pose_ref.currentText())
 
     def change_pose_trajectory(self):
@@ -352,10 +355,11 @@ class OperationsTrajectoryMixin:
         pose = self.pose_panel
         pose.reference,pose.curve_scope = ref,scope
         if pose.isVisible():
-            pose.move.setChecked(bool(ref and scope=='whole'))
-        if ref and pose.node.findData(ref)>=0:
+            with QSignalBlocker(pose.move):
+                pose.move.setChecked(bool(ref and scope=='whole'))
+        if pose.node.count():
             with QSignalBlocker(pose.node):
-                pose.node.setCurrentIndex(pose.node.findData(ref))
+                pose.node.setCurrentIndex(pose.node.findData(ref) if ref else -1)
             pose.describe()
         self.update_pose_trajectory()
         pose.sync_reference_fields(self.current_active_row())

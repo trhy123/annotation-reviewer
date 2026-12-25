@@ -186,6 +186,29 @@ class PoseActionTests(unittest.TestCase):
             self.assertEqual(describe(check)['check_state'], state)
             self.assertEqual(w.edit_confirmation_required('change_position'), value)
 
+    def test_box_add_pose_without_pose_rows(self):
+        w=self.w
+        w.show()
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentIndex(0)
+        w.id_edit.setText('99')
+        self.app.processEvents()
+        self.assertTrue(w.box_pose_mode.isEnabled())
+        w.box_pose_mode.setCurrentIndex(w.box_pose_mode.findData('add'))
+        d=w.pose_panel.edit_options
+        self.assertTrue(d.isVisible())
+        self.assertEqual(w.box_pose_mode.currentData(),'auto')
+        d.names.setEditText('base, l, r, tail')
+        d.ok.click()
+        self.assertEqual(w.pose_panel.pending_template[:2],(99,5))
+        w.session.working_df['pose_json']=''
+        saved=w.operation_input_history.values('position')
+        self.assertEqual(saved['pose']['geometry_mode'],'auto')
+        self.assertTrue(w.apply_change_btn.isChecked())
+        self.assertEqual(w.change_mode_combo.currentData(),'draw_change')
+        w.set_change_edit_active(False)
+        self.assertIsNone(w.pose_panel.pending_template)
+
     def test_draw_for_new_pose_uses_typed_id_and_one_shot_template(self):
         w,s = self.w,self.w.session
         s.base_df = pd.DataFrame([record(5)])

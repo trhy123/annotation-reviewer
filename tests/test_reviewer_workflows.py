@@ -153,6 +153,12 @@ class WorkflowTests(unittest.TestCase):
             index = next(i for i,e in enumerate(result['events']) if e.get('note') == 'test')
             result = self.change('events', kind='update', index=index, end=6)
             self.assertEqual(result['events'][index]['end'], 6)
+            with self.assertRaises(ValueError):
+                self.change('events',kind='update',index=index,event_kind='point')
+            result=self.change('events',kind='update',index=index,end=3,event_kind='interval')
+            self.assertEqual(result['events'][index]['event_kind'],'interval')
+            result=self.change('events',kind='update',index=index,event_kind='auto')
+            self.assertNotIn('event_kind',result['events'][index])
             self.assertTrue(self.change('events', kind='delete', index=index)['changed'])
             self.change('scale', kind='begin')
             try:

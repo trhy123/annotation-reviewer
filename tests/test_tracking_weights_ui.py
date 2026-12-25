@@ -44,7 +44,7 @@ class WeightGuiTests(unittest.TestCase):
 
     def test_command_panel_height_stays_fixed_across_pages_and_window_resizes(self):
         w = self.w
-        self.assertEqual(w.operation_stash_btn.text(),'R')
+        self.assertEqual(w.operation_stash_btn.text(),'O')
         fixed_height = w.command_mode_tabs.height()
         self.assertEqual(fixed_height,DEFAULT_COMMAND_PANEL_HEIGHT)
         self.assertEqual(w.command_mode_tabs.minimumHeight(),fixed_height)

@@ -79,6 +79,39 @@ class MarkerTests(unittest.TestCase):
         self.assertFalse(values)
         self.assertIn('90°', message)
 
+    def test_measurements_and_fields(self):
+        from core.markers import parse_marker_value, marker_text, measure_geometry
+        for kind, raw, result in [
+            ('polyline','0,0; 3,4',(5,)), ('polygon','0,0;3,0;0,4',(12,6)),
+            ('angle','2,0;0,0;0,2',(90,)), ('oriented_angle','2,0;0,0;0,2',(-90,)),
+            ('oriented_angle','2,0;0,0;0,-2',(90,))]:
+            v=parse_marker_value(kind,raw,4)
+            self.assertEqual(measure_geometry(kind,v['points']),result)
+            self.assertEqual(parse_marker_value(kind,marker_text(v),2),v)
+        self.assertEqual(parse_marker_value('number','0',4),0)
+        self.assertEqual(parse_marker_value('choice','A',4,style={'choices':['A','B']}),'A')
+        self.assertEqual(parse_marker_value('timestamp','12:43:00',4),'12:43:00')
+        for kind,raw in [('number','nan'),('angle','0,0;0,0;1,0'),('choice','Z'),('timestamp','44:30:11'),
+                         ('polyline','0,0'),('polygon','0,0;3,0;0,0')]:
+            with self.assertRaises(ValueError):
+                parse_marker_value(kind,raw,4,style={'choices':['A','B']})
+
+    def test_geometry_pick_and_scale(self):
+        w=self.w
+        w.session.scale_calibration=2.
+        w.marker_types.append(dict(key='road', kind='polyline', enabled=True, name='Road', style={}))
+        w.update_marker_table()
+        self.select_marker('road')
+        w.marker_set_btn.click()
+        w.accept_canvas_pick(10,10)
+        w.accept_canvas_pick(16,18)
+        w.marker_set_btn.click()
+        v=marker_value(w.session,'road')
+        self.assertEqual(v['points'],[[10,10],[16,18]])
+        item=w.marker_table.item(0,w._marker_columns.index('road'))
+        self.assertIn('10.00 px', item.text())
+        self.assertIn('5.00 cm', item.toolTip())
+
     def test_custom_direction_style_and_pick(self):
         from core.markers import parse_marker_value, marker_text
         from ui.marker_types import MarkerStyleDialog

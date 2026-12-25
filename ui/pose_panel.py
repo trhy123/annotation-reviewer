@@ -344,7 +344,7 @@ class PosePanel(PoseEditMixin, QWidget):
             self.detect_format.clicked.connect(self.detect_source)
             grid.addWidget(self.import_format, 1, 1)
             grid.addWidget(self.detect_format, 1, 2)
-            self.output_label = QLabel(tr('Convert to annotation (.sqlite):'))
+            self.output_label = QLabel(tr('SQLite file:'))
             self.output = QLineEdit()
             self.output.setPlaceholderText(tr('Create a new result'))
             self.pick_output = CompactTextButton(tr('Save as'))
@@ -650,6 +650,7 @@ class PosePanel(PoseEditMixin, QWidget):
     def sync_nodes(self,*_):
         row = self.current()
         old = self.node.currentData()
+        cleared = self.node.count()>0 and self.node.currentIndex()<0
         block = QSignalBlocker(self.node)
         self.node.clear()
         self.point_roles = {}
@@ -659,7 +660,7 @@ class PosePanel(PoseEditMixin, QWidget):
             self.ensure_styles(self.point_roles.values())
             for key, label in self.labels(pose).items():
                 self.node.addItem(label, key)
-            self.node.setCurrentIndex(max(0, self.node.findData(self.reference or old)))
+            self.node.setCurrentIndex(-1 if cleared and not self.reference else max(0, self.node.findData(self.reference or old)))
         block.unblock()
         self.describe()
 
@@ -784,7 +785,7 @@ class PosePanel(PoseEditMixin, QWidget):
         if event.button()!=Qt.LeftButton:
             return False
         box_page = w.edit_tabs.currentIndex()==0 and w.edit_tabs.isVisible()
-        if (not (self.isVisible() or box_page) or 'pose_json' not in w.session.working_df
+        if (not w.edit_tabs.isVisible() or 'pose_json' not in w.session.working_df
                 or w.playback_is_running() or self.previewing() or obj.draw_mode
                 or not obj.overlay_display_enabled or obj.marker_pick_active or obj.allow_outside_click
                 or w.tracking_controller.curve_preview is not None):
@@ -801,25 +802,31 @@ class PosePanel(PoseEditMixin, QWidget):
         if event.type()==QEvent.MouseButtonRelease:
             if self.drag is None:
                 return False
-            frame,uid,name,start,action,revision = self.drag
+            frame,uid,name,start,action,revision,repeat = self.drag
             self.drag = self.drag_xy = None
             obj.update()
-            if (action and frame==w.current_frame and uid==w.active_uid and
-                    (start is None or (start-event.position()).manhattanLength()>3)):
+            if frame!=w.current_frame or uid!=w.active_uid:
+                return True
+            moved = start is None or (start-event.position()).manhattanLength()>3
+            if repeat and not moved:
+                row=w.session.row_by_uid(uid)
+                if row is not None:
+                    self.pick_reference(row)
+            elif action and moved:
                 if self.submit(uid,name,action,revision,x=target[0],y=target[1]) and not self.advance_points:
                     self.sync_reference_fields(w.session.row_by_uid(uid))
             return True
         if event.modifiers():
             return False
         self.drag_xy = None
-        editing = self.edit.isChecked() if self.isVisible() else w.apply_change_btn.isChecked()
+        editing = self.edit.isChecked() if self.isVisible() else box_page and w.apply_change_btn.isChecked()
         current = self.current() if self.isVisible() else w.current_active_row()
         name = self.node.currentData() if self.isVisible() else self.reference
         # A missing point has no hit area. Keep click-to-place for this case and sequential input.
         if editing and current is not None and name:
             nodes = decode(current.get('pose_json')).get('nodes',{})
             if name in nodes and (self.advance_points or nodes[name]['x'] is None):
-                self.drag = (w.current_frame,str(current['_review_uid']),name,None,'place',w.reviewer_api.revision())
+                self.drag = (w.current_frame,str(current['_review_uid']),name,None,'place',w.reviewer_api.revision(),False)
                 return True
         hits = []
         if self.points.isChecked():
@@ -835,11 +842,14 @@ class PosePanel(PoseEditMixin, QWidget):
             _,row,name = hit
             whole = (self.move.isChecked() if self.isVisible() else
                      self.curve_scope=='whole' and self.reference==name and w.active_uid==str(row['_review_uid']))
+            repeat = self.reference==name and w.active_uid==str(row['_review_uid']) and len(w.selected_track_ids)<=1
             self.pick_reference(row,name,whole)
             action = ('move' if whole else 'place') if editing else None
-            self.drag = (w.current_frame,str(row['_review_uid']),name,event.position(),action,w.reviewer_api.revision())
+            self.drag = (w.current_frame,str(row['_review_uid']),name,event.position(),action,w.reviewer_api.revision(),repeat)
             return True
         if obj.hit_pending_handle(event.position().toPoint()) is not None:
+            return False
+        if not (self.isVisible() or box_page or w.edit_tabs.currentWidget() is w.trajectory_panel):
             return False
         boxes = w.session.hit_test(w.current_frame,*target)
         if boxes:
@@ -871,7 +881,7 @@ class PosePanel(PoseEditMixin, QWidget):
                 return rows
             if self.drag and self.drag_xy:
                 from core.pose import edit_point
-                frame,uid,name,_,action,_ = self.drag
+                frame,uid,name,_,action,_,_ = self.drag
                 for row in rows:
                     if frame==w.current_frame and uid==row.get('_review_uid'):
                         try:
@@ -945,9 +955,15 @@ class PosePanel(PoseEditMixin, QWidget):
             pose_overlay.draw_pose(painter, pose, row.get('pose_review'), lambda x,y: pixel(w.canvas,x,y), options)
             if exporting:
                 continue
-            if (self.reference and self.points.isChecked() and w.active_uid==str(row.get('_review_uid'))
-                    and w.edit_tabs.isVisible() and (self.isVisible() or w.edit_tabs.currentIndex()==0)):
-                pt = point(pose,self.reference)
+            tracking = w.tracking_controller.points
+            selected = None
+            if w.edit_tabs.isVisible() and w.active_uid==str(row.get('_review_uid')):
+                selected = self.reference
+            elif tracking.active and tracking.clicked_point and not tracking.c.running:
+                if tracking.clicked_point == (w.current_frame,row.get('track_id'),tracking.key):
+                    selected = tracking.key
+            if selected and self.points.isChecked():
+                pt = point(pose,selected)
                 if pt:
                     painter.setBrush(Qt.NoBrush)
                     painter.setPen(QPen(QColor('#ffd65b'),2))

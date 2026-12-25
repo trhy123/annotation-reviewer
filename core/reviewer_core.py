@@ -1024,6 +1024,7 @@ class AnnotationSession:
                 "start": int(safe_int(event.get("start"), 1) or 1),
                 "end": int(safe_int(event.get("end"), 1) or 1),
                 **({"note": str(event["note"])} if event.get("note") else {}),
+                **({"event_kind": "interval"} if event.get("event_kind") == "interval" else {}),
                 **({"boris": event["boris"]} if isinstance(event.get("boris"), dict) else {}),
             }
             for event in list(raw_events or [])
@@ -1721,6 +1722,7 @@ class AnnotationSession:
                     start, end = end, start
                 events.append({"type": event_type, "start": int(start), "end": int(end),
                                **({"note": str(event["note"])} if event.get("note") else {}),
+                               **({"event_kind": "interval"} if event.get("event_kind") == "interval" else {}),
                                **({"boris": event["boris"]} if isinstance(event.get("boris"), dict) else {})})
             self.working_info_events = events
             return out

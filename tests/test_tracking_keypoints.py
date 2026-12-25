@@ -151,6 +151,15 @@ class TestTrackingPointPanel(unittest.TestCase):
         self.assertEqual((row['x'],row['y'],row['w'],row['h']),(70,55,30,20))
         self.assertEqual(point(decode(row['pose_json']),'tail'),(160,80))
 
+    def test_clearing_point_does_not_lock_or_change_an_id(self):
+        pt=self.prepare(4)
+        self.panel.point_name.setCurrentIndex(-1)
+        self.panel.point_lock.click()
+        self.assertIsNone(pt.key)
+        self.assertFalse(self.panel.point_table.selectedIndexes())
+        self.assertEqual(self.panel.track_id.text(),'21')
+        self.assertIsNone(self.controller.buffer)
+
     def test_partial_mark_preserves_previous_frame_templates(self):
         pt=self.prepare(3)
         pt.mark((40,40))

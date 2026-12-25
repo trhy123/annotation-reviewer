@@ -5,7 +5,7 @@ from PySide6.QtGui import QBrush, QColor, QPainterPath, QPen
 from PySide6.QtWidgets import QStyle, QStyleOptionViewItem
 
 from app.i18n import tr
-from core.markers import DEFAULT_TYPES, analysis_boundary, clean_marker_style
+from core.markers import DEFAULT_TYPES, GEOMETRY_KINDS, analysis_boundary, clean_marker_style
 from rendering.marker_symbols import SYMBOLS, marker_path
 from ui.tables import ClipNoEllipsisDelegate
 
@@ -90,6 +90,14 @@ def show_marker_symbol(item, key, kind, style):
         symbol = {'arrow': '◀', 'circle': '●', 'square': '■', 'none': ''}[style['start']] + '━' + {
             'arrow': '▶', 'circle': '●', 'square': '■', 'none': ''}[style['end']]
         color, outline = QColor(style['fill']), QColor(style['border'])
+    elif kind in GEOMETRY_KINDS:
+        symbol = tr(GEOMETRY_KINDS[kind])
+    elif kind == 'number':
+        symbol = (style or {}).get('unit','') or tr('Unit')
+    elif kind == 'choice':
+        symbol = ' | '.join((style or {}).get('choices',[])) or tr('Choices')
+    elif kind == 'timestamp':
+        symbol = 'HH:MM:SS'
     elif kind == 'box_id':
         style = clean_marker_style(kind, style or {})
         rgb = style.get('color')

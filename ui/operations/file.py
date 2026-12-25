@@ -1063,6 +1063,9 @@ class OperationsFileMixin:
         return index
 
     def confirm_boutlist_update(self, path, row, reason, changes):
+        if not changes:
+            QMessageBox.information(self,tr('No changes'),tr('CSV line {line} · No changes',line=row+2))
+            return True
         dialog = QDialog(self)
         dialog.setWindowTitle(tr('Update boutlist?'))
         layout = QVBoxLayout(dialog)
@@ -1078,7 +1081,7 @@ class OperationsFileMixin:
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
         area = self.screen().availableGeometry()
-        dialog.resize(min(720, int(area.width() * .9)), min(480, int(area.height() * .8)))
+        dialog.resize(min(720, int(area.width() * .9)), min(240, int(area.height() * .8)))
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         dialog.deleteLater()
         return accepted
@@ -1203,14 +1206,13 @@ class OperationsFileMixin:
             if not equal:
                 updates[key] = new_value
         if not updates:
-            message = "No boutlist fields changed."
+            message = tr("CSV line {line} · No changes", line=row_idx+2)
             if ('annotation_file' in fields and getattr(self, 'selected_boutlist_row_snapshot', None)
                     and not saved_review and not sync_review_points):
-                return self.confirm_boutlist_update(path, row_idx, reason,
-                    f"{mapping['annotation_file']}: {fields['annotation_file']}\n{tr(message)}")
-            self.statusBar().showMessage(tr(message), 4000)
+                return self.confirm_boutlist_update(path, row_idx, reason, '')
+            self.statusBar().showMessage(message, 4000)
             if notify_no_changes:
-                QMessageBox.information(self, tr("No changes"), tr(message))
+                QMessageBox.information(self, tr("No changes"), message)
             return True
         lines = "\n".join(
             f"{mapping[key]} ({key}): {boutlist_display_value(key, table.at[row_idx, key])} -> "

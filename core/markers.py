@@ -23,7 +23,9 @@ DEFAULT_TYPES = {
 }
 AXIS_KEYS = ('x_positive', 'y_positive')
 LOCKED_MARKERS = ('origin', *AXIS_KEYS)
-MARKER_KINDS = {'direction': 'Direction', 'frame': 'Frame', 'coordinate': 'Coordinate', 'box_id': 'Box ID', 'text': 'Text'}
+GEOMETRY_KINDS = {'polyline': 'Polyline', 'polygon': 'Polygon', 'angle': 'Angle', 'oriented_angle': 'Oriented angle'}
+MARKER_KINDS = {'direction': 'Direction', 'frame': 'Frame', 'coordinate': 'Coordinate', 'box_id': 'Box ID',
+                'text': 'Text', **GEOMETRY_KINDS, 'number': 'Number', 'choice': 'Choice', 'timestamp': 'Timestamp'}
 HIVE_REFERENCE = '${origin}'
 _ANALYSIS_MARKER = re.compile(r'analysis_(start|end)_frame(?:_([2-9]|[1-9][0-9]+))?')
 _REFERENCE = re.compile(r'\$\{([A-Za-z][A-Za-z0-9_]*)\}')
@@ -81,6 +83,13 @@ def default_marker_types():
 
 
 def clean_marker_style(kind, style):
+    if kind == 'number':
+        return {'unit': str(style.get('unit','')).strip()}
+    if kind == 'choice':
+        options = style.get('choices', [])
+        if not isinstance(options, list):
+            raise ValueError('Enter a list of choices.')
+        return {'choices': list(dict.fromkeys(str(v).strip() for v in options if str(v).strip()))}
     if kind == 'direction':
         defaults = dict(start='none', end='arrow', size=14., outline=2., fill='#ffe600', border='#000000')
         style = {key: style.get(key, value) for key, value in defaults.items()}
@@ -126,7 +135,13 @@ def marker_value(session, key, values=None, *, kind=None):
     if key in values:
         value = values[key]
         # Retyping keeps the stored value. An incompatible value is empty in the new editor.
-        if kind == 'coordinate' and not (isinstance(value, dict) or reference_key(value)):
+        if kind in GEOMETRY_KINDS and not (isinstance(value,dict) and value.get('kind') == kind and value.get('points')):
+            return None
+        if kind == 'number' and type(value) not in (float, int):
+            return None
+        if kind in ('choice','timestamp') and not isinstance(value,str):
+            return None
+        if kind == 'coordinate' and not ((isinstance(value, dict) and {'x','y'} <= value.keys()) or reference_key(value)):
             return None
         if kind == 'direction' and not (isinstance(value, dict) and value.get('direction_px')):
             return None
@@ -178,11 +193,76 @@ def marker_coordinate(session, key, values=None):
     return None
 
 
-def parse_marker_value(kind, text, frame):
+def measure_geometry(kind, points):
+    """Coordinates use image axes. Positive turns are counterclockwise on screen."""
+    if kind in ('angle','oriented_angle'):
+        if len(points) != 3 or points[0] == points[1] or points[2] == points[1]:
+            raise ValueError('An angle requires two nonzero arms.')
+        a, (x,y), c = points
+        ax,ay = a[0]-x,a[1]-y
+        cx,cy = c[0]-x,c[1]-y
+        turn = math.degrees(math.atan2(ay*cx-ax*cy, ax*cx+ay*cy))
+        return (abs(turn) if kind == 'angle' else turn,)
+    if len(points) < 2 or any(a==b for a,b in zip(points,points[1:])):
+        raise ValueError('Choose at least two distinct vertices.')
+    length = sum(math.dist(a,b) for a,b in zip(points,points[1:]))
+    if kind == 'polygon':
+        area = abs(sum(x*v-y*u for (x,y),(u,v) in zip(points,points[1:]+points[:1]))) / 2
+        if not area:
+            raise ValueError('The polygon has no area.')
+        return length + math.dist(points[0],points[-1]), area
+    return (length,)
+
+
+def parse_marker_value(kind, text, frame, *, style=None):
     if not isinstance(text, dict):
         text = str(text if text is not None else '').strip()
         if not text:
             return None
+    if kind == 'number':
+        try:
+            value = float(text)
+        except (TypeError,ValueError):
+            value = math.nan
+        if not math.isfinite(value):
+            raise ValueError('Enter a finite number.')
+        return value
+    if kind == 'choice':
+        if text not in (style or {}).get('choices',[]):
+            raise ValueError('Select a configured choice.')
+        return text
+    if kind == 'timestamp':
+        from datetime import datetime, time
+        try:
+            if len(text) > 10 and text[4:5] == '-':
+                datetime.fromisoformat(text)
+            else:
+                time.fromisoformat(text)
+            if ':' not in text:
+                raise ValueError
+        except (ValueError,TypeError):
+            raise ValueError('Use HH:MM:SS or an ISO date and time.') from None
+        return text
+    if kind in GEOMETRY_KINDS:
+        try:
+            if isinstance(text,dict):
+                vertices = text['points']
+                frame = text.get('frame',frame)
+            else:
+                match = re.search(r'\s*\(Frame=(\d+)\)$',text,re.I)
+                if match:
+                    frame = match[1]
+                    text = text[:match.start()]
+                vertices = [p.split(',') for p in text.split(';')]
+            points = [[float(x),float(y)] for x,y in vertices]
+            if int(frame)<1 or not all(math.isfinite(v) for p in points for v in p):
+                raise ValueError
+        except (KeyError,ValueError,TypeError):
+            raise ValueError('Use x1,y1; x2,y2; … (Frame=n).') from None
+        if kind == 'polygon' and points and points[-1] == points[0]:
+            points.pop()
+        measure_geometry(kind,points)
+        return dict(kind=kind,points=points,frame=int(frame))
     if kind == 'direction':
         if isinstance(text, dict):
             text = marker_text(text)
@@ -223,6 +303,9 @@ def parse_marker_value(kind, text, frame):
 
 def marker_text(value):
     if isinstance(value, dict):
+        if value.get('kind') in GEOMETRY_KINDS:
+            text = '; '.join(f'{x}, {y}' for x,y in value['points'])
+            return f"{text} (Frame={value['frame']})"
         if value.get('kind') == 'direction':
             u, v = value['direction_px']
             return f"{value['x']}, {value['y']} -- {u}, {v} (Frame={value['frame']})"

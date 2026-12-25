@@ -7,14 +7,14 @@ from PySide6.QtGui import QBrush, QColor, QPen
 from PySide6.QtCore import QObject, QEvent, QPointF, QSignalBlocker, Qt
 
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFormLayout, QHeaderView, QHBoxLayout, QSizePolicy,
+    QAbstractItemView, QComboBox, QFormLayout, QHeaderView, QHBoxLayout, QSizePolicy,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from app.i18n import tr
 from core.markers import (
     AXIS_KEYS, DEFAULT_TYPES, FRAME_MARKERS, analysis_boundary, analysis_boundary_key, default_marker_kind,
-    clean_marker_style, marker_coordinate,
+    clean_marker_style, marker_coordinate, GEOMETRY_KINDS, measure_geometry,
     marker_text, marker_value, parse_marker_value, reference_key,
     validate_marker_reference, with_origin,
 )
@@ -177,17 +177,24 @@ class OperationsMarkersMixin:
                     item.setToolTip(marker_text(value) or tr('Select Set to pick two points. Double-click to edit the endpoints.'))
                     show_marker_symbol(table.item(1, col), key, row['kind'], row.get('style'))
                     continue
+                if row['kind'] in GEOMETRY_KINDS and value:
+                    text, tip = self.geometry_measurement(value)
+                    item.setText(text)
+                    item.setToolTip(tip)
+                    show_marker_symbol(table.item(1,col),key,row['kind'],row.get('style'))
+                    continue
                 item.setText(marker_text(value))
                 item.setToolTip(marker_text(marker_coordinate(self.session, key)) if row['kind'] == 'coordinate' and reference_key(value)
                                 else item.text())
                 show_marker_symbol(table.item(1, col), key, row['kind'], row.get('style'))
             if columns_changed:
                 table.resizeColumnsToContents()
-            if self.canvas_pick and self.canvas_pick[0] == 'direction':
+            if self.canvas_pick and self.canvas_pick[0] in ('direction','geometry'):
                 self.paint_pick_cell(True)
         picking = self.picking_marker_key is not None
-        self.marker_set_btn.setText(tr('Apply') if picking else tr('Set'))
-        self.marker_set_btn.setChecked(picking or bool(self.canvas_pick and self.canvas_pick[0] == 'direction'))
+        drawing = self.canvas_pick and self.canvas_pick[0] == 'geometry'
+        self.marker_set_btn.setText(tr('Apply') if picking or drawing else tr('Set'))
+        self.marker_set_btn.setChecked(picking or bool(self.canvas_pick and self.canvas_pick[0] in ('direction','geometry')))
         self.marker_selection_changed()
         if hasattr(self, 'match_video_reference_edit'):
             self.match_video_reference_edit.refresh_display()
@@ -234,6 +241,9 @@ class OperationsMarkersMixin:
         if select_value:
             self.marker_table.setCurrentCell(0, column)
         value = marker_value(self.session, key)
+        if kind in GEOMETRY_KINDS and value:
+            self.sync_video_to_frame(value['frame'], update_panels=True)
+            return
         if kind in ('coordinate', 'direction'):
             point = self.marker_reference_point(key)
             if point:
@@ -257,13 +267,17 @@ class OperationsMarkersMixin:
             self.id_edit.setText(display_track_id(value))
             self.jump_select_id()
             return
-        elif kind == 'text':
+        elif kind in ('text','number','choice','timestamp'):
             self.edit_marker_text(key)
             return
         self.statusBar().showMessage(tr('{v0} is not set.', v0=self.marker_name(row)), 4000)
 
     def set_selected_marker(self):
         column = self.selected_marker_column()
+        if (self.canvas_pick and self.canvas_pick[0]=='geometry' and column>=0
+                and self.canvas_pick[1]==self._marker_columns[column]):
+            self.finish_geometry()
+            return
         self.end_canvas_pick()
         if column < 0:
             self.marker_set_btn.setChecked(False)
@@ -283,7 +297,16 @@ class OperationsMarkersMixin:
             else:
                 self.marker_set_btn.setChecked(False)
             return
-        if kind == 'text':
+        if kind in GEOMETRY_KINDS:
+            if self.prepare_for_annotation_edit():
+                self.start_canvas_pick(('geometry', key), tr('Click vertices or drag a segment. Apply or right-click to finish. Esc cancels.'))
+                self._vertices = []
+                self._geometry_frame = self.current_frame
+                self.marker_set_btn.setText(tr('Apply'))
+            else:
+                self.marker_set_btn.setChecked(False)
+            return
+        if kind in ('text','number','choice','timestamp'):
             self.edit_marker_text(key)
         elif kind == 'frame':
             if self.prepare_for_annotation_edit():
@@ -355,8 +378,9 @@ class OperationsMarkersMixin:
         self._pick_document = (self.session, getattr(self, '_document_load_generation', 0))
         self.canvas.pick_hint = hint
         self.canvas.marker_pick_active = True
-        self.canvas.allow_outside_click = target[0] == 'direction'
-        if target[0] == 'direction':
+        self._line_press = None
+        self.canvas.allow_outside_click = target[0] in ('direction','geometry')
+        if target[0] in ('direction','geometry'):
             self.marker_set_btn.setChecked(True)
         self.paint_pick_cell(True)
         self.canvas.update()
@@ -382,8 +406,11 @@ class OperationsMarkersMixin:
         if self.canvas_pick is None:
             return
         self.paint_pick_cell(False)
-        if self.canvas_pick[0] == 'direction':
+        if self.canvas_pick[0] in ('direction','geometry'):
             self.marker_set_btn.setChecked(False)
+            self.marker_set_btn.setText(tr('Set'))
+            self._line_press = None
+            self._vertices = []
         self.canvas_pick = None
         self._direction_drag = None
         self._drag_start = False
@@ -398,6 +425,18 @@ class OperationsMarkersMixin:
             return False
         if self._pick_document != (self.session, getattr(self, '_document_load_generation', 0)):
             self.end_canvas_pick()
+            return True
+        if target[0] == 'geometry':
+            if self.current_frame != self._geometry_frame:
+                self.end_canvas_pick()
+                return True
+            vertex = [round(x),round(y)]
+            if not self._vertices or vertex != self._vertices[-1]:
+                self._vertices.append(vertex)
+            self.canvas.update()
+            row = self.visible_markers()[self._marker_columns.index(target[1])]
+            if row['kind'] in ('angle','oriented_angle') and len(self._vertices)==3:
+                self.finish_geometry()
             return True
         if target[0] == 'direction':
             point = (round(x), round(y))
@@ -512,7 +551,75 @@ class OperationsMarkersMixin:
             if point is not None and end is not None:
                 yield row, self.marker_widget_point(point), self.marker_widget_point(end)
 
+    def finish_geometry(self):
+        key = self.canvas_pick[1]
+        if (self.current_frame != self._geometry_frame or key not in self._marker_columns
+                or self._pick_document != (self.session,getattr(self,'_document_load_generation',0))):
+            self.end_canvas_pick()
+            return
+        row = self.visible_markers()[self._marker_columns.index(key)]
+        try:
+            value = parse_marker_value(row['kind'],dict(points=self._vertices),self.current_frame)
+        except ValueError as exc:
+            self.canvas.pick_hint = tr(str(exc))
+            self.canvas.update()
+            return
+        self.end_canvas_pick()
+        self.apply_marker_value(row,value)
+        self.canvas.update()
+
+    def geometry_measurement(self,value):
+        from core.scale_calibration import pixel_to_metric
+        kind, points = value['kind'], value['points']
+        def label(vertices,unit):
+            values = measure_geometry(kind,vertices)
+            if kind in ('angle','oriented_angle'):
+                return f'{values[0]:.2f}°'
+            return ' · '.join(f'{v:.2f} {unit}{"²" if i else ""}' for i,v in enumerate(values))
+        text = label(points,'px')
+        tip = [text, marker_text(value)]
+        cal = self.current_committed_scale_calibration()
+        if cal and kind in ('polyline','polygon'):
+            ref = self.scale_view_reference(cal)
+            if self.camera_enabled_for_display() and value['frame'] != ref:
+                matrix = self.camera_reference_matrix(value['frame'],ref,expanded=False)
+                points = [self.camera_canvas_transform_point(matrix,*p) for p in points]
+            if all(p is not None for p in points):
+                metric = [pixel_to_metric(cal,*p,origin_px=points[0]) for p in points]
+                if all(p is not None and all(map(math.isfinite,p)) for p in metric):
+                    try:
+                        tip.insert(1,label(metric,'cm'))
+                    except ValueError:
+                        pass  # Degenerate projection. Keep the image measurement.
+        return text,'\n'.join(tip)
+
+    def draw_marker_geometry(self,painter):
+        if self.command_mode_tabs.currentWidget() is not self.edit_tab_widget or self.edit_tabs.currentWidget() is not self.markers_tab_widget:
+            return
+        for row in self.visible_markers():
+            if row['kind'] not in GEOMETRY_KINDS:
+                continue
+            if self.canvas_pick == ('geometry',row['key']):
+                points = self._vertices if self._geometry_frame==self.current_frame else []
+            else:
+                value = marker_value(self.session,row['key'])
+                points = value['points'] if value and value['frame']==self.current_frame else []
+            if not points:
+                continue
+            pts = [QPointF(self.marker_widget_point(p)) for p in points]
+            painter.save()
+            painter.setPen(QPen(QColor('#ffe600'),2))
+            for p in pts:
+                painter.drawEllipse(p,3.,3.)
+            if row['kind']=='polygon' and len(pts)>=3:
+                pts.append(pts[0])
+            for a,b in zip(pts,pts[1:]):
+                painter.drawLine(a,b)
+            painter.drawText(pts[0]+QPointF(6.,-5.),str(self.marker_name(row)))
+            painter.restore()
+
     def draw_marker_arrows(self, painter):
+        self.draw_marker_geometry(painter)
         if getattr(self, '_vector_start', None) and self._direction_drag is None:
             x, y, frame = self._vector_start
             if frame == self.current_frame:
@@ -537,6 +644,23 @@ class OperationsMarkersMixin:
 
     def marker_arrow_event(self, event):
         kind = event.type()
+        if self.canvas_pick and self.canvas_pick[0] in ('geometry','direction') and self._direction_drag is None:
+            if kind == QEvent.Type.MouseButtonPress:
+                if event.button() == Qt.RightButton and self.canvas_pick[0]=='geometry':
+                    self.finish_geometry()
+                    return True
+                if event.button() == Qt.LeftButton:
+                    self._line_press = event.position().toPoint()
+                    return True
+            if kind == QEvent.Type.MouseButtonRelease and event.button()==Qt.LeftButton and self._line_press is not None:
+                start, self._line_press = self._line_press, None
+                end = event.position().toPoint()
+                first = self._vector_start is None if self.canvas_pick[0]=='direction' else not self._vertices
+                for pos in ([start,end] if first and (end-start).manhattanLength()>3 else [end]):
+                    point = self.canvas.widget_to_video(pos,allow_outside=True)
+                    if point is not None and self.canvas_pick:
+                        self.accept_canvas_pick(*point)
+                return True
         if (kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton
                 and not self.canvas.marker_pick_active and self.command_mode_tabs.currentWidget() is self.edit_tab_widget
                 and self.edit_tabs.currentWidget() is self.markers_tab_widget):
@@ -629,7 +753,23 @@ class OperationsMarkersMixin:
         if row['kind'] == 'direction':
             editor.setPlaceholderText(tr('x1, y1 -- x2, y2 (Frame=n)'))
             editor.setMinimumWidth(280)
-        layout.addRow(QLabel(self.marker_name(row) + ':'), editor)
+        field = editor
+        if row['kind'] in GEOMETRY_KINDS:
+            editor.setPlaceholderText(tr('Use x1,y1; x2,y2; … (Frame=n).'))
+            editor.setMinimumWidth(320)
+        elif row['kind']=='timestamp':
+            editor.setPlaceholderText('HH:MM:SS / YYYY-MM-DDTHH:MM:SS')
+        elif row['kind']=='choice':
+            field = QComboBox(dialog)
+            field.addItems(['',*(row.get('style') or {}).get('choices',[])])
+            if field.count()==1:
+                QMessageBox.information(self,tr('Choice'),tr('Double-click Style in Marker types to set choices.'))
+                dialog.deleteLater()
+                return
+            field.setCurrentIndex(field.findText(text))
+            field.currentTextChanged.connect(editor.setText)
+            editor.hide()
+        layout.addRow(QLabel(self.marker_name(row) + ':'), field)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
@@ -642,7 +782,7 @@ class OperationsMarkersMixin:
         try:
             while dialog.exec() == QDialog.DialogCode.Accepted:
                 try:
-                    value = parse_marker_value(row['kind'], editor.text(), self.current_frame)
+                    value = parse_marker_value(row['kind'], editor.text(), self.current_frame, style=row.get('style'))
                     self.apply_marker_value(row, value)
                 except ValueError as exc:
                     QMessageBox.warning(self, tr('Invalid marker'), tr(str(exc)))
@@ -657,7 +797,7 @@ class OperationsMarkersMixin:
 
     def apply_marker_value(self, row, value):
         key, kind = row['key'], row['kind']
-        frame = value if kind == 'frame' else value.get('frame') if kind in ('coordinate', 'direction') and isinstance(value, dict) else None
+        frame = value if kind == 'frame' else value.get('frame') if isinstance(value, dict) else None
         if frame is not None and self.session.total_frames and frame > self.session.total_frames:
             raise ValueError('The marker frame is outside the video.')
         if value == marker_value(self.session, key):
@@ -759,7 +899,7 @@ class OperationsMarkersMixin:
         for key in self.marker_boutlist_values(row.index):
             definition = definitions[key]
             try:
-                values[key] = parse_marker_value(definition['kind'], row[key], self.current_frame)
+                values[key] = parse_marker_value(definition['kind'], row[key], self.current_frame, style=definition.get('style'))
             except ValueError as exc:
                 errors.append(f"{self.marker_name(definition)}: {tr(str(exc))}")
         boundaries = {boundary[1] for key in values if definitions[key]['kind'] == 'frame'

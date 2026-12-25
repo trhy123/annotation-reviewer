@@ -98,7 +98,7 @@ class TypeSettingsTable(QTableWidget):
         combo = self.cellWidget(row, self.fields.index('kind'))
         if key is not None and key.text().strip() != 'origin' and combo is not None:
             kind = combo.currentData()
-            if kind in ('coordinate', 'box_id', 'direction'):
+            if kind in ('coordinate', 'box_id', 'direction', 'number', 'choice'):
                 return kind
         return None
 
@@ -112,6 +112,21 @@ class TypeSettingsTable(QTableWidget):
 
         key = self.item(row, 0).text()
         item = self.item(row, column)
+        if kind in ('number','choice'):
+            from PySide6.QtWidgets import QInputDialog
+            from core.markers import clean_marker_style
+            old = item.data(Qt.ItemDataRole.UserRole) or {}
+            if kind=='number':
+                value,ok = QInputDialog.getText(self,tr('Number'),tr('Unit:'),text=old.get('unit',''))
+                style = {'unit':value}
+            else:
+                value,ok = QInputDialog.getMultiLineText(self,tr('Choice'),tr('One choice per line:'),'\n'.join(old.get('choices',[])))
+                style = {'choices':value.splitlines()}
+            if ok:
+                style = clean_marker_style(kind,style)
+                item.setData(Qt.ItemDataRole.UserRole, style)
+                show_marker_symbol(item,key,kind,style)
+            return
         dialog = MarkerStyleDialog(kind, item.data(Qt.ItemDataRole.UserRole) or {}, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             item.setData(Qt.ItemDataRole.UserRole, dialog.style_values)

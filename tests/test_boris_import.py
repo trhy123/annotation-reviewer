@@ -54,6 +54,23 @@ class BorisTests(unittest.TestCase):
             self.assertIn('frame',other.working_df.columns)
             self.assertEqual(other.working_info_events,session.working_info_events)
 
+    def test_same_frame_state_and_point_survive_reopen(self):
+        refs,_=self.read()
+        state=next(e for e in refs if e['boris']['kind'].startswith('State'))
+        state['end']=state['start']
+        single=dict(type='light', start=state['start'], end=state['end'], note=state['note'])
+        mapped=matched_events([state], {state['type']:'light'}, [single])
+        self.assertEqual(mapped,[dict(single,event_kind='interval')])
+        from core.reviewer_core import V5AnnotationSession
+        session=V5AnnotationSession()
+        session.working_info_events=[single,*mapped]
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'events.sqlite'
+            session.save_edited_as(path)
+            other=V5AnnotationSession()
+            other.load_annotation(path)
+            self.assertEqual(other.working_info_events,session.working_info_events)
+
     def test_manual_edits_and_equal_records(self):
         mapping={'BORIS · LED_on':'light'}
         before=matched_events(self.read()[0],mapping,[])

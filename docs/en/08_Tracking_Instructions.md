@@ -191,6 +191,18 @@ Named points of the same ID share one row and can form branching skeletons. Give
    Within one tracking session and ID, each point has its own templates. Mark visible points and click **Add Template**, repeat on another frame for other points, then click **Start** on a frame with visible points. Adding a sample for the same point and frame replaces it. Points outside the image cannot seed templates. Template search uses the CPU. Model tracking follows the device set in Inference.
 4. Inspect pending rows, click **Finish** and save. Use **Edit → Pose** for single-point edits or swaps. Point-only interpolation can fill missing rows without creating boxes. Existing detector boxes stay in place. New automatic boxes follow their selected nodes.
 
+### 8.3.8 Track several landmarks on one animal
+
+**Output**　Choose One point for a single location and Multiple points for several landmarks on one ID. Both can create rows with zero width and height. Their summary position uses the coordinate-wise median of visible points. Existing detection boxes are retained. For workflows that require box overlap, keep the detections or use Pts + auto box.
+
+**Example**　In Nodes, enter `body,left,right,tail`. Check all four in Track and only body and tail in Use for box. If these two nodes are 80 pixels apart horizontally, 25% padding adds 20 pixels on each side. The resulting box is 120 by 40 pixels. Antennae extending beyond it do not enlarge it. With only one usable box node, point observations can still be stored. The checkboxes control membership independently of names, labels and colors.
+
+**Manual input**　Alt-click to place the current point. Multi-point modes advance to the next checked node awaiting input. Mark unavailable nodes missing or occluded. Leading missing states are pending until a valid position exists. Click a node again to deselect it and retain the ID. Drag to adjust one point. Check Overwrite before repeated placement, copying or automatic tracking. Tracking copies from the adjacent frame. Edit → Pose copies can skip empty frames. Reuse pts + box takes the preceding frame in the tracking direction. Select a shared reference and indicate its new position.
+
+**Partial visibility**　If only body and tail are clear on frame 10, mark these and add templates. If the antennae become visible on frame 13, mark them and add templates again in the same ID session. Each point has its own templates. Start on a frame with at least one selected point inside the image. Try Linked for shared motion or Separate for independently moving parts. Model uses the inference device and selects one instance using common point positions, motion, edge lengths, confidence and box overlap when available. All points come from that instance. Template searches use the CPU.
+
+**Review**　Allow partial results to keep tracking visible nodes through occlusions. Ambiguous identity or loss of usable observations still pauses tracking. Inspect the ID, point names, locks and direction on the last reliable frame. Correct points or collect templates as needed. Review the pending results, then Finish and Save. Finish or discard a session before switching between box and point engines.
+
 ## 8.4 Standard Operating Procedures
 
 ### 8.4.1 Procedure A: Create a New Automatic Trajectory

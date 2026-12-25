@@ -138,7 +138,9 @@ class PoseEditMixin:
         options = {}
         if pose:
             options[tuple(pose['nodes'])] = pose
-        for names in self.project_names().values():
+        model_info = getattr(w.inference_ui,'model_info',None) or {}
+        groups = self.project_names() or model_info.get('pose_names') or {}
+        for names in groups.values():
             if names and tuple(names) not in options:
                 options[tuple(names)] = make_pose([(float('nan'),)*2]*len(names),names)
         pose = pose or next(iter(options.values()),{})

@@ -117,8 +117,8 @@ class WorkflowActions:
         return self._jobs(job_id)
 
     def _events(self, kind: str, index: int = None, event_type: str = None, start: int = None,
-                end: int = None, note: str = None):
-        """add, update or delete a project event. Zero-based index from project(events), inclusive frames."""
+                end: int = None, note: str = None, event_kind: str = None):
+        """Add, update or delete a project event. Zero-based index, inclusive frames. Optional event_kind: auto, interval or point."""
         w = self.parent()
         rows = w.normalized_info_events()
         if kind == 'add':
@@ -138,6 +138,13 @@ class WorkflowActions:
             if (any(type(row.get(k)) is not int for k in ('start', 'end'))
                     or not 1 <= row['start'] <= row['end'] <= w.session.max_frame):
                 raise ValueError('Invalid event interval.')
+            if event_kind is not None:
+                if event_kind not in ('auto','point','interval') or (event_kind=='point' and row['start']!=row['end']):
+                    raise ValueError('Use auto, interval or a single-frame point.')
+                if event_kind == 'interval':
+                    row['event_kind'] = 'interval'
+                else:
+                    row.pop('event_kind',None)
             rows[index] = row
         ok = w.commit_info_events(rows, note=kind.capitalize() + ' information event',
                                   edited_indices=None if kind == 'delete' else [index])

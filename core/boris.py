@@ -131,6 +131,8 @@ def point_pairs(reference, start, end, regex):
 
 def interval_event(first, last, target):
     item = dict(type=target,start=first['start'],end=last['end'])
+    if item['start'] == item['end']:
+        item['event_kind'] = 'interval'
     data = first['boris']
     comments = dict.fromkeys((data['records'][0][4],last['boris']['records'][0][4]))
     note = ' · '.join(str(v) for v in (data['subject'],data['modifier'],*comments) if v)
@@ -146,6 +148,8 @@ def matched_events(reference, mapping, existing):
         target = mapping.get(event['type'])
         if target:
             item = dict(type=target,start=event['start'],end=event['end'])
+            if item['start']==item['end'] and event.get('boris',{}).get('kind','').startswith('State'):
+                item['event_kind'] = 'interval'
             if event.get('note'):
                 item['note'] = event['note']
             items.append(item)
@@ -155,7 +159,7 @@ def matched_events(reference, mapping, existing):
 def new_events(items, existing):
     """Skip existing records while preserving multiplicity."""
     def key(event):
-        return event['type'], event['start'], event['end'], event.get('note','')
+        return event['type'], event['start'], event['end'], event.get('note',''), event.get('event_kind')
     counts = Counter(key(e) for e in existing)
     new = []
     for item in items:

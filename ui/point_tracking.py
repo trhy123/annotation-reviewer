@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QHeaderView, QHBoxLayout, QSizePolicy,
 
 from app.i18n import tr
 from core.pose import decode, make_pose, point
+from core.reviewer_core import safe_int
 from rendering.pose_overlay import draw_pose
 from tracking.pose_tracking import apply_points, stored_pose, stored_row, moved_pose
 from tracking.tracking_models import centered_box
@@ -89,6 +90,7 @@ class PointTracking:
         self.drawer.hide()
         self.schema = {}
         self.drag = None
+        self.clicked_point = None
         self.engines = {}
         self.context = None
         self.pending = {}
@@ -123,7 +125,7 @@ class PointTracking:
 
     def leave(self,*_):
         self.p.point_set.setChecked(False)
-        self.drag = None
+        self.drag = self.clicked_point = None
         if self.w.command_mode_tabs.currentWidget() is self.p and self.mode>=2:
             self.refresh_schema()
 
@@ -180,7 +182,12 @@ class PointTracking:
         self.update_controls()
 
     def selected(self):
-        if self.drawer.isVisible():
+        for button in (self.p.point_lock,self.p.point_missing,self.p.point_occluded):
+            button.setEnabled(bool(self.key))
+        if not self.key:
+            self.p.point_table.clearSelection()
+            self.clicked_point = None
+        elif self.drawer.isVisible():
             self.p.point_table.selectRow(self.p.point_name.currentIndex())
         self.w.canvas.update()
 
@@ -208,7 +215,7 @@ class PointTracking:
         self.context=ctx
         rows=session.frame_rows(self.w.current_frame,drawable_only=True) if 'pose_json' in session.working_df else ()
         for row in (rows.to_dict('records') if len(rows) else ()):
-            if str(row['track_id'])==self.p.track_id.text() and (pose:=decode(row.get('pose_json'))):
+            if row['track_id']==safe_int(self.p.track_id.text(),None) and (pose:=decode(row.get('pose_json'))):
                 self.define(list(pose['nodes']),pose['edges'])
                 return
         names=self.w.pose_panel.project_names()
@@ -259,7 +266,7 @@ class PointTracking:
         rows=self.w.session.frame_rows(self.w.current_frame,drawable_only=True)
         if 'pose_json' in rows:
             for row in rows.to_dict('records'):
-                if str(row['track_id'])==self.p.track_id.text():
+                if row['track_id']==safe_int(self.p.track_id.text(),None):
                     return decode(row.get('pose_json')) or deepcopy(self.schema)
         return deepcopy(self.schema)
 
@@ -324,7 +331,7 @@ class PointTracking:
         return True
 
     def lock(self):
-        if self.begin():
+        if self.key and self.begin():
             pose=self.current()
             node=pose['nodes'][self.key]
             node['locked']=not node.get('locked')
@@ -425,10 +432,17 @@ class PointTracking:
             return False
         if event.type()==QEvent.MouseButtonRelease:
             drag,self.drag=self.drag,None
-            if drag and drag[1]==w.current_frame and (pos-drag[0]).manhattanLength()>=3:
-                xy = xy or w.tracking_input.source_point(pos,allow_outside=True)
-                if xy:
-                    self.mark(xy,drag=True)
+            if drag and drag[1]==w.current_frame:
+                if (pos-drag[0]).manhattanLength()>3:
+                    xy = xy or w.tracking_input.source_point(pos,allow_outside=True)
+                    if xy:
+                        self.mark(xy,drag=True)
+                elif drag[2]:
+                    self.p.point_name.setCurrentIndex(-1)
+                    if not c.buffer:
+                        row=w.current_active_row()
+                        if row is not None:
+                            w.pose_panel.pick_reference(row)
             return bool(drag)
         if not xy or c.busy and not c.running:
             return True
@@ -455,15 +469,20 @@ class PointTracking:
                 hits.append((20,row,pose,None))
         if hits:
             _,row,pose,key=min(hits,key=lambda h:h[0])
+            repeat = (w.active_track_id==row['track_id'] and self.key==key
+                      and self.clicked_point==(w.current_frame,row['track_id'],key))
             if not c.buffer:
                 self.p.track_id.setText(str(int(row['track_id'])))
                 self.p.class_name.setCurrentText(str(row['class']))
-                w.active_track_id=int(row['track_id'])
-                w.selected_track_ids={w.active_track_id}
+                w.pose_panel.pick_reference(row,key)
                 self.refresh_schema()
             if key:
                 self.p.point_name.setCurrentIndex(self.p.point_name.findData(key))
-                self.drag=(pos,w.current_frame)
+                self.clicked_point = (w.current_frame,row['track_id'],key)
+                self.drag=(pos,w.current_frame,repeat)
+                w.canvas.update()
+            else:
+                self.p.point_name.setCurrentIndex(-1)
             return True
         if c.manual_active:
             self.mark(xy)

@@ -508,6 +508,10 @@ class PoseWorkflowTests(unittest.TestCase):
                 patch.object(w,'prepare_for_annotation_edit',return_value=True), patch.object(w,'sync_video_to_frame'):
             draw([75,40])
             self.assertEqual((w.active_track_id,w.pose_panel.reference),(2,'head'))
+            draw([75,40])
+            self.assertEqual((w.active_track_id,w.pose_panel.reference),(2,None))
+            self.assertEqual(w.trajectory_panel.pose_scope.currentData(),'whole')
+            draw([75,40])
             self.assertEqual(w.trajectory_panel.pose_scope.currentData(),'point')
             self.assertEqual(float(w.x_edit.text()),75)
             w.apply_change_btn.click()
@@ -522,6 +526,32 @@ class PoseWorkflowTests(unittest.TestCase):
             w.edit_tabs.setCurrentWidget(w.pose_panel)
             draw([75,20])
             self.assertEqual((w.active_track_id,w.pose_panel.node.currentData()),(1,'head'))
+            uid=w.active_uid
+            draw([75,20])
+            self.assertIsNone(w.pose_panel.reference)
+            self.assertIsNone(w.pose_panel.node.currentData())
+            self.assertEqual((w.active_uid,w.active_track_id),(uid,1))
+            w.pose_panel.refresh()
+            self.assertIsNone(w.pose_panel.node.currentData())
+            for tab in (w.trajectory_panel,w.interpolate_tab_widget,w.id_tab_widget,w.events_tab_widget):
+                w.edit_tabs.setCurrentWidget(tab)
+                draw([75,20])
+                self.assertEqual(w.pose_panel.reference,'head')
+                draw([75,20])
+                self.assertEqual((w.active_uid,w.active_track_id,w.pose_panel.reference),(uid,1,None))
+            panel=w.tracking_controller.panel
+            w.command_mode_tabs.setCurrentWidget(panel)
+            panel.box_mode.setCurrentIndex(4)
+            self.app.processEvents()
+            for tid in (2,1):
+                row = s.track_rows(tid).query("frame == 5").iloc[0]
+                xy = list(point(decode(row['pose_json']),'head'))
+                for expected in ('head',None):
+                    draw(xy)
+                    self.assertEqual((w.active_track_id,panel.point_name.currentData()),(tid,expected))
+                    self.assertEqual(w.pose_panel.reference,expected)
+                    if expected:
+                        self.assertIsNone(w.canvas.pending_box)
             self.assertEqual(len(s.commands),1)
 
     def test_external_pose_attachment_keeps_workspace_and_export_in_sync(self):

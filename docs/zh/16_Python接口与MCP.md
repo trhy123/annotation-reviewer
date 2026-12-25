@@ -251,6 +251,8 @@ print(result)
 
 - 在 `checks` 中核对条数和已有的 `verified`。仅有数量时另查 `annotations`。异步任务结束后再读，超时先查状态，不要重复写入。
 - `project(section="event_types")` 返回事件类型。`events` 可用 `add/update/delete`，帧范围含首尾。从 `project(section="events")` 获取从 0 开始的索引。`camera` 可设锚点、移动或删除关键帧（`anchor/move/delete`）。先启用补偿并暂停在目标源帧，`slot` 从 0 开始。
+
+传入可选的 `event_kind`。用 `auto` 按帧范围判断，`interval` 保留单帧段，`point` 只接受起止相同的事件。省略时更新操作保留原有指定。
 - `scale` 用 `begin` 创建草稿，`add` 增加标尺，`move/insert/delete` 编辑点，`length` 设置段长（`length_cm`）。`bar`、`point` 从 0 开始，插入和改长度时 `point` 表示线段。位置用源帧像素。用 `undo/redo` 修改草稿，检查 `project(section="scale_draft")` 后 `apply` 或 `cancel`。表头操作用 `control` 的 `header`，传入 `axis`（`horizontal/vertical`）和表头局部像素 `points`，可指定 `double`。
 - `save_as` 也接受新 CSV 路径，`registered=True` 导出标定坐标。`export_video` 按当前设置输出新 MP4。目标使用已有本地目录和绝对路径。`inference` 的 `single` 使用当前配置，`pause/stop_single` 控制单项。`queue` 传入 `videos` 路径列表后用 `start/stop` 控制队列。
 - `jobs` 列出近期任务及批量队列。用 `jobs(job_id=...)` 查单个任务。`cancel_job` 请求协作取消，需再次查询最终状态。停止对话不会自动撤销已提交操作。内置助手对有任务编号的保存、视频导出和单项推理先在本地查询最多 15 秒。仍在运行时按编号续查。若返回 `not_started`，请检查本机提示和参数。

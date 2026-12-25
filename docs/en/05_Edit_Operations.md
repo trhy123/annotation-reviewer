@@ -82,15 +82,32 @@ Select ID and Range, then click Change to enter the relevant mode. Check the int
 
 Continuous and Auto next share one checkbox. Empty gives one edit, a dash keeps editing active, and a check also advances in the playback direction. Apply and Enter keep the current frame.
 
-**Pose annotations**　Open Pose on the Change position row. Auto translates points with the box center and preserves their spacing during width or height changes. Box only leaves the points fixed. Scale with box also scales the offsets. Locked points prevent a group move. Single points, group moves and interpolation allow coordinates beyond the frame.
+**Target and reference**　Pause and click a visible point on an Edit page to select the instance and node. Click the same point again to clear the node and retain the ID. Moving more than three widget pixels counts as a drag. Finish drawing, sequential placement, marker picking or a trajectory preview first. In Box or Pose, click inside the box away from a node to select the whole instance.
 
-Enable **Edit** in **Edit → Pose**. Click a node to select its ID and point. Drag beyond the image to keep the actual coordinates. To restore a missing observation, select its node name and click the image.
+| Target | Effect |
+| --- | --- |
+| Both | Move points and box together, using the box center or a named point as Reference |
+| Point only | Correct the named node. An existing detection box stays fixed. An automatic box follows its chosen nodes |
+| Box only | Edit box geometry and keep all node coordinates |
+
+**Change position**　With Both, Auto and Move translate the nodes by the change in box center. Auto skips node updates for size-only inputs. Scale with box also scales each offset from the center by the width and height ratios. Increasing width from 100 to 150 moves a point 20 pixels right of center to 30 pixels right of center. Scaling requires a positive initial width and height. Unlock fixed nodes or choose Box only. Selecting a transform for a plain detection does not add points.
+
+**Create a pose from scratch**　Pause the video and open Edit → Box. Enter one ID or clear the selection for an available ID. Open the Auto list beside Change position and choose Add / copy pose. The list returns to the previous transform. Edit → Pose → Add / copy opens the same dialog.
+
+1. Check the ID and frame and select Empty pose. Choose existing node names or enter unique comma-separated names such as `base,left_tip,right_tip,tail`. The order controls placement. Configure skeleton edges separately in the display style.
+2. If this instance has no row on the frame, draw a box and click Apply. Canceling the drawing discards the pending node set. An existing plain box accepts an empty set directly.
+3. In Pose, click each position in order. Use Missing or Occluded for unavailable points. Sequential entry ends after the last node. Use Tracking for point-only records.
+4. For corrections, enable Edit. With Move all off, drag one point. Turn it on for a rigid translation. Coordinates outside the picture are retained. To replace an absent point, select its name and click the desired location. Check both names before a swap. A lock on either node prevents the swap.
+
+**Read the overlay**　The large yellow ring marks selection. A small solid white ring marks manual input and a dashed ring marks interpolation. Confidence uses the stored per-node score. Placing, moving or swapping points clears their old scores. Other nodes can retain their scores. Changing an ID, toggling a lock or editing only a detection box leaves point scores intact. A blank score does not mean zero. Hover over the node selector for source, state and coordinates.
 
 Open **Edit → Pose** to see two bands below the timeline, aligned with Events. The first shows missing points, short axes and abrupt turns. The second shows multiple candidates, reselections and interpolation. Use the swatches in the list to identify flags. Selecting one type filters the bands and previous/next jumps together. Switching tabs hides these bands.
 
 **Missing point** is a review flag from inference postprocessing. With `pose_checks` enabled, **Previous flag / Next flag** finds detected instances with an unavailable node or a score below `POSE_MIN_SCORE`. A completely undetected instance has no row to flag. Hover over a node name to inspect its state and score. A row can carry both multiple-candidate and missing-point flags. SLP import and manual tracking alone do not run these checks.
 
-In Edit → Pose → Add / copy, check the ID and source frame. Empty pose accepts the current point list or comma-separated names. On a missing frame, draw the box and apply it, then place the points in sequence or mark them missing or occluded. An existing box can receive a point set directly. Copy aligns visible points by box center or a shared reference. Missing only preserves observed and manually marked points. Locked points stay fixed. Adjust and undo individual points after copying.
+**Copy across frames**　Choose Copy previous, Copy next or Copy frame in Add / copy. Previous and next search for the nearest pose record of the same ID. Check the translucent source preview or specify a frame. If either reference point is unavailable, alignment uses the box centers. Missing only protects manual absences, occlusions and locked nodes. Use Selected point or Replace unlocked points for replacement. The source and target must have the same set of node names. Undo copying separately from later adjustments.
+
+**Repeated edits**　The three states on the Change position row select single edits, continuous edits or continuous edits with frame advance. Test selection, dragging and undo on a short range first. For one node over time, choose Point only in Trajectory, check Reference and preview the path. Choose Both for translation. In Interpolate expand the scrollable point table for A/B coordinates and states.
 
 In editing mode, clicking Apply before specifying the required position exits without creating an empty geometry change. ESC exits the interaction. Changing the Continuous checkbox during editing also ends the current editing mode. On exit, check which points have actually been applied; exiting an interaction must not be treated as undoing completed operations.
 
@@ -315,7 +332,7 @@ Position modifies result identities only. It does not move, add, or delete boxes
 
 ### 5.7.1 Creating and viewing drafts
 
-The R button at the lower right of the shared Edit area opens the nonmodal **Operation stash**, containing manual drafts and automatic operation-input records. Records are separated by video path and stored in the `operation_stash` subdirectory of the current recovery directory. They remain available after closing the window, closing the video, or restarting. They are not written to annotation SQLite or settings.ini and do not enter annotation History.
+The O button at the lower right of the shared Edit area opens the nonmodal **Operation stash**, containing manual drafts and automatic operation-input records. Records are separated by video path and stored in the `operation_stash` subdirectory of the current recovery directory. They remain available after closing the window, closing the video, or restarting. They are not written to annotation SQLite or settings.ini and do not enter annotation History.
 
 Automatic recording captures complete relevant input groups: shared ID/Range, Merge, Change ID, Change position, Change class, Interpolate, Swap, Trajectory endpoints, Tracking identity, Match binding, and Notes. Contents are retained when input is completed or before execution/clearing. Consecutive typing is coalesced and recorded after about 0.8 seconds or a focus change; keystrokes are not saved individually. Display/Decoder parameters are not recorded, nor are automatic Range updates during playback. Each video retains at most 1000 automatic records; manual records are not automatically discarded.
 
