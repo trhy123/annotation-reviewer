@@ -66,10 +66,8 @@ def point_geometry(pose, width, height):
     if len(anchors) >= 2:
         xs, ys = zip(*anchors)
         pad = max(max(xs)-min(xs), max(ys)-min(ys)) * pose['box_padding']
-        x0, y0 = max(0, min(xs)-pad), max(0, min(ys)-pad)
+        x0, y0 = min(xs)-pad, min(ys)-pad
         x1, y1 = max(xs)+pad, max(ys)+pad
-        if width and height:
-            x1, y1 = min(width, x1), min(height, y1)
         if x1>x0 and y1>y0:
             pose['box_source'] = 'derived'
             return dict(x=(x0+x1)/2, y=(y0+y1)/2, w=x1-x0, h=y1-y0)
@@ -130,8 +128,8 @@ def edit_point(row, key, action, x, y, width, height, other_node=None):
     if other_node is not None and action != 'swap':
         raise ValueError('A second point is only used for a swap.')
     if action in ('place','move'):
-        if not all(type(v) in (int,float) and math.isfinite(v) for v in (x,y)) or not (0<=x<width and 0<=y<height):
-            raise ValueError('Choose a point inside the source image.')
+        if not all(type(v) in (int,float) and math.isfinite(v) for v in (x,y)):
+            raise ValueError('Provide finite point coordinates.')
     elif x is not None or y is not None:
         raise ValueError('Coordinates only apply to place and move.')
     p = nodes[key]

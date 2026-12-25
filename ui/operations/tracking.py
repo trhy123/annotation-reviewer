@@ -1178,6 +1178,9 @@ class OperationsTrackingMixin:
             delete=self.tracking_delete_ranges()
             overlap=[(max(a,c),min(b,d)) for a,b in visible_ranges for c,d in delete if max(a,c)<=min(b,d)]
             bands=[(list(pending_ranges),(40,210,80),10),(delete,(0,0,0),15),(overlap,(255,40,40),20)]
+        elif (self.command_mode_tabs.currentWidget() is self.edit_tab_widget
+              and hasattr(self,'pose_panel') and self.edit_tabs.currentWidget() is self.pose_panel):
+            bands=self.pose_panel.flag_bands()
         elif self.command_mode_tabs.currentWidget() is self.edit_tab_widget and self.edit_tabs.currentWidget() is self.trajectory_panel:
             tp=self.trajectory_panel
             if ctrl.curve_preview is not None or tp.whole_curve.isChecked() or self.trajectory_target_id() is not None:

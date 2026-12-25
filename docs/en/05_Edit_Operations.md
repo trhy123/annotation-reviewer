@@ -82,9 +82,11 @@ Select ID and Range, then click Change to enter the relevant mode. Check the int
 
 Continuous and Auto next share one checkbox. Empty gives one edit, a dash keeps editing active, and a check also advances in the playback direction. Apply and Enter keep the current frame.
 
-**Pose annotations**　Open Pose on the Change position row. Auto translates points with the box center and preserves their spacing during width or height changes. Box only leaves the points fixed. Scale with box also scales the offsets. Locked points or coordinates outside the source image prevent the move.
+**Pose annotations**　Open Pose on the Change position row. Auto translates points with the box center and preserves their spacing during width or height changes. Box only leaves the points fixed. Scale with box also scales the offsets. Locked points prevent a group move. Single points, group moves and interpolation allow coordinates beyond the frame.
 
-Enable **Edit** in **Edit → Pose**. Click a node to select its ID and point. Drag it to the image edge if necessary. Check locks and image boundaries before moving the group. To restore a missing observation, select its node name and click the image.
+Enable **Edit** in **Edit → Pose**. Click a node to select its ID and point. Drag beyond the image to keep the actual coordinates. To restore a missing observation, select its node name and click the image.
+
+Open **Edit → Pose** to see two bands below the timeline, aligned with Events. The first shows missing points, short axes and abrupt turns. The second shows multiple candidates, reselections and interpolation. Use the swatches in the list to identify flags. Selecting one type filters the bands and previous/next jumps together. Switching tabs hides these bands.
 
 **Missing point** is a review flag from inference postprocessing. With `pose_checks` enabled, **Previous flag / Next flag** finds detected instances with an unavailable node or a score below `POSE_MIN_SCORE`. A completely undetected instance has no row to flag. Hover over a node name to inspect its state and score. A row can carry both multiple-candidate and missing-point flags. SLP import and manual tracking alone do not run these checks.
 

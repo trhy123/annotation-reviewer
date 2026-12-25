@@ -182,12 +182,13 @@ Named points of the same ID share one row and can form branching skeletons. Give
 | Fixed box / Previous box | Follow the box rules in 8.6 |
 | One point | Choose a node. A new row stores its position with zero width and height |
 | Multiple points | Mark several nodes under one ID without requiring a box |
-| Pts + auto box | Choose the tracked nodes and box nodes independently in **Nodes**. A box needs at least two distinct visible box points. Default padding on each side is 25% of the longer span, clipped to the image. Insufficient points leave a point-only result |
+| Pts + auto box | Choose the tracked nodes and box nodes independently in **Nodes**. A box needs at least two distinct visible box points. Default padding on each side is 25% of the longer span, including any portion outside the image. Insufficient points leave a point-only result |
 | Reuse pts + box | Pick a visible reference node on the preceding frame in the tracking direction. Place it on the current frame to translate selected points and the existing box |
 
 1. Open **Nodes**. Check the keys from the current instance or model. For a new set enter comma-separated names in marking order and click **Apply**. Select a row to copy from an adjacent frame, mark a node missing or occluded, or change a lock. Click **Back**, click outside the table on the panel background or change tabs to return.
-2. Alt-click to mark a node. Multiple-point modes advance to the next unmarked node before **Auto next** advances the frame. Drag a point to correct it. A drag beyond an image edge stops at the boundary. Locked points stay protected. A point-only row uses the median visible x and y. Independent model boxes remain intact.
+2. Alt-click to mark a node. Multiple-point modes advance to the next unmarked node before **Auto next** advances the frame. Drag a point to correct it. Dragging beyond an edge keeps the actual coordinates. Locked points stay protected. A point-only row uses the median visible x and y. Independent model boxes remain intact.
 3. For automatic tracking, mark the starting frame first. **Linked** shares motion estimates. **Separate** searches independently. **Model** uses pose weights loaded in **Inference → Model** with matching node names. Start tracking to associate the whole instance. Ambiguity or loss of all usable results pauses tracking. Enable **Pause on loss** to require all selected points.
+   Within one tracking session and ID, each point has its own templates. Mark visible points and click **Add Template**, repeat on another frame for other points, then click **Start** on a frame with visible points. Adding a sample for the same point and frame replaces it. Points outside the image cannot seed templates. Template search uses the CPU. Model tracking follows the device set in Inference.
 4. Inspect pending rows, click **Finish** and save. Use **Edit → Pose** for single-point edits or swaps. Point-only interpolation can fill missing rows without creating boxes. Existing detector boxes stay in place. New automatic boxes follow their selected nodes.
 
 ## 8.4 Standard Operating Procedures

@@ -689,7 +689,10 @@ class OperationsMetadataMixin:
         labels: list[str] = []
         seen: set[str] = set()
         frame_i = int(frame_id)
-        for event in self.compact_session_events():
+        events = self.compact_session_events()
+        if self.info_events_page_active():
+            events.extend(self.boris_events())
+        for event in events:
             if int(event["start"]) <= frame_i <= int(event["end"]):
                 label = self.event_type_label(event)
                 if label and label not in seen:
@@ -1093,6 +1096,19 @@ class OperationsMetadataMixin:
             self.prompt_update_boutlist_fields(self.boutlist_fields_for_command(command), reason=note, include_empty=True)
         return True
 
+    def boris_events(self):
+        if getattr(self,'_boris_video',None) != self.session.video_path:
+            self._boris_video = self.session.video_path
+            self._boris_reference = []
+        return getattr(self,'_boris_reference',[])
+
+    def set_boris_reference(self, events):
+        self._boris_video = self.session.video_path
+        self._boris_reference = events
+        self.update_info_events_table(preserve_columns=[])
+        self.update_slider_marks()
+        self.refresh_active_info_event_hud()
+
     def normalized_info_events(self) -> list[dict[str, Any]]:
         return self.compact_session_events()
 
@@ -1184,11 +1200,14 @@ class OperationsMetadataMixin:
         if preserve_columns is None:
             preserve_columns = self.selected_info_event_columns()
         events = self.normalized_info_events()
+        native_count = len(events)
+        events.extend(self.boris_events())
         table = self.info_events_table
         table.blockSignals(True)
         table.clearContents()
         table.setColumnCount(len(events))
-        table.setHorizontalHeaderLabels([str(index + 1) for index in range(len(events))])
+        table.setHorizontalHeaderLabels([str(i+1) if i < native_count else f'R{i-native_count+1}'
+                                         for i in range(len(events))])
         for column, event in enumerate(events):
             event_type = str(event["type"])
             type_item = QTableWidgetItem(self.event_type_label(event) or event_type)
@@ -1203,6 +1222,13 @@ class OperationsMetadataMixin:
             note = QTableWidgetItem(event.get("note", ""))
             note.setToolTip(note.text() or tr("Click to pick a box or marker. Double-click to type a note."))
             table.setItem(2, column, note)
+            if column >= native_count:
+                type_item.setForeground(QColor('#008B91'))
+                table.horizontalHeaderItem(column).setToolTip(tr('Read-only BORIS reference'))
+                note.setToolTip(note.text() or tr('Read-only BORIS reference'))
+                for row in range(3):
+                    item = table.item(row,column)
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             table.setColumnWidth(column, table._shared_column_width)
         table.blockSignals(False)
         self.select_info_event_columns(preserve_columns)
@@ -1220,7 +1246,7 @@ class OperationsMetadataMixin:
         if not hasattr(self, "info_events_table"):
             return
         table = self.info_events_table
-        events = self.normalized_info_events()
+        events = self.normalized_info_events() + self.boris_events()
         active_columns = tuple(
             column
             for column, event in enumerate(events)
@@ -1308,6 +1334,11 @@ class OperationsMetadataMixin:
 
     def info_event_cell_double_clicked(self, row: int, column: int) -> None:
         events=self.normalized_info_events()
+        if column >= len(events):
+            index = column-len(events)
+            if index < len(self.boris_events()):
+                self.sync_video_to_frame(self.boris_events()[index]['start'],update_panels=True)
+            return
         if 0 <= column < len(events):
             self.end_canvas_pick()
             self.select_info_event_columns([column])
@@ -1325,7 +1356,7 @@ class OperationsMetadataMixin:
     def info_event_selection_changed(self) -> None:
         if not hasattr(self,"slider"):
             return
-        events=self.normalized_info_events()
+        events=self.normalized_info_events() + self.boris_events()
         self.slider.selected_event_ranges={
             (int(events[column]["start"]),int(events[column]["end"]),str(events[column]["type"]))
             for column in self.selected_info_event_columns() if column < len(events)}
@@ -1370,6 +1401,8 @@ class OperationsMetadataMixin:
         if not columns:
             return
         events = self.normalized_info_events()
+        if any(i>=len(events) for i in columns):
+            return
         event_type = str(self.info_event_type_combo.currentData() or "")
         for column in columns:
             if 0 <= column < len(events):
@@ -1379,6 +1412,8 @@ class OperationsMetadataMixin:
     def set_selected_info_event_boundary(self, which: str) -> None:
         columns = self.selected_info_event_columns()
         events = self.normalized_info_events()
+        if any(i>=len(events) for i in columns):
+            return
         selected_keys: list[tuple[str, int, int, str]] = []
         if not columns:
             event_type = str(self.info_event_type_combo.currentData() or '')
@@ -1412,7 +1447,7 @@ class OperationsMetadataMixin:
 
     def delete_selected_info_events(self) -> None:
         columns = set(self.selected_info_event_columns())
-        if columns:
+        if columns and max(columns)<len(self.normalized_info_events()):
             events = [event for index, event in enumerate(self.normalized_info_events()) if index not in columns]
             self.select_info_event_columns([])
             if not self.commit_info_events(events, note="Delete information event"):

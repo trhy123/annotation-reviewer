@@ -101,10 +101,19 @@ class PosePanel(PoseEditMixin, QWidget):
             button.clicked.connect(lambda checked=False,b=button:self.change(b))
         self.external_db = self.external_source = self.external_path = None
         self.issue = QComboBox()
+        self.flag_styles = {
+            'missing_point':((222,62,56),10), 'short_axis':((234,143,23),10),
+            'turn':((145,78,196),10), 'multiple':((0,125,179),15),
+            'reselected':((0,145,115),15), 'interpolated':((76,164,52),15)}
         for key,label in [('','All pose flags'),('missing_point','Missing point'),('short_axis','Short axis'),
                           ('turn','Abrupt turn'),('multiple','Multiple candidates'),('reselected','Reselected'),
                           ('interpolated','Interpolated')]:
             self.issue.add_translated_item(tr(label),key)
+            if key:
+                swatch=QPixmap(12,12)
+                swatch.fill(QColor(*self.flag_styles[key][0]))
+                self.issue.setItemIcon(self.issue.count()-1,QIcon(swatch))
+        self.issue.currentIndexChanged.connect(window.update_tracking_timeline)
         self.previous = CompactTextButton(tr('Previous flag'))
         self.next = CompactTextButton(tr('Next flag'))
         self.previous.clicked.connect(lambda:self.jump(False))
@@ -256,19 +265,38 @@ class PosePanel(PoseEditMixin, QWidget):
         dialog.accepted.connect(save)
         dialog.open()
 
-    def jump(self, forward):
+    def flag_ranges(self):
+        from core.reviewer_core import contiguous_ranges
         rows = self.w.session.working_df
+        key = (id(rows),self.w._annotation_revision,len(rows))
+        if getattr(self,'_flags_key',None)!=key:
+            frames = {self.issue.itemData(i):set() for i in range(1,self.issue.count())}
+            if 'pose_review' in rows:
+                for frame,status in zip(rows['frame'],rows['pose_review']):
+                    if isinstance(status,str) and status not in ('','model','manual'):
+                        for flag in status.split(','):
+                            if flag in frames:
+                                frames[flag].add(int(frame))
+            self._flags = {flag:contiguous_ranges(sorted(values)) for flag,values in frames.items() if values}
+            self._flags_key = key
         issue = self.issue.currentData()
-        if 'pose_review' in rows:
-            status = rows['pose_review']
-            keys = [issue] if issue else [self.issue.itemData(i) for i in range(1,self.issue.count())]
-            mask = status.astype('string').str.contains(r'(?:^|,)(?:'+'|'.join(keys)+r')(?:,|$)',na=False)
-            frames = rows.loc[mask,'frame']
-            current = self.w.current_frame
-            candidates = frames[frames>current] if forward else frames[frames<current]
-            if not candidates.empty:
-                self.w.seek_frame(int(candidates.min() if forward else candidates.max()),preserve_playback=False)
-                return
+        return {k:v for k,v in self._flags.items() if not issue or k==issue}
+
+    def flag_bands(self):
+        return [(ranges,*self.flag_styles[key]) for key,ranges in self.flag_ranges().items()]
+
+    def jump(self, forward):
+        current = self.w.current_frame
+        candidates = []
+        for ranges in self.flag_ranges().values():
+            for start,end in ranges:
+                if forward and end>current:
+                    candidates.append(max(start,current+1))
+                elif not forward and start<current:
+                    candidates.append(min(end,current-1))
+        if candidates:
+            self.w.seek_frame(min(candidates) if forward else max(candidates),preserve_playback=False)
+            return
         self.w.statusBar().showMessage(tr('No further pose flags.'), 5000)
 
     def previewing(self):
@@ -321,9 +349,9 @@ class PosePanel(PoseEditMixin, QWidget):
             self.output.setPlaceholderText(tr('Create a new result'))
             self.pick_output = CompactTextButton(tr('Save as'))
             self.pick_output.clicked.connect(self.choose_output)
-            grid.addWidget(self.output_label, 2, 0, alignment=Qt.AlignLeft)
-            grid.addWidget(self.output, 2, 1)
-            grid.addWidget(self.pick_output, 2, 2)
+            grid.addWidget(self.output_label, 3, 0, alignment=Qt.AlignLeft)
+            grid.addWidget(self.output, 3, 1)
+            grid.addWidget(self.pick_output, 3, 2)
             self.boris_label = QLabel(tr('Observation:'))
             self.boris_observation = QComboBox()
             self.boris_observation.setProperty('translateChoices',False)
@@ -338,20 +366,29 @@ class PosePanel(PoseEditMixin, QWidget):
             self.boris_alignment.currentIndexChanged.connect(self.preview_boris)
             self.import_hint = QLabel()
             self.import_hint.setWordWrap(True)
-            self.import_hint.setMinimumHeight(self.import_hint.fontMetrics().lineSpacing() * 2 + 4)
-            grid.addWidget(self.import_hint, 3, 0, 1, 3)
+            self.import_hint.setFixedHeight(self.import_hint.fontMetrics().lineSpacing() * 2 + 4)
+            grid.addWidget(self.import_hint, 4, 0, 1, 3)
             self.convert = CompactTextButton(tr('Import'))
             self.convert.clicked.connect(self.import_poses)
             self.report = QLabel()
             self.report.setTextFormat(Qt.PlainText)
             self.report.setWordWrap(True)
             self.report.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            grid.addWidget(self.report, 4, 0, 1, 2)
-            grid.addWidget(self.convert, 4, 2)
+            self.report.setFixedHeight(self.report.fontMetrics().lineSpacing() * 3 + 4)
+            grid.addWidget(self.report, 5, 0, 1, 2)
+            grid.addWidget(self.convert, 5, 2)
+            for label in (self.import_hint,self.report):
+                label.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
+            metrics = self.convert.fontMetrics()
+            width = max(metrics.horizontalAdvance('Convert and import')+32,
+                        metrics.horizontalAdvance(tr('Convert and import'))+32,
+                        self.boris_alignment.sizeHint().width(),self.detect_format.sizeHint().width())
+            for button in (self.pick_source,self.detect_format,self.boris_alignment,self.pick_output,self.convert):
+                button.setFixedWidth(width)
             self.source.textChanged.connect(self.source_changed)
             self.import_format.currentIndexChanged.connect(self.import_format_changed)
             self.import_format_changed()
-            dialog.resize(630, dialog.sizeHint().height())
+            dialog.setFixedSize(max(660,dialog.sizeHint().width()), dialog.sizeHint().height())
         if self.convert.isEnabled():
             self.report.setText('')
             path = source or self.external_source or self.w.manual_track_path
@@ -384,15 +421,19 @@ class PosePanel(PoseEditMixin, QWidget):
         boris = kind=='boris'
         pose = kind not in ('tracker','boris')
         for widget in (self.output_label, self.output, self.pick_output):
-            widget.setVisible(not boris)
             widget.setEnabled(pose)
         for widget in (self.boris_label,self.boris_observation,self.boris_alignment):
-            widget.setVisible(boris)
+            widget.setEnabled(boris)
         if boris:
-            self.convert.setText(tr('Import events'))
-            self.import_hint.setText(tr('Adds events to Edit → Events. Check the observation and alignment. Save annotations to keep them.'))
+            self.output.clear()
+            self.output.setPlaceholderText(tr('No conversion required'))
+            self.convert.setText(tr('Import reference'))
+            self.import_hint.setText(tr('Read-only reference in Edit → Events. Use Event types → Match BORIS to add selected events.'))
             self.load_boris()
             return
+        with QSignalBlocker(self.boris_observation):
+            self.boris_observation.clear()
+        self.boris_project = None
         source = Path(self.source.text().strip())
         if not pose:
             self.output.clear()
@@ -440,7 +481,7 @@ class PosePanel(PoseEditMixin, QWidget):
         self.preview_boris()
 
     def preview_boris(self):
-        from core.boris import read_events, additions, media_name
+        from core.boris import read_events, media_name
         w = self.w
         self.report.clear()
         key = self.boris_observation.currentData()
@@ -466,21 +507,19 @@ class PosePanel(PoseEditMixin, QWidget):
         except (ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError) as exc:
             self.report.setText(tr(str(exc)))
             return
-        current = w.normalized_info_events()
-        new = additions(current,events)
         media = media_name(self.boris_project['observations'][key])
         warning = '' if media.casefold()==Path(w.session.video_path).name.casefold() else tr('Different filename. Verify the video before importing.')+' '
-        self.report.setText(warning + tr('Add {v0} events · {v1} already imported · {v2} frame/time differences',
-            v0=len(new), v1=len(events)-len(new), v2=differences))
-        return current+new if new else None
+        self.report.setText(warning + tr('{v0} reference events · {v1} frame/time differences',
+            v0=len(events), v1=differences))
+        return events
 
     def import_boris(self):
         events = self.preview_boris()
-        if events and self.w.commit_info_events(events, note='Import BORIS events'):
+        if events:
+            self.w.set_boris_reference(events)
             self.import_dialog.accept()
             self.w.command_mode_tabs.setCurrentWidget(self.w.edit_tab_widget)
             self.w.edit_tabs.setCurrentWidget(self.w.events_tab_widget)
-            self.w.update_info_events_table()
 
     def import_poses(self):
         video = self.w.session.video_path
@@ -728,13 +767,7 @@ class PosePanel(PoseEditMixin, QWidget):
             w.update_change_preview()
 
     def drag_position(self, obj, pos):
-        # Only a deliberate drag of one point can snap to the image boundary.
-        clamp = self.drag and self.drag[3] is not None and self.drag[4]=='place'
-        if not clamp:
-            return obj.widget_to_source_float(pos)
-        from core.pose_edit import clamp_drag
-        x,y = obj.widget_to_source_float(pos,allow_outside=True)
-        return clamp_drag(x,y,self.w.session.width,self.w.session.height)
+        return obj.widget_to_source_float(pos,allow_outside=True)
 
     def eventFilter(self,obj,event):
         w = self.w

@@ -91,7 +91,7 @@ Open the corresponding video. In **File → Import → Select**, choose the sour
 | Single-video SLEAP project (SLP) | New SQLite database. Check the identity of untracked instances separately from named tracks |
 | Prediction blocks starting with `000000.npz` | Keep consecutive blocks together in the same directory |
 | Pose CSV | One instance per row in frame order. Include `frame0,x1,y1,x2,y2,conf` and `name_x,name_y,name_score` for each named node. The first frame is 0 |
-| BORIS project (.boris) | Select an observation to add to **Edit → Events**. See chapter 11 |
+| BORIS project (.boris) | View a read-only observation in **Edit → Events**. Match selected behaviors before saving them as events. See chapter 11 |
 
 For pose conversion choose an unused SQLite path. The current project displays a read-only overlay. To edit, open that database as an annotation. Closing the import leaves both files intact. Select inference weights in **Inference → Model**.
 

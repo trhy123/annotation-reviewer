@@ -44,13 +44,15 @@ class TestPoseTrack(unittest.TestCase):
         self.assertEqual(update['box'],dict(x=50,y=40,w=0,h=0))
         row = apply_points(buf,2,pose,'manual',240,150,box_nodes=['left','root'],padding=.1)
         moved = curve_result(row,(0,0),'left','point',240,150)
-        self.assertEqual((moved['x'],moved['y'],moved['w'],moved['h']),(33,33,66,66))
+        self.assertEqual((moved['x'],moved['y'],moved['w'],moved['h']),(30,30,72,72))
         hidden = edit_point(row,'root','remove',None,None,240,150)
         self.assertEqual(hidden['box']['w'],0)
         restored = edit_point(dict(row,**hidden),'root','place',60,60,240,150)
         self.assertEqual(restored['box']['w'],row['w'])
+        beyond=edit_point(row,'root','place',245.5,-12,240,150)
+        self.assertEqual(point(decode(beyond['pose_json']),'root'),(245.5,-12))
         with self.assertRaises(ValueError):
-            edit_point(row,'root','place',240,60,240,150)
+            edit_point(row,'root','place',float('inf'),60,240,150)
 
     def test_ambiguity_and_missing(self):
         _,p=fixture()
@@ -61,6 +63,20 @@ class TestPoseTrack(unittest.TestCase):
         self.assertEqual(choose_instance([candidate(nearby),candidate(far)],p,45),candidate(nearby))
         self.assertIsNone(choose_instance([candidate(nearby)]*2,p,45))
         self.assertIsNone(choose_instance([candidate(far)],p,45))
+
+    def test_templates_from_partial_frames(self):
+        _,p=fixture()
+        image=np.random.default_rng(6).integers(0,256,(150,240,3),np.uint8)
+        keys=list(p['nodes'])
+        cfg=TrackingSettings(search_width=56,search_height=56,weight_mode='Fixed')
+        p['nodes']['tail'].update(x=None,y=None,state='missing')
+        active,_=template_step({},image,1,cfg,p,keys,(24,24),True,seed=True)
+        self.assertEqual(set(active),{'left','root','right'})
+        _,p=fixture()
+        p['nodes']['left'].update(x=-10)
+        active,_=template_step(active,image,2,cfg,p,keys,(24,24),True,seed=True)
+        self.assertEqual(set(active),set(keys))
+        self.assertEqual([len(active[k].templates) for k in keys],[1,2,2,1])
 
     def test_template_branch(self):
         _,p=fixture()
@@ -134,6 +150,17 @@ class TestTrackingPointPanel(unittest.TestCase):
         row=self.controller.buffer.rows[1]
         self.assertEqual((row['x'],row['y'],row['w'],row['h']),(70,55,30,20))
         self.assertEqual(point(decode(row['pose_json']),'tail'),(160,80))
+
+    def test_partial_mark_preserves_previous_frame_templates(self):
+        pt=self.prepare(3)
+        pt.mark((40,40))
+        image=np.random.default_rng(2).integers(0,256,(150,240,3),np.uint8)
+        pt.engines,_=template_step({},image,1,TrackingSettings(),pt.current(),pt.keys(),(24,24),True,seed=True)
+        self.window.current_frame=2
+        self.panel.point_name.setCurrentIndex(1)
+        pt.mark((-15.5,60))
+        self.assertEqual(point(pt.current(),'root'),(-15.5,60))
+        self.assertIn('left',pt.engines)
 
     def test_missing_lock_and_copy_both_directions(self):
         pt=self.prepare(3)

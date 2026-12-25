@@ -2,6 +2,7 @@
 from collections import Counter
 import json
 import math
+import re
 from pathlib import Path
 
 
@@ -87,17 +88,80 @@ def read_events(project, observation, source, *, to_frame, total, duration, by_f
     return events, differences
 
 
-def additions(existing, incoming):
-    """Preserve manual edits and the multiplicity of identical observations."""
+def name_pattern(text, regex):
+    """Match the complete original name. Each wildcard captures one pairing field."""
+    if not regex:
+        text = re.escape(text).replace(r'\*','(.*?)').replace(r'\?','(.)')
+    try:
+        return re.compile(text)
+    except (re.error,OverflowError,RecursionError):
+        raise ValueError('Invalid regex') from None
+
+
+def point_pairs(reference, start, end, regex):
+    """Pair only alternating endpoints within a subject, modifier and capture group."""
+    begin, finish = name_pattern(start,regex), name_pattern(end,regex)
+    if begin.groups != finish.groups:
+        raise ValueError('Use the same number of captures in both patterns.')
+    pending, pairs, skipped = {}, [], []
+    for event in sorted(reference,key=lambda e:e['start']):
+        source = event['boris']
+        if not source['kind'].startswith('Point'):
+            continue
+        a = begin.fullmatch(source['behavior'])
+        b = finish.fullmatch(source['behavior'])
+        if a and b:
+            raise ValueError('Start and end patterns overlap.')
+        if not (a or b):
+            continue
+        key = source['subject'], source['modifier'], (a or b).groups()
+        if a:
+            pending.setdefault(key,[]).append(event)
+        else:
+            starts = pending.pop(key,[])
+            if len(starts)==1:
+                pairs.append((starts[0],event))
+            else:
+                skipped.extend(starts)
+                skipped.append(event)
+    for starts in pending.values():
+        skipped.extend(starts)
+    return pairs, skipped
+
+
+def interval_event(first, last, target):
+    item = dict(type=target,start=first['start'],end=last['end'])
+    data = first['boris']
+    comments = dict.fromkeys((data['records'][0][4],last['boris']['records'][0][4]))
+    note = ' · '.join(str(v) for v in (data['subject'],data['modifier'],*comments) if v)
+    if note:
+        item['note'] = note
+    return item
+
+
+def matched_events(reference, mapping, existing):
+    """Map chosen references without copying project metadata."""
+    items = []
+    for event in reference:
+        target = mapping.get(event['type'])
+        if target:
+            item = dict(type=target,start=event['start'],end=event['end'])
+            if event.get('note'):
+                item['note'] = event['note']
+            items.append(item)
+    return new_events(items,existing)
+
+
+def new_events(items, existing):
+    """Skip existing records while preserving multiplicity."""
     def key(event):
-        data = event['boris']
-        return json.dumps([data.get(k) for k in ('observation','media','records')], ensure_ascii=False)
-    counts = Counter(key(e) for e in existing if isinstance(e.get('boris'), dict))
+        return event['type'], event['start'], event['end'], event.get('note','')
+    counts = Counter(key(e) for e in existing)
     new = []
-    for event in incoming:
-        k = key(event)
+    for item in items:
+        k = key(item)
         if counts[k]:
             counts[k] -= 1
         else:
-            new.append(event)
+            new.append(item)
     return new

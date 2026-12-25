@@ -313,8 +313,6 @@ class PointTracking:
             c.status(str(exc))
             return False
         self.pending.pop(w.current_frame,None)
-        if not c.running:
-            self.engines.clear()
         w.schedule_recovery_snapshot('tracking-pending')
         w.schedule_tracking_overlay_refresh()
         if self.drawer.isVisible():
@@ -362,7 +360,7 @@ class PointTracking:
         if node.get('locked'):
             c.status(tr('Unlock this point first.'))
             return
-        if xy and not (0<=xy[0]<w.session.width and 0<=xy[1]<w.session.height):
+        if xy and not all(map(math.isfinite,xy)):
             return
         previous_box=None
         copied=bool(xy and self.mode==5 and not drag)
@@ -419,7 +417,7 @@ class PointTracking:
     def translated_box(self,row,dx,dy):
         if row.get('w',0)>0 and row.get('h',0)>0:
             return centered_box(row['x']+dx,row['y']+dy,row['w'],row['h'],
-                                self.w.session.width,self.w.session.height)
+                                self.w.session.width,self.w.session.height,allow_outside=True)
 
     def click(self, event, pos, xy):
         c,w=self.c,self.w
@@ -428,10 +426,9 @@ class PointTracking:
         if event.type()==QEvent.MouseButtonRelease:
             drag,self.drag=self.drag,None
             if drag and drag[1]==w.current_frame and (pos-drag[0]).manhattanLength()>=3:
-                from core.pose_edit import clamp_drag
                 xy = xy or w.tracking_input.source_point(pos,allow_outside=True)
                 if xy:
-                    self.mark(clamp_drag(*xy,w.session.width,w.session.height),drag=True)
+                    self.mark(xy,drag=True)
             return bool(drag)
         if not xy or c.busy and not c.running:
             return True
@@ -499,7 +496,8 @@ class PointTracking:
         p.point_set.setChecked(False)
         current=self.current()
         self.run_keys=self.keys()
-        if not any(point(current,k) for k in self.run_keys):
+        if not any((xy:=point(current,k)) and 0<=xy[0]<w.session.width and 0<=xy[1]<w.session.height
+                   for k in self.run_keys):
             c.status(tr('Mark the starting points, then press Start.'))
             return
         self.previous=current

@@ -27,8 +27,8 @@ def moved_pose(pose, anchor, x, y, width, height):
         if node.get('locked') or node.get('x') is None:
             continue
         nx, ny = node['x'] + x - old[0], node['y'] + y - old[1]
-        if not (0 <= nx < width and 0 <= ny < height):
-            raise ValueError('A point would leave the image.')
+        if not (math.isfinite(nx) and math.isfinite(ny)):
+            raise ValueError('Provide finite point coordinates.')
         node.update(x=nx,y=ny,origin='copied',score=None)
     return result
 
@@ -110,7 +110,7 @@ def template_step(engines, image, frame, settings, pose, keys, size, linked, *, 
     for key in keys:
         xy=point(pose,key)
         if seed:
-            if xy:
+            if xy and 0<=xy[0]<image.shape[1] and 0<=xy[1]<image.shape[0]:
                 box=dict(x=xy[0],y=xy[1],w=size[0]+size[0]%2,h=size[1]+size[1]%2)
                 if key in active:
                     active[key].add_template(image,frame,box)

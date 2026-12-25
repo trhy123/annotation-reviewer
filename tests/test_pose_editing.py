@@ -61,8 +61,8 @@ class PoseGeometryTests(unittest.TestCase):
         b['pose_json']=encode(original)
         with self.assertRaises(ValueError):
             transform(b,{'x':65},'move')
-        with self.assertRaises(ValueError):
-            transform(a,{'x':0},'move',200,100)
+        outside=decode(transform(a,{'x':0},'move',200,100)['pose_json'])
+        self.assertLess(point(outside,'left')[0],0)
         self.assertIsNone(curve_result(b,(10,20),'left','point',200,100))
 
     def test_point_only_interpolation_across_missing_instance(self):

@@ -481,8 +481,8 @@ class ReviewerAPI(QObject, WorkflowActions):
             if not c.manual_active or w.playback_is_running() or frame != w.current_frame:
                 raise ValueError('Check manual mode and current paused frame.')
             if kind == 'point':
-                if x is None or y is None or not (0 <= x < w.session.width and 0 <= y < w.session.height):
-                    raise ValueError('Point outside the video.')
+                if not all(type(v) in (int,float) and math.isfinite(v) for v in (x,y)):
+                    raise ValueError('Provide finite point coordinates.')
                 c.manual_point(x, y, advance=False)
             else:
                 c.delete_point()
@@ -602,15 +602,11 @@ class ReviewerAPI(QObject, WorkflowActions):
             self.parent().toggle_play()
 
     def _box(self, box):
-        w = self.parent()
         if not isinstance(box, dict) or set(box) != {'x', 'y', 'w', 'h'} or not all(math.isfinite(float(v)) for v in box.values()):
             raise ValueError('Provide finite x, y, w and h.')
         box = {k: float(v) for k, v in box.items()}
         if min(box['w'], box['h']) <= 0:
             raise ValueError('Box dimensions must be positive.')
-        if w.session.width and w.session.height and not (
-                0 <= box['x'] < w.session.width and 0 <= box['y'] < w.session.height):
-            raise ValueError('Box centre outside the source image.')
         return box
 
     def _update_box(self, uid: str, box: dict, revision: list):

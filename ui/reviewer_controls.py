@@ -188,6 +188,8 @@ def discover(window):
                         ('inference.details', getattr(window, 'inference_details', None)),
                         ('roi', getattr(window, 'region_panel', None)),
                         ('roi.shape', getattr(getattr(window, 'region_panel', None), 'shape_dialog', None)),
+                        ('events.types', getattr(window,'event_types_dialog',None)),
+                        ('events.boris', getattr(window,'boris_match_dialog',None)),
                         ('pose', getattr(window, 'pose_panel', None)),
                         ('pose.style', getattr(getattr(window,'pose_panel',None),'style_dialog',None)),
                         ('pose.options', getattr(getattr(window,'pose_panel',None),'edit_options',None)),

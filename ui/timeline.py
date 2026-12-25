@@ -692,7 +692,7 @@ class TimelineMixin:
         event_ranges = (
             [
                 (int(event["start"]), int(event["end"]), str(event["type"]))
-                for event in self.normalized_info_events()
+                for event in self.normalized_info_events() + self.boris_events()
             ]
             if self.info_events_page_active()
             else []
@@ -701,6 +701,8 @@ class TimelineMixin:
         event_types=sorted(enumerate(event_types),key=lambda item:(safe_int(item[1][1].get('priority'),item[0]+1),item[0]),reverse=True)
         self.slider.event_styles = {key:(tuple(bytes.fromhex(row['color'].lstrip('#'))),5*int(row['band'])+5)
             for _index,(key,row) in event_types if row['enabled'] and int(row['band'])>0}
+        if self.info_events_page_active():
+            self.slider.event_styles.update({e['type']:((0,139,145),20) for e in self.boris_events()})
         from core.markers import extra_analysis_boundaries
 
         markers = self.visible_markers()

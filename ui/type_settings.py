@@ -312,6 +312,12 @@ class EventTypesDialog(QDialog):
         self.table=window.event_types_table=TypeSettingsTable(window.event_types,'event_types')
         layout.addWidget(self.table)
         controls = table_buttons(self.table, window, move=self.move)
+        self.import_boris=QPushButton(tr('Import BORIS'))
+        self.match_boris=QPushButton(tr('Match BORIS'))
+        self.import_boris.clicked.connect(lambda:self.open_boris(False))
+        self.match_boris.clicked.connect(lambda:self.open_boris(True))
+        controls.addWidget(self.import_boris)
+        controls.addWidget(self.match_boris)
         save=QPushButton(tr('Save settings'));save.clicked.connect(window.save_type_settings)
         close=QPushButton(tr('Close'));close.clicked.connect(self.accept)
         cancel=QPushButton(tr('Cancel'));cancel.clicked.connect(self.reject)
@@ -325,6 +331,18 @@ class EventTypesDialog(QDialog):
         self.table.model().rowsInserted.connect(self.preview)
         self.table.model().rowsRemoved.connect(self.preview)
         self.settings_saved()
+
+    def open_boris(self,match):
+        self.accept()
+        if self.isVisible():
+            return
+        w=self.reviewer
+        if match:
+            from ui.boris_match import BorisMatchDialog
+            w.boris_match_dialog=BorisMatchDialog(w)
+            w.boris_match_dialog.open()
+        else:
+            w.pose_panel.open_import(boris=True)
 
     def settings_saved(self):
         self.original=[dict(row) for row in self.reviewer.event_types]
@@ -366,6 +384,7 @@ def show_event_types(window):
     dialog=getattr(window,'event_types_dialog',None)
     if dialog is None:
         dialog=window.event_types_dialog=EventTypesDialog(window)
+    dialog.match_boris.setEnabled(bool(window.boris_events()))
     if not dialog.isVisible():
         dialog.settings_saved()
     dialog.show();dialog.raise_();dialog.activateWindow()

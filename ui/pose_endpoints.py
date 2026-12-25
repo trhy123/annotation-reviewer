@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QHeaderView, QTableWidgetItem
 
 from app.i18n import tr
 from core.pose import decode
-from core.pose_edit import inside
+from core.pose_edit import finite_point
 from core.reviewer_core import safe_int
 from ui.widgets import QComboBox, QTableWidget
 
@@ -216,7 +216,7 @@ class PoseEndpoints(QTableWidget):
                         x,y = float(item['x']),float(item['y'])
                     except ValueError:
                         raise ValueError(tr('Enter both coordinates for {point}.',point=name)) from None
-                    inside(x,y,self.w.session.width,self.w.session.height)
+                    finite_point(x,y)
                 nodes[name] = dict(x=x,y=y,state=state,score=None)
             if nodes:
                 result.append(dict(frame=f,nodes=nodes))

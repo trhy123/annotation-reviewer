@@ -35,12 +35,91 @@ class PoseWorkflowTests(unittest.TestCase):
         w.current_frame = int(frames[0])
         rows['pose_review'] = 'model'
         rows.loc[rows.frame==frames[2], 'pose_review'] = 'multiple,missing_point'
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentWidget(panel)
         with patch.object(w, 'seek_frame') as seek:
             for action in ('','missing_point','multiple'):
                 panel.issue.setCurrentIndex(panel.issue.findData(action))
+                self.assertEqual(len(w.slider.extra_bands),1 if action else 2)
+                if not action:
+                    self.assertEqual({b[2] for b in w.slider.extra_bands},{10,15})
+                self.assertEqual(w.slider.extra_bands[0][0],[(frames[2],frames[2])])
                 panel.jump(True)
                 seek.assert_called_once_with(int(frames[2]),preserve_playback=False)
                 seek.reset_mock()
+        w.edit_tabs.setCurrentWidget(w.events_tab_widget)
+        self.assertFalse(w.slider.extra_bands)
+
+    def test_boris_reference_is_separate_until_mapped(self):
+        from PySide6.QtCore import Qt
+        w=self.w
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentWidget(w.events_tab_widget)
+        before=w.normalized_info_events()
+        ref=[dict(type='BORIS · LED_A',start=3,end=3,boris=dict(behavior='LED_A',kind='Point event'))]
+        w.set_boris_reference(ref)
+        column=len(before)
+        item=w.info_events_table.item(0,column)
+        self.assertEqual(item.text(),'LED_A')
+        self.assertFalse(item.flags() & Qt.ItemIsEditable)
+        self.assertIn((3,3,'BORIS · LED_A'),w.slider.event_ranges)
+        w.select_info_event_columns([column])
+        w.delete_selected_info_events()
+        self.assertEqual(w.normalized_info_events(),before)
+        self.assertEqual(w.boris_events(),ref)
+        w.info_event_types_btn.click()
+        w.event_types_dialog.match_boris.click()
+        dialog=w.boris_match_dialog
+        self.assertFalse(dialog.apply.isEnabled())
+        dialog.pattern.setText('BORIS*')
+        self.assertFalse(dialog.table.selectionModel().selectedRows())
+        dialog.pattern.setText('LED_?')
+        self.assertEqual(len(dialog.table.selectionModel().selectedRows()),1)
+        dialog.mode.setCurrentIndex(1)
+        dialog.pattern.setText('[')
+        self.assertFalse(dialog.assign.isEnabled())
+        self.assertFalse(dialog.table.selectionModel().selectedRows())
+        dialog.pattern.setText('LED_[AB]')
+        self.assertEqual(len(dialog.table.selectionModel().selectedRows()),1)
+        dialog.target.setCurrentIndex(1)
+        dialog.assign.click()
+        target=dialog.target.currentData()
+        self.assertEqual(dialog.preview(),[dict(type=target,start=3,end=3)])
+        with patch.object(w,'prepare_for_annotation_edit',return_value=True):
+            dialog.apply.click()
+        self.assertIn(dict(type=target,start=3,end=3),w.normalized_info_events())
+        w.set_boris_reference([])
+        self.assertEqual(len(w.normalized_info_events()),len(before)+1)
+
+    def test_match_point_pairs_commits_only_intervals(self):
+        w=self.w
+        ref=[]
+        for frame,key in enumerate(('T2-1','T3-1','T2-2','T4-2'),1):
+            data=dict(behavior=key,kind='Point event',subject='A',modifier='',records=[[0,'A',key,'','']])
+            ref.append(dict(type='BORIS · '+key,start=frame,end=frame,boris=data))
+        w.set_boris_reference(ref)
+        w.info_event_types_btn.click()
+        w.event_types_dialog.match_boris.click()
+        dlg=w.boris_match_dialog
+        dlg.tabs.setCurrentIndex(1)
+        dlg.pair_target.setCurrentIndex(1)
+        dlg.start_pattern.setText('T*-1')
+        dlg.end_pattern.setText('T*-2')
+        target=dlg.pair_target.currentData()
+        interval=dict(type=target,start=1,end=3,note='A')
+        self.assertEqual(dlg.preview(),[interval])
+        self.assertEqual(dlg.pair_table.rowCount(),3)
+        dlg.pair_mode.setCurrentIndex(1)
+        dlg.start_pattern.setText('[')
+        self.assertFalse(dlg.apply.isEnabled())
+        dlg.start_pattern.setText(r'T(\d+)-1')
+        dlg.end_pattern.setText(r'T(\d+)-2')
+        self.assertEqual(dlg.preview(),[interval])
+        self.assertNotIn(interval,w.normalized_info_events())
+        with patch.object(w,'prepare_for_annotation_edit',return_value=True):
+            dlg.apply.click()
+        self.assertIn(interval,w.normalized_info_events())
+        self.assertEqual(w.boris_events(),ref)
 
     def test_import_detect_override_and_restore(self):
         panel, api = self.w.pose_panel, self.w.reviewer_api
@@ -53,6 +132,10 @@ class PoseWorkflowTests(unittest.TestCase):
             self.app.processEvents()
         self.assertEqual(panel.import_format.currentData(), 'slp')
         self.assertEqual(panel.output.text(), 'demo.sqlite')
+        def geometry():
+            return [widget.geometry() for widget in (panel.import_dialog,panel.pick_source,
+                    panel.detect_format,panel.pick_output,panel.convert,panel.boris_alignment)]
+        initial=geometry()
         control('import_format', 'index', 0)
         self.assertFalse(panel.output.isEnabled())
         self.assertFalse(panel.output.text())
@@ -68,12 +151,18 @@ class PoseWorkflowTests(unittest.TestCase):
         control('source', 'text', 'clip.boris')
         self.assertEqual(panel.import_format.currentData(), 'boris')
         self.assertTrue(panel.boris_observation.isVisible())
-        self.assertFalse(panel.output.isVisible())
+        self.assertTrue(panel.output.isVisible())
+        self.assertFalse(panel.output.isEnabled())
+        self.assertTrue(panel.boris_observation.isEnabled())
+        self.assertLess(panel.boris_observation.y(),panel.output.y())
+        self.assertEqual(initial,geometry())
         control('boris_alignment', 'index', 1)
         self.assertEqual(panel.boris_alignment.currentData(), 'frame')
         control('source', 'text', 'demo.slp')
         self.assertTrue(panel.output.isVisible())
-        self.assertFalse(panel.boris_observation.isVisible())
+        self.assertTrue(panel.boris_observation.isVisible())
+        self.assertFalse(panel.boris_observation.isEnabled())
+        self.assertEqual(initial,geometry())
 
     def test_named_styles_survive_reopen_and_do_not_edit_class_or_coordinates(self):
         import test_settings_roundtrip
@@ -772,8 +861,11 @@ class PoseWorkflowTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 api.call('edit',revision=previous,**args)
             with self.assertRaises(ValueError):
-                do('edit',**dict(args,x=-2))
+                do('edit',**dict(args,x=float('nan')))
             self.assertEqual(api.revision(),previous)
+            do('edit',**dict(args,x=-2.5))
+            self.assertEqual(head(),(-2.5,21))
+            do('undo')
             do('edit',**args)
             self.assertEqual(head(),(74,21))
             with self.assertRaises(ValueError):

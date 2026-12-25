@@ -2,7 +2,7 @@
 
 [Back to the chapter index](00_Annotation_Reviewer_User_Manual.md)
 
-## 16.1 Choose an entry point
+## 16.1 Interfaces and use cases
 
 | Task | Entry point |
 | --- | --- |
@@ -14,14 +14,14 @@
 
 External clients connect to this window through a local socket. The assistant sends requests to a provider you select. They share operations and have independent permissions. Start with a project copy.
 
-## 16.2 Start and stop a session
+## 16.2 MCP connections and permissions
 
 1. Open **Display → Others → MCP → Details**. Select **Disabled**, **Read only** or **Read and write** for this run. A fresh installation starts read only. Explicit off preferences are respected. Use the outer **Enable** checkbox and save Others or All to set startup access. Write permission always requires a new grant after restart.
 2. **Read only** permits 12 queries including frames, annotations, paths and unsaved changes. **Read and write** permits another 23 actions including edits, undo and file writes. A permission change immediately affects all external clients of this window. **Disabled** closes the listener and invalidates the session key. Closing the built-in assistant leaves MCP available.
 3. **Copy configuration** provides single-session JSON. Reviewer uses a local socket and a stdio adapter. The default command uses `uv` to run `scripts/reviewer_mcp.py` and may download dependencies on first use. Alternatively, specify a Python 3.11+ executable with `mcp>=1.20,<2` and `PySide6-Essentials>=6.7,<7`, pass only the absolute script path and retain the `AR_REVIEWER_SESSION` environment variable. Keep this configuration out of repositories, shared files and chat messages.
 4. Open a project copy. In the external client ask “Use reviewer state and scene to report the current frame, selected IDs and unsaved state without making changes.” To test writes, enable read and write, read the latest revision, change one box, check annotations and history, then undo. Wait for the overlay frame to match the target frame before interpreting images. Handle native pickers, permissions and unlisted confirmations locally. After a pending response or timeout check state before retrying. The first operation may still finish.
 
-### External client setup
+### 16.2.1 External client configuration
 
 | Client | Steps |
 | --- | --- |
@@ -34,7 +34,7 @@ External clients connect to this window through a local socket. The assistant se
 
 **Temporary access.** Replace the JSON value of `AR_REVIEWER_SESSION` after a restart or disabling access. Both connection methods are local. Keep the discovery file and session key private. Cloud clients may send content to their service. External chats work independently of the built-in assistant.
 
-## 16.3 Read from a separate Python process
+## 16.3 Access from an external Python process
 
 Open a project and start a session. For automatic reconnection use the TOML value of `AR_REVIEWER_DISCOVERY`. For temporary access set `AR_REVIEWER_SESSION` to the value in the configuration's `env` section. Keep the actual value out of scripts, logs and shared files. Run the following from the source root with PySide6 or PySide6 Essentials. Do not call this synchronous client from the Reviewer GUI thread.
 
@@ -50,7 +50,7 @@ print(tabs["command_mode_tabs"]["choices"])
 print([tool["name"] for tool in tools])
 ```
 
-## 16.4 Discover state and available actions
+## 16.4 State queries and available actions
 
 `request("tools")` returns the current tools and schemas. Read-only access includes `state`, `annotations`, `scene`, `image`, `window_info`, `project`, `controls`, `table`, `items`, `history`, `trajectory_state` and `jobs`. Enabling 23 actions gives 35 tools in total. Request one `project` section at a time using `section` with `points`, `events`, `event_types`, `scale`, `scale_draft`, `camera` or `timeline`. Inspect scale drafts separately from committed calibration.
 
@@ -79,7 +79,7 @@ Open **Display → Others → MCP → Details → Tools** for all signatures, pe
 
 All external actions require local permission and a fresh `revision` from `state`. In process, pass `allow_actions=True` and supply the revision for annotation edits and canvas gestures. Refresh after each change. A dialog can produce a `pending` response. Check current state before continuing.
 
-## 16.5 Discover controls before acting
+## 16.5 Control discovery and interaction
 
 With actions enabled, list the tabs, switch to the first one and inspect visible controls. Use the current list of choices to select the intended index. The `tabs` field shows a control’s location. If `verbs` is empty, check the active tab, enabled state and dialogs.
 
@@ -94,7 +94,7 @@ print(request("controls", visible_only=True, limit=10))
 
 For Script, select the File tab, send `click` to `script_btn` and read `controls` again. The range field, export button and cancel button are `script.ranges`, `script.export_btn` and `script.cancel_btn`. Export writes files. Inspect `state.script` for progress and results. Canvas tools, custom dialogs and multi-step tasks depend on the current mode. A control count cannot establish coverage of all operations.
 
-## 16.6 Change and verify one annotation
+## 16.6 Editing and verifying a single annotation
 
 Use a project copy. Pause on a frame with exactly one box and room to its right. This example shifts its centre 0.25 pixels to the right and reads it back. In a multi-object frame, choose a row explicitly by identity and `_review_uid`. A revision check detects document changes. Also check the frame, selection and active tool.
 
@@ -126,7 +126,7 @@ After checking the result, ensure no intervening edit occurred, undo in the GUI 
 | `set_id` | `uid`, `track_id` |
 | `update_box` | `uid`, `box` |
 
-Read `pose_json` and `_review_uid` from `annotations`. Use the latest revision for `edit(kind="pose", uid=uid, node="head", action="place", x=120, y=80, revision=revision)`. Coordinates are decoded source pixels. Use `move` for an instance translation or `remove`, `occlude`, `restore`, `lock` and `swap` for point operations. Verify with a fresh read and `undo`.
+Read `pose_json` and `_review_uid` from `annotations`. Use the latest revision for `edit(kind="pose", uid=uid, node="head", action="place", x=120, y=80, revision=revision)`. Use finite decoded pixel coordinates, including positions outside the frame. Use `move` for an instance translation or `remove`, `occlude`, `restore`, `lock` and `swap` for point operations. Verify with a fresh read and `undo`.
 
 Use `project(section="roi")` for the current region. Reveal `roi.geometry` via `control`, supply a complete `annotation-reviewer.roi` v1 JSON string, click `roi.apply` and read it back. Alternatively use `roi.draw` with `canvas` gestures. File dialogs require local selection. Check `jobs` for arena fitting and import status.
 
@@ -147,19 +147,19 @@ page = api.call("annotations", start=state["frame"], limit=25)
 
 From a worker use the Future returned by `api.submit("state")`. Wait only off the GUI thread. The in-process call `api.call("snapshot", history=True)` returns an independent analysis snapshot. See [architecture](ARCHITECTURE.md) for extension and headless testing.
 
-## 16.8 Ask a model inside Reviewer
+## 16.8 Built-in AI assistant
 
 Click **AI** immediately to the left of **Open Boutlist**. The chat opens on the right. Drag its title bar to dock it elsewhere or double-click the title bar to float it. Expand **Settings** to choose the provider and permissions, then collapse the settings to leave more space for messages. The assistant uses the shared operations directly and can run with MCP off. Closing the dock stops the current request and keeps provider preferences. Floating or docking it preserves the conversation.
 
 Your messages appear in blue on the right. Replies and edits appear on the left. Match edits to **History** by time, operation, ID and frames. Expand **Details** for the original timestamp, tool activity, request counts, text character counts and timings. Character counts cover message text only and cannot determine billed tokens. HTTP providers can supply a public `reasoning_summary`. Otherwise, the status shows the current stage.
 
-### Choose a model and reasoning effort
+### 16.8.1 Model and reasoning effort
 
 Select a **Provider**, verify the address and enter an API key if needed. Click **Refresh** beside Model, select an entry or type the exact model ID. Refresh requests the model list. Some gateways require manual entry. For Codex it starts a temporary local process, reads the models and effort levels available to the signed-in account, then exits. Reviewer caches this list.
 
 **Provider default** omits the reasoning effort parameter. For Codex the menu follows the selected model's advertised levels. For example, select `gpt-6.3-astra` with Low (low), or `gpt-6-luna` with Extra high (xhigh), when available. Other providers show protocol options that individual models may reject. Return to the default in that case. **Reply language** can follow the question, Simplified Chinese or English.
 
-### Connection methods
+### 16.8.2 Connection methods
 
 | Provider | Setup |
 | --- | --- |
@@ -174,7 +174,7 @@ Select a **Provider**, verify the address and enter an API key if needed. Click 
 
 HTTP services must support non-streaming requests. Use HTTPS for remote addresses or HTTP on loopback. CLI entries require executables. Batch files and shell commands are unsupported. Provider profiles in local `settings.ini` retain the address, model, effort, language and action and image permissions. Keys are scoped to provider and address. Windows uses per-account DPAPI. Other platforms store keys in plain text. Clear a key at the original address to remove it. Keep the file private.
 
-### Actions and images
+### 16.8.3 Action permissions and image access
 
 Choose one of **Read only**, **Ask first** (initial default) and **Auto**. Auto applies operations directly. Some file operations cannot be undone. Turn off **Allow video and window images on request** to prevent image requests. Codex and HTTP providers support up to 16 images per turn (long side up to 2048 pixels) with a compatible model. Claude Code and Harness use text only. **Stop** cancels pending operations. Use History for completed edits. External MCP has independent permissions.
 
@@ -182,7 +182,7 @@ The initial message includes a snapshot of the frame, analysis boundaries, selec
 
 On a copy try “Delete the part of track 15 before the start frame.” If analysis starts at frame 866 this targets frames 1–865. Seeking leaves an explicit range valid. A revision change triggers a recheck. Canvas actions and tracking points require the intended frame.
 
-### Sessions, history and retrieval
+### 16.8.4 Session history and search
 
 - **Reuse Codex server** is enabled by default. The first message launches `codex app-server` over stdio. Subsequent requests send only new content. The process exits after 120 seconds of inactivity following a reply, on Stop, when the dock closes or when the project or provider changes. Turning off reuse runs `codex exec --ephemeral` per request. Both operate independently of the desktop window. `codex_https_only` applies to temporary requests. Saved threads use the built-in `openai` provider.
 - **Save chat for this project** is a per-provider preference. For a project with a file path, finished turns save local text under `reviewer-chats` in the application data directory. Project, endpoint, model and connection mode separate records. Up to 200 display entries and 11 exchanges are retained. Choose the setting before starting. Clear chat deletes the active local record. Disabling saving leaves previous records in place.
@@ -190,7 +190,7 @@ On a copy try “Delete the part of track 15 before the start frame.” If analy
 - Other calls and new threads use up to six recent exchanges, limited to 1,800 characters per message. Configured retrieval reduces this to the three most recent exchanges. For earlier context, click **Embeddings**, enter a separate endpoint, embedding model ID and key, and enable **Search earlier chat**. Supported formats include OpenAI compatible, SiliconFlow, Qwen, GLM, Volcengine, MiniMax, Google Gemini, Ollama native and LM Studio.
 - Retrieval is off by default. After three exchanges, the embedding provider receives up to 37 earlier same-project exchanges (240 characters per question and answer) and up to 512 characters of the new question. Vectors are cached in memory. Up to two matches with cosine similarity of at least 0.45 are included as reference. Images and full annotation databases are excluded. Changing projects clears the cache. Existing Codex threads skip retrieval. Search failures fall back to recent messages. Verify edits against current data.
 
-## 16.9 Canvas, coordinates and data volume
+## 16.9 Images, coordinates and data volume
 
 Start with `scene` for the current frame or filter by `track_id`. Read rows according to `columns`. Box centres x and y, width and height use source pixels rounded to two decimal places. Use `annotations` for measurements and exact edits. Request a crop via `image` for occlusion, orientation or identity. PNG preserves small labels and lines. JPEG can reduce transfer size for photographs. Model usage also depends on pixel dimensions, detail settings and the model.
 
@@ -204,7 +204,7 @@ For embedded combos, numeric inputs, checkboxes and text fields, inspect each ro
 
 After opening a Boutlist fill or scale guidance menu, read `controls` again. Use `menu` with a listed index on that popup or `dismiss` to close it. If the preceding request returned `pending`, inspect the menu and state before retrying. Handle native file pickers, overwrite prompts and permissions locally.
 
-## 16.10 Edit a range or trajectory
+## 16.10 Range edits and trajectories
 
 Use `open_file` with an absolute local path and `video`, `annotation`, `manual`, `boutlist` or `review_queue`. Normal confirmations still apply. `edit_range` supports `set_id`, `class`, `delete`, `swap`, `add`, `update_box` and `interpolate` over an inclusive interval for one ID. Reassign an ID to split a track or join non-overlapping parts. Use `new_id` for the second ID in a swap. Add with `label` and `box` only when the ID is absent throughout. Box updates affect existing rows. Interpolation fills only bounded gaps within the selected interval. `tracking` supports manual start, point, delete, undo, redo, pause, finish and cancel.
 
@@ -228,13 +228,15 @@ thumb = request("image", format="jpeg", max_side=512)
 print(thumb["frame"], thumb["overlay_frame"], thumb["size"])
 ```
 
-### 16.10.1 Tracking, import and replay
+## 16.11 Tracking, import and replay
 
 - Inspect visible names with `controls` before calling `control`. In Tracking, `tracking.box_mode` uses indices 0–5 for Fixed box, Previous box, One point, Multiple points, Pts + auto box and Reuse pts + box. `tracking.point_method` uses 0–2 for Linked, Separate and Model. Open `tracking.point_set` to configure nodes. Use Alt plus a `canvas` click at decoded source coordinates, check the pending marks, then use `tracking.finish` and verify the committed rows.
-- `open_file(kind="import", path=...)` opens the same import dialog. For BORIS, open the video first, wait for its index and check `pose.boris_observation`. Set `pose.boris_alignment` to 0 for time or 1 for frame index. Check the preview before clicking `pose.convert`. Use `project(section="events")` to read back the result and save the annotation separately.
+- `open_file(kind="import", path=...)` opens the import dialog. Open the video and wait for indexing before importing BORIS. Check `pose.boris_observation`, set `pose.boris_alignment` to 0 for time or 1 for frame index, then click `pose.convert` to load a read-only reference.
+- Open Event types and click `events.types.match_boris`. Set `events.boris.mode` to wildcard (0) or regular expression (1) and enter the original behavior name pattern in `events.boris.pattern`. Verify the selection, choose `events.boris.target` and click `events.boris.assign`. Check the count, click `events.boris.apply` and verify native events with `project(section="events")`.
+- For paired points, switch `events.boris.tabs` to index 1. Set `events.boris.pair_mode`, `events.boris.pair_target`, `events.boris.start_pattern` and `events.boris.end_pattern`. Inspect the frame ranges and skipped points in `events.boris.pair_table` before applying.
 - Launch `python -m app.launch --replay edits.zip --replay-step 1` to inspect a saved edit. For sequential GUI operations, run `python docs/tutorials/record.py --steps steps.yaml`. Add `--output demo.mp4` to record. Each step waits for work to finish. Declare `wait_for: dialog_open` for steps that leave a dialog open. A failure or timeout stops the sequence. See the [tutorial runner](../tutorials/README.md) for JSON/YAML and confirmation examples.
 
-## 16.11 Batches, tasks and verification
+## 16.12 Batch operations, tasks and verification
 
 Use the latest `state.revision` for each external write. Query `request("tools")` for parameter types. Use this example on a temporary copy after checking IDs and frames. A batch prepares 1–128 independent `edit_range` edits against one starting state and creates one undo entry. Split overlapping ranges for the same ID, including swap and rename targets, into separate calls and refresh state between them.
 

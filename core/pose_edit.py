@@ -45,20 +45,14 @@ def transform(row, box, mode, width=0, height=0):
             raise ValueError('Unlock the points or choose Box only.')
         px = x + (node['x'] - row['x']) * sx
         py = y + (node['y'] - row['y']) * sy
-        inside(px, py, width, height)
+        finite_point(px, py)
         manual(node, px, py)
     return dict(pose_json=encode(pose), pose_review='manual')
 
 
-def clamp_drag(x, y, width, height):
-    """Snap a dragged point to an edge without quantizing in-frame observations."""
-    return (x if 0 <= x < width else max(0, min(width-1, x)),
-            y if 0 <= y < height else max(0, min(height-1, y)))
-
-
-def inside(x, y, width, height):
-    if not math.isfinite(x+y) or (width and not 0 <= x < width) or (height and not 0 <= y < height):
-        raise ValueError('Keep the keypoints inside the source image.')
+def finite_point(x, y):
+    if not (math.isfinite(x) and math.isfinite(y)):
+        raise ValueError('Provide finite point coordinates.')
 
 
 def can_fill(node, replace=False):
@@ -82,7 +76,7 @@ def copy_points(source, target, *, replace=False, keys=None, reference=None, wid
         xy = point(src, k)
         if xy and can_fill(node, replace):
             x,y = xy[0]+b[0]-a[0], xy[1]+b[1]-a[1]
-            inside(x, y, width, height)
+            finite_point(x, y)
             manual(node, x, y)
             node.update(state='visible', copied_from=int(source['frame']))
             count += 1
@@ -221,7 +215,7 @@ def curve_result(row, xy, reference, scope, width, height):
     if scope=='point':
         if not point(pose,reference) or pose['nodes'][reference].get('locked'):
             return None
-        inside(x,y,width,height)
+        finite_point(x,y)
         if (x,y)==point(pose,reference):
             return box
         manual(pose['nodes'][reference], x,y)

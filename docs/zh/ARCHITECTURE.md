@@ -293,7 +293,7 @@ Camera anchor 追踪复用模板引擎，但目标是锚点槽而非物体 ID。
 ### 8.4 关键点、事件导入与重放
 
 - 点追踪由 `ui/point_tracking.py` 和 `tracking/pose_tracking.py` 实现，复用 Tracking 缓冲区和提交路径。无框行用可见点各坐标的中位数作为 x、y，宽高均为零。只有保存了自动框规则（`box_nodes`、`box_padding`）才根据点重建框，模型独立输出的框保持原样。改点、插值和轨迹预览复用 `core.pose.point_geometry`。
-- `core/boris.py` 读取单视频观察记录，按主体、行为代码、修饰符配对并检查时间映射。整批调用 `commit_info_events`。编辑、撤销和 SQLite 读写保留事件的 `boris` 原始记录。不得执行工程内代码。
+- `core/boris.py` 只读解析单视频观察记录，按主体、行为代码和修饰符配对并检查时间映射。禁止执行工程代码。`boris_events()` 仅供当前视频的事件表和时间轴参考，界面显示原名，内部类型带 `BORIS · ` 前缀。按类型匹配或通过 `point_pairs` 按主体、修饰符及捕获值配对点事件后，生成原生类型、帧区间和可选备注，经 `commit_info_events` 一次提交。参考及工程记录不进入会话、历史或 SQLite。
 - 启动回放（`app/review_launch.py`）和 **文件 → 脚本** 复用 `ui/script_replay.py`。验证 ZIP、目录、第 0 步、播放和打开当前项目时的预览。要演示界面操作，使用独立的教程执行程序。
 
 ## 9. Inference 与 Match 的边界
@@ -311,7 +311,7 @@ Raw 缓存是已完成上游筛选的观测，不是原始网络张量。Conf fl
 - `编辑 → 姿态` 复用公共选择、`control`、`canvas`、单实例 `update_box`、撤销和脚本回放。点位操作只作用于当前帧的一个实例。交换任意两点时保留骨架连接和点名。`[pose_styles]` 按点位含义存储样式，未指定时沿用模型名。`[pose_display]` 存储显示开关、箭头样式及按有序点名和含义区分的连线。允许分支和不连通的骨架。预览和导出共用 `rendering/pose_overlay.py`。导出启动时冻结显示设置，按源点坐标投影后再裁剪。样式编辑复用 `MarkerStyleDialog`。
 - `显示 → 姿态 → 连线设置` 中选两个点，添加骨架边或将左点到右点设为显示方向。默认取 `thorax` → `head`，没有对应点时可自选。`后处理设置` 中的熊蜂方向检查独立使用这两个含义，方向突变只做标记。圆形容器熊蜂预设使用上下两个装置及 0.7 NMS。姿态短缺口插值默认关闭，开启后由 `POSE_GAP_MS` 按缺失观测时长控制，默认 100 ms，使用管线帧率换算。
 - Edit 的姿态操作复用 `core/pose_edit.py`。框编辑、点位、补间与轨迹通过原有命令记录位移和点位来源。按名称逐点补间，保留缺失、遮挡及锁定状态。复杂选项复用 `pose.options` 控件发现。
-- 在 `文件 → 导入 → 选择` 核对自动识别的类型，必要时手动指定。Tracker 轨迹直接作为只读参考。分块的首个 `000000.npz`、带命名关键点的姿态 CSV 和单视频 SLP 会转换为独立 SQLite 并只读叠加显示。要编辑，使用标注入口打开新库。导入不运行模型。BORIS 观察记录追加到当前项目的事件列表。
+- 在 `文件 → 导入 → 选择` 核对自动识别的类型，必要时手动指定。Tracker 轨迹直接作为只读参考。分块的首个 `000000.npz`、带命名关键点的姿态 CSV 和单视频 SLP 会转换为独立 SQLite 并只读叠加显示。要编辑，使用标注入口打开新库。导入不运行模型。通过事件类型窗口匹配 BORIS 参考。
 - `inference/model_adapters.py` 负责 Ultralytics Detection/Pose 权重及带元数据的 ONNX、TensorRT、TorchScript 导出，另支持指定 Torchvision Faster/Keypoint R-CNN 的 `.pth`。TensorRT 需要匹配的 GPU 和运行库。只打开可信模型。源码 Worker 的可选包目录为 `.worker-packages/`，媒体运行库目录独立。
 - `inference/sleap_bridge.py` 在当前 Worker 内执行 SLEAP-NN 单栈、双线性上采样、无 stem 的 U-Net 置信图模型。支持单实例、单独质心或质心与居中实例配对。两阶段模型使用同级目录 `centroid` 和 `centered_instance` 中同名的 `.ckpt`，各自附 `training_config.yaml`。可在模型详情打包为单个 `.arpose`，后续无需 YAML 和独立的 SLEAP 环境。
 - `标定 → ROI` 使用 `annotation-reviewer.roi` v1。正选取并集，再减去排除区。无正选时从整幅图像排除。吸附时用 Tab 切换候选与手绘轮廓，Enter 采用，Esc 取消，松开鼠标时按住 Alt 跳过吸附。双圆拟合使用 7 帧中值背景。自动追踪与推理共用 ROI，手动编辑、已有标注和相机锚点不受限。筛选可选择框中心、胸点或任意点位含义（`apply.filter=keypoint`，`apply.keypoint` 存含义）。点位缺失、遮挡或置信度低于 0.5 时回退到框中心。局部模型辅助追踪使用同一规则和输入遮罩。输入遮罩变化后需要重新推理。纯候选过滤可重放完整缓存。批处理可选择指纹历史、同名文件、清单、SQLite、当前模板、双圆拟合或关闭。
