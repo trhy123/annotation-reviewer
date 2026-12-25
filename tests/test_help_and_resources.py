@@ -70,7 +70,12 @@ class HelpResourceTests(unittest.TestCase):
                 labels = window.findChildren(QLabel)
                 self.assertTrue(any(label.text() == 'Conf main:' and 'confidence' in label.toolTip().lower() for label in labels))
                 self.assertTrue(any(label.text() == 'Evolution %:' and 'template' in label.toolTip() for label in labels))
-                self.assertTrue(any(label.text() == 'frame:' and 'Endpoint' in label.toolTip() for label in labels))
+                from ui.help_text import INTERPOLATE_HELP
+                headers = window.interpolate_header_labels
+                self.assertEqual(set(headers), set(INTERPOLATE_HELP))
+                for name, title in zip(('frame', 'id', 'x', 'y', 'w', 'h'), ('Frame', 'ID', 'X', 'Y', 'W', 'H')):
+                    self.assertEqual(headers[name].text(), title)
+                    self.assertEqual(headers[name].toolTip(), INTERPOLATE_HELP[name], name)
                 for field in window.findChildren(QLineEdit) + window.findChildren(QComboBox):
                     if not field.property('helpText'):
                         continue
