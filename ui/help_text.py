@@ -490,6 +490,9 @@ def install_window_help(window):
     for fields in window.anchor_field_edits.values():
         for name, widget in fields.items():
             set_help(widget, INTERPOLATE_HELP[name])
+    # Interpolate A/B fields share column headers.
+    for name, label in window.interpolate_header_labels.items():
+        set_help(label, INTERPOLATE_HELP[name])
     for fields in window.swap_field_edits.values():
         for name, widget in fields.items():
             set_help(widget, SWAP_HELP[name])
