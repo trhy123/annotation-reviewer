@@ -12,6 +12,7 @@ Inference 分成两个子选项卡：
 
 - **Control**：输出目录、模式、Settings、Batch、Choose raw、Start/Pause/Stop、Load、进度，以及设备、half、批大小、管线、等待时间、Workers 和 Follow progress。
 - **Model（模型）**：包含模型信息和 YOLO 参数。Model 下方显示模型家族、训练尺寸及 Training info 按钮。读取在独立进程中完成，不进行推理。只加载可信且受支持的模型。YOLO 常用 .pt，SLEAP 可用兼容的 .ckpt 或 .arpose。默认发行版不含 TensorRT，使用 .engine 需要匹配的运行环境。
+- **导入 SLEAP 模型**。在「浏览」中选择两个阶段的上级目录，或用「选择推理模型」打开任一阶段的 `training_config.yaml`，也可用「SLEAP 双阶段权重」按任意顺序选取两份权重。跨目录时先后选择两个文件。指定新的 `.arpose` 文件名后，程序会核对 U-Net 阶段、骨架和锚点，打包成功后自动选用。目录和配置文件入口优先选择 `best.ckpt`，没有时要求每阶段只有一份权重。
 
 切换模型后重新读取元数据，读取进程仅使用 CPU，不占用正式推理的 CUDA 设备。读取失败或超过 45 秒时显示不可用，悬停查看原因；重新选择模型可重试。模型切换后的旧读取结果不覆盖新选择。
 

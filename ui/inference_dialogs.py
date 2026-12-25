@@ -686,38 +686,8 @@ class ModelTrainingInfoDialog(QDialog):
         layout.addWidget(self.close_btn)
 
     def pack_sleap(self):
-        from ui.reviewer_workflows import job_start, job_end
-        dst, _ = QFileDialog.getSaveFileName(self, tr('Save pose model'),
-            str(self.path.with_suffix('.arpose')), 'Reviewer (*.arpose)')
-        if not dst:
-            return
-        if Path(dst).exists():
-            self.report.setText(tr('Choose a new filename.'))
-            return
-        window = self.parent()
-        try:
-            program, args = window.inference_worker_command()
-        except ValueError as exc:
-            self.report.setText(str(exc))
-            return
-        proc = QProcess(window)
-        job = job_start(window, 'pack_sleap', proc.kill, dst)
-        self.pack.setEnabled(False)
-        self.report.setText(tr('Packing model…'))
+        pack_sleap_selection(self.parent(), self, self.pack, self.report.setText, self.path)
 
-        def finish(code):
-            from shiboken6 import isValid
-            success = code == 0 and Path(dst).is_file()
-            status = 'completed' if success else 'cancelled' if job.get('status') == 'cancel_requested' else 'failed'
-            error = bytes(proc.readAllStandardOutput() or proc.readAllStandardError()).decode('utf8', 'replace')[-500:]
-            job_end(window, job, status, None if success else error)
-            if isValid(self):
-                self.pack.setEnabled(True)
-                self.report.setText(dst if success else error or proc.errorString())
-            proc.deleteLater()
-        proc.errorOccurred.connect(lambda error: finish(1) if error == QProcess.FailedToStart else None)
-        proc.finished.connect(finish)
-        proc.start(program, [*args, '--model', str(self.path), '--pack-sleap', dst])
 
 
 # Keep each switch next to its thresholds, in processing order within each type.
@@ -1254,3 +1224,41 @@ class InferenceSettingsDialog(QDialog):
             settings.sync()
             self.lab.refresh()
         super().reject()
+
+
+def pack_sleap_selection(window, parent, button, report, path, partner=None, selected=None):
+    from ui.reviewer_workflows import job_start, job_end
+    dst, _ = QFileDialog.getSaveFileName(parent, tr('Save pose model'),
+        str(path.with_suffix('.arpose')), 'Reviewer (*.arpose)')
+    if not dst:
+        return
+    if Path(dst).exists():
+        report(tr('Choose a new filename.'))
+        return
+
+    try:
+        program, args = window.inference_worker_command()
+    except ValueError as exc:
+        report(str(exc))
+        return
+    proc = QProcess(window)
+    job = job_start(window, 'pack_sleap', proc.kill, dst)
+    button.setEnabled(False)
+    report(tr('Packing model…'))
+
+    def finish(code):
+        from shiboken6 import isValid
+        success = code == 0 and Path(dst).is_file()
+        status = 'completed' if success else 'cancelled' if job.get('status') == 'cancel_requested' else 'failed'
+        error = bytes(proc.readAllStandardOutput() or proc.readAllStandardError()).decode('utf8', 'replace')[-500:]
+        job_end(window, job, status, None if success else error)
+        if isValid(button):
+            button.setEnabled(True)
+            if not success or not selected:
+                report(dst if success else error or proc.errorString())
+        if success and selected:
+            selected(dst)
+        proc.deleteLater()
+    proc.errorOccurred.connect(lambda error: finish(1) if error == QProcess.FailedToStart else None)
+    proc.finished.connect(finish)
+    proc.start(program, [*args, '--model', str(path), *(['--sleap-partner', str(partner)] if partner else []), '--pack-sleap', dst])

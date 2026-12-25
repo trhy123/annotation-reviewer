@@ -7,8 +7,7 @@ import numpy as np
 _FORMAT = 'annotation-reviewer.sleap-unet.v1'
 
 
-def _stage(path):
-    import torch
+def _config(path):
     import yaml
     config = path.with_name('training_config.yaml')
     if not config.is_file():
@@ -27,6 +26,19 @@ def _stage(path):
     sk = data['skeletons'][0]
     names = head.get('part_names') or [n['name'] for n in sk['nodes']]
     edges = [[e['source']['name'], e['destination']['name']] for e in sk.get('edges', ())]
+    anchor = head.get('anchor_part')
+    nodes = [n['name'] for n in sk['nodes']]
+    if not nodes or len(set(nodes)) != len(nodes) or (anchor and anchor not in nodes):
+        raise ValueError('Invalid SLEAP skeleton or anchor.')
+    if kind != 'centroid' and (len(names) != len(set(names)) or not set(names) <= set(nodes)):
+        raise ValueError('Keypoint names do not match the skeleton.')
+    skeleton = (sorted(nodes), sorted(edges), anchor)
+    return kind, skeleton, names, edges, data, unet, head
+
+
+def _stage(path):
+    import torch
+    kind, _, names, edges, data, unet, head = _config(path)
     if kind == 'centroid':
         names, edges = ['centroid'], []
     prep = data['preprocessing']
@@ -44,16 +56,63 @@ def checkpoint_paths(checkpoint):
     return pair if path in pair and all(p.is_file() for p in pair) else [path]
 
 
+def selected_checkpoints(sources):
+    """Resolve a run, config or explicit checkpoints. Never guess between competing runs."""
+    def preferred(folder):
+        best = folder / 'best.ckpt'
+        if best.is_file():
+            return best
+        found = list(folder.glob('*.ckpt'))
+        if len(found) != 1:
+            raise ValueError(f'Choose the exact checkpoint in {folder}.')
+        return found[0]
+
+    paths = [Path(p).resolve() for p in sources]
+    if len(paths) == 1:
+        src = paths[0]
+        if src.name == 'training_config.yaml' and src.is_file():
+            src = src.parent
+        if src.is_dir():
+            if (src / 'training_config.yaml').is_file():
+                paths = [preferred(src)]
+                kind = _config(paths[0])[0]
+                if kind in ('centroid', 'centered_instance'):
+                    other = 'centroid' if kind == 'centered_instance' else 'centered_instance'
+                    for cfg in src.parent.glob('*/training_config.yaml'):
+                        if cfg.parent != src and _config(cfg)[0] == other:
+                            paths.append(preferred(cfg.parent))
+            else:
+                paths = [preferred(c.parent) for c in src.glob('*/training_config.yaml')]
+        else:
+            paths = checkpoint_paths(src)
+    if not 1 <= len(paths) <= 2 or any(p.suffix.lower() != '.ckpt' or not p.is_file() for p in paths):
+        raise ValueError('Select one SLEAP run or a specific pair of checkpoints.')
+    stages = {}
+    for path in paths:
+        kind, skeleton = _config(path)[:2]
+        if kind in stages:
+            raise ValueError(f'Duplicate SLEAP stage: {kind}.')
+        stages[kind] = path, skeleton
+    if len(stages) == 1 and 'centered_instance' not in stages:
+        return paths
+    if set(stages) != {'centroid', 'centered_instance'}:
+        raise ValueError('Centered-instance needs a matching centroid checkpoint.')
+    first, second = stages['centroid'], stages['centered_instance']
+    if first[1] != second[1]:
+        raise ValueError('SLEAP skeletons or anchor parts do not match.')
+    return [first[0], second[0]]
+
+
 def load_stages(checkpoint):
     import torch
-    path = Path(checkpoint).resolve()
-    if path.suffix.lower() == '.arpose':
+    path = None if isinstance(checkpoint, (list, tuple)) else Path(checkpoint).resolve()
+    if path and path.suffix.lower() == '.arpose':
         obj = torch.load(path, map_location='cpu', weights_only=True)
         if not isinstance(obj, dict) or obj.get('format') != _FORMAT:
             raise ValueError('Unsupported Reviewer pose package.')
         stages = obj['stages']
     else:
-        stages = [_stage(p) for p in checkpoint_paths(path)]
+        stages = [_stage(p) for p in selected_checkpoints([path] if path else checkpoint)]
     kinds = [s['kind'] for s in stages]
     if kinds not in (['centroid'], ['single_instance'], ['centroid', 'centered_instance']):
         raise ValueError('Centered-instance needs a matching centroid checkpoint in a sibling centroid folder.')

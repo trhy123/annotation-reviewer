@@ -115,6 +115,18 @@ class ModelAdapterTests(unittest.TestCase):
         return path
 
     @unittest.skipUnless(find_spec('torchvision') and find_spec('yaml'), 'SLEAP worker dependencies')
+    def test_sleap_folder_prefers_best_and_rejects_mismatched_skeletons(self):
+        from inference.sleap_bridge import selected_checkpoints
+        centered = self.stage('centered_instance')
+        centroid = self.stage('centroid')
+        centered.with_name('last.ckpt').touch()
+        self.assertEqual(selected_checkpoints([self.root]), [centroid, centered])
+        config = centered.with_name('training_config.yaml')
+        config.write_text(config.read_text().replace('"tip"', '"unrelated"'))
+        with self.assertRaisesRegex(ValueError, 'skeleton'):
+            selected_checkpoints([centered, centroid])
+
+    @unittest.skipUnless(find_spec('torchvision') and find_spec('yaml'), 'SLEAP worker dependencies')
     def test_unet_single_pair_and_portable_package(self):
         import torch
         image = np.zeros((16, 16, 3), np.uint8)
@@ -127,6 +139,11 @@ class ModelAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'matching centroid'):
             load_model(centered, None)
         centroid = self.stage('centroid')
+        from inference.sleap_bridge import selected_checkpoints
+        for paths in ([centered, centroid], [centroid.with_name('training_config.yaml')]):
+            self.assertEqual(selected_checkpoints(paths), [centroid, centered])
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            selected_checkpoints([centroid, centroid])
         key = model_identity(centered)['pose_model_id']
         self.assertEqual(model_identity(centroid)['pose_model_id'], key)
         package = self.root/'bee.arpose'

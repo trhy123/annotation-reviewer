@@ -8,7 +8,7 @@ from PySide6.QtCore import QProcessEnvironment
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from ui.widgets import QCheckBox
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog, QMenu
 from PySide6.QtWidgets import QGridLayout
 from ui.widgets import QLabel
 from PySide6.QtWidgets import QMessageBox
@@ -75,7 +75,11 @@ class OperationsInferenceMixin:
         dl.setVerticalSpacing(3)
         self.inference_model_edit = QLineEdit(self.display_file_path(resolve_config_path(self.settings.value("inference/model_path", DEFAULT_MODEL_CONFIG), DEFAULT_MODEL_PATH)))
         self.inference_model_browse_btn = QPushButton(tr("Browse"))
-        self.inference_model_browse_btn.clicked.connect(self.choose_inference_model_file)
+        menu = QMenu(self.inference_model_browse_btn)
+        menu.addAction(tr('Choose inference model'), self.choose_inference_model_file)
+        menu.addAction(tr('SLEAP model folder'), lambda: self.choose_sleap_sources(True))
+        menu.addAction(tr('SLEAP checkpoints'), lambda: self.choose_sleap_sources(False))
+        self.inference_model_browse_btn.setMenu(menu)
         self.inference_output_edit = QLineEdit(self.display_file_path(self.inference_output_dir))
         self.inference_device_combo = ResolvedComboBox()
         self.inference_device_combo.setResolution('auto', 'pending')
@@ -278,6 +282,35 @@ class OperationsInferenceMixin:
         dialog.setAttribute(Qt.WA_DeleteOnClose)
         dialog.open()
 
+    def choose_sleap_sources(self, folder):
+        start = str(resolve_config_path(self.inference_model_edit.text(), DEFAULT_MODEL_PATH).parent)
+        if folder:
+            path = QFileDialog.getExistingDirectory(self, tr('SLEAP model folder'), start)
+            paths = [path] if path else []
+        else:
+            paths, _ = QFileDialog.getOpenFileNames(self, tr('SLEAP checkpoints'), start, 'SLEAP (*.ckpt)')
+            # Native file pickers cannot select files across two directories.
+            if len(paths) == 1:
+                other, _ = get_open_file_name(self, tr('Select second checkpoint'),
+                                               str(Path(paths[0]).parent.parent), 'SLEAP (*.ckpt)')
+                paths = paths + [other] if other else []
+        if paths:
+            self.pack_selected_sleap(paths)
+
+    def pack_selected_sleap(self, paths):
+        from ui.inference_dialogs import pack_sleap_selection
+        def report(message):
+            if message == tr('Packing model…'):
+                self.statusBar().showMessage(message)
+            else:
+                self.statusBar().clearMessage()
+                QMessageBox.warning(self, tr('SLEAP checkpoints'), message)
+        if len(paths) > 2:
+            QMessageBox.warning(self, tr('SLEAP checkpoints'), tr('Select at most two checkpoints.'))
+            return
+        pack_sleap_selection(self, self, self.inference_model_browse_btn, report, Path(paths[0]),
+                             paths[1] if len(paths) == 2 else None, self.select_inference_model)
+
     def choose_inference_model_file(self) -> None:
         current = resolve_config_path(self.inference_model_edit.text().strip() or self.settings.value("inference/model_path", DEFAULT_MODEL_CONFIG), DEFAULT_MODEL_PATH)
         start_dir = str(current if current.is_file() else current.parent if current.parent.exists() else resolve_config_path(self.settings.value("paths/last_model_dir", "models"), DEFAULT_MODEL_PATH.parent))
@@ -285,8 +318,15 @@ class OperationsInferenceMixin:
             self,
             tr("Choose inference model"),
             start_dir,
-            "Model files (*.pt *.arpose *.ckpt *.pth *.onnx *.torchscript *.engine);;SLEAP (*.arpose *.ckpt);;Torchvision (*.pth);;Ultralytics (*.pt *.onnx *.torchscript *.engine);;All files (*.*)",
+            "Model files (*.pt *.arpose *.ckpt *.pth *.onnx *.torchscript *.engine training_config.yaml);;SLEAP (*.arpose *.ckpt training_config.yaml);;Torchvision (*.pth);;Ultralytics (*.pt *.onnx *.torchscript *.engine);;All files (*.*)",
         )
+        if path and Path(path).name == 'training_config.yaml':
+            self.pack_selected_sleap([path])
+        elif path:
+            self.select_inference_model(path)
+
+    def select_inference_model(self, path):
+        self.statusBar().clearMessage()
         if path:
             self.inference_model_edit.setText(self.display_file_path(path))
             self.settings.setValue("inference/model_path", config_path_value(path))

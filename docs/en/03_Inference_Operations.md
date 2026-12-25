@@ -12,6 +12,7 @@ Inference has two subtabs:
 
 - **Control**: Output directory, mode, Settings, Batch, Choose raw, Start/Pause/Stop, Load, progress, device, half, batch size, pipeline, wait time, Workers, and Follow progress.
 - **Model**: Contains model information and YOLO parameters. Below Model are the model family, training size, and Training info button. Reading occurs in a separate process without inference. Only open trusted, supported models. Common choices include YOLO .pt files and compatible SLEAP .ckpt or .arpose files. Default builds exclude TensorRT. An .engine file requires a matching runtime.
+- **Import a SLEAP model**. Under Browse, choose the parent folder of the two stages, open a stage’s `training_config.yaml` with Choose inference model, or use SLEAP checkpoints to select a pair in either order. For different folders, choose the files in succession. Save to a new `.arpose` file. The worker checks the U-Net stages, skeletons and anchors, then selects the package automatically. Folder and YAML import prefer `best.ckpt`, otherwise each stage must have exactly one checkpoint.
 
 Metadata is reread after switching models. The reader process uses only CPU and does not occupy the CUDA device used for actual inference. Reading failures or timeouts exceeding 45 seconds show unavailable; hover to see the reason and reselect the model to retry. Older read results do not overwrite a new model selection.
 

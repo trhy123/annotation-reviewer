@@ -4452,6 +4452,12 @@
     "Use x1,y1; x2,y2; … (Frame=n).": "按 x1,y1; x2,y2; … (Frame=n) 输入。",
     "Double-click Style in Marker types to set choices.": "请先在标记类型中双击样式格设置选项。",
     "Click vertices or drag a segment. Apply or right-click to finish. Esc cancels.": "单击顶点或拖出线段。点应用或右键结束，Esc 取消。",
-    "Enter a list of choices.": "请输入选项列表。"
+    "Enter a list of choices.": "请输入选项列表。",
+    "No change in boutlist": "Boutlist 无更新",
+    "CSV line {line} · No change in boutlist": "第 {line} 行 · 无更新",
+    "SLEAP model folder": "SLEAP 模型目录",
+    "SLEAP checkpoints": "SLEAP 双阶段权重",
+    "Select second checkpoint": "选择另一个阶段的权重",
+    "Select at most two checkpoints.": "最多选择两个阶段的权重。"
   }
 ]

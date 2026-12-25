@@ -1064,7 +1064,7 @@ class OperationsFileMixin:
 
     def confirm_boutlist_update(self, path, row, reason, changes):
         if not changes:
-            QMessageBox.information(self,tr('No changes'),tr('CSV line {line} · No changes',line=row+2))
+            QMessageBox.information(self,tr('No change in boutlist'),tr('CSV line {line} · No change in boutlist',line=row+2))
             return True
         dialog = QDialog(self)
         dialog.setWindowTitle(tr('Update boutlist?'))
@@ -1206,13 +1206,13 @@ class OperationsFileMixin:
             if not equal:
                 updates[key] = new_value
         if not updates:
-            message = tr("CSV line {line} · No changes", line=row_idx+2)
+            message = tr("CSV line {line} · No change in boutlist", line=row_idx+2)
             if ('annotation_file' in fields and getattr(self, 'selected_boutlist_row_snapshot', None)
                     and not saved_review and not sync_review_points):
                 return self.confirm_boutlist_update(path, row_idx, reason, '')
             self.statusBar().showMessage(message, 4000)
             if notify_no_changes:
-                QMessageBox.information(self, tr("No changes"), message)
+                QMessageBox.information(self, tr("No change in boutlist"), message)
             return True
         lines = "\n".join(
             f"{mapping[key]} ({key}): {boutlist_display_value(key, table.at[row_idx, key])} -> "

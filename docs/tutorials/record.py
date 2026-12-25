@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 from PySide6.QtCore import QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QFont, QFontDatabase, QImage, QPainter, QPen, QColor, QPolygon
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QTabWidget, QMessageBox
+from PySide6.QtWidgets import QApplication, QComboBox, QTabWidget, QMessageBox, QLineEdit, QAbstractSpinBox
 
 from app import config
 from app.i18n import install
@@ -68,7 +68,9 @@ class Recorder:
             surfaces = [self.w]
             if self.w.script_dialog and self.w.script_dialog.isVisible():
                 surfaces.append(self.w.script_dialog)
-            for dialog in (self.w.inference_ui.dialog,self.w.export_settings_dialog,self.w.export_progress_dialog):
+            for dialog in (self.w.inference_ui.dialog, self.w.export_settings_dialog,
+                           self.w.export_progress_dialog, getattr(self.w, 'event_types_dialog', None),
+                           getattr(self.w, 'boutlist_dialog', None)):
                 if dialog and dialog.isVisible() and dialog not in surfaces:
                     surfaces.append(dialog)
             modal = QApplication.activeModalWidget()
@@ -83,7 +85,12 @@ class Recorder:
                         self.pointer = self.offset(modal)+ok.mapTo(modal,ok.rect().center())
                         QTimer.singleShot(1200,ok.click)
             for surface in surfaces:
-                hidden = check_surface(self.w,surface)
+                # The boutlist is a parentless window. Only record this instance's own table.
+                owner = self.w
+                if (surface is getattr(self.w, 'boutlist_dialog', None)
+                        and surface.main_window is self.w and not surface.property('reviewerPrivate')):
+                    owner = surface
+                hidden = check_surface(owner, surface)
                 pos = self.offset(surface)
                 if surface is not self.w:
                     p.fillRect(0,0,self.w.width(),self.frame.height()-54,QColor(0,0,0,70))
@@ -186,6 +193,16 @@ class Recorder:
             self.move(widget)
         if isinstance(widget,QComboBox) and verb=='index':
             self.show_choices(widget,value)
+        if verb in ('text', 'value') and isinstance(widget, (QLineEdit, QAbstractSpinBox)):
+            edit = widget if isinstance(widget, QLineEdit) else widget.lineEdit()
+            edit.setFocus()
+            edit.selectAll()
+            self.wait(.15)
+            edit.clear()
+            self.wait(.14)
+            for ch in str(value):
+                edit.insert(ch)
+                self.wait(.045)
         self.down = True
         self.wait(.15)
         try:

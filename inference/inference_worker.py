@@ -584,6 +584,7 @@ def main() -> int:
     parser.add_argument("--roi-server", action="store_true", help="Keep one model loaded for Track ROI requests on stdin.")
     parser.add_argument("--import-pose", type=Path)
     parser.add_argument("--pose-format", choices=('slp', 'npz', 'csv'))
+    parser.add_argument("--sleap-partner", type=Path)
     parser.add_argument("--pack-sleap", type=Path, metavar="OUTPUT")
     parser.add_argument("--pose-output", type=Path)
     parser.add_argument("--two-arenas", action="store_true")
@@ -630,7 +631,7 @@ def main() -> int:
     if args.pack_sleap:
         from inference.sleap_bridge import pack_model
         try:
-            pack_model(args.model, args.pack_sleap)
+            pack_model([args.model, args.sleap_partner] if args.sleap_partner else args.model, args.pack_sleap)
             emit("done", file=str(args.pack_sleap))
             return 0
         except Exception as exc:
