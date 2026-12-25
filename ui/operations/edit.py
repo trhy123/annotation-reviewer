@@ -406,8 +406,11 @@ class OperationsEditMixin:
         self.interp_pose_label = QLabel(tr('Pose'))
         self.interp_expand = {}
         il.addWidget(self.clear_interpolate_btn, 0, 0)
+        self.interpolate_header_labels = {}
         for i, key in enumerate(("Frame", "ID", "X", "Y", "W", "H"),1):
-            il.addWidget(QLabel(tr(key)),0,i,alignment=Qt.AlignCenter)
+            label = QLabel(tr(key))
+            self.interpolate_header_labels[key.lower()] = label
+            il.addWidget(label,0,i,alignment=Qt.AlignCenter)
             il.setColumnStretch(i, 5 if i==1 else 4)
         il.addWidget(self.interp_pose_label,0,7,alignment=Qt.AlignCenter)
         il.addWidget(self.interp_scope,0,8)
