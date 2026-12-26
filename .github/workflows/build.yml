@@ -6,7 +6,7 @@ on:
       build_windows_cuda:
         description: Build Windows x64 with CUDA/CPU InferenceWorker
         required: true
-        default: true
+        default: false
         type: boolean
       build_windows_cpu:
         description: Build Windows x64 with CPU-only InferenceWorker
@@ -16,7 +16,7 @@ on:
       build_macos_arm64:
         description: Build macOS 13+ Apple Silicon (arm64)
         required: true
-        default: true
+        default: false
         type: boolean
       build_macos_intel:
         description: Build macOS 13+ Intel (x86_64; legacy PyTorch)
@@ -28,8 +28,23 @@ on:
         required: true
         default: false
         type: boolean
+      build_wheel:
+        description: Build the installable analysis backend (.whl)
+        required: true
+        default: false
+        type: boolean
+      build_example:
+        description: Build the standalone analysis example (.zip)
+        required: true
+        default: false
+        type: boolean
+      build_manuals:
+        description: Build both PDF manuals (English and Chinese)
+        required: true
+        default: false
+        type: boolean
       media_runtime_tag:
-        description: Optional media-runtime release tag; blank uses newest complete runtime release
+        description: Media runtime only (e.g. runtime-ci-18, NOT the app version). Leave blank for latest complete runtime
         required: false
         default: ''
         type: string
@@ -51,7 +66,7 @@ on:
           - build
           - source
       prerelease_tag:
-        description: Optional release tag; blank uses build-<run number>
+        description: Destination tag (existing = update selected assets only). Builds from the selected ref. Blank = build-<run number>
         required: false
         default: ''
         type: string
@@ -60,10 +75,6 @@ on:
         required: false
         default: ''
         type: string
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -79,7 +90,7 @@ env:
 jobs:
   source-checks:
     name: Portable paths and shared configuration (${{ matrix.os }})
-    if: ${{ !inputs.build_windows_cuda && !inputs.build_windows_cpu && !inputs.build_macos_arm64 && !inputs.build_macos_intel && !inputs.build_linux_x64 }}
+    if: ${{ !inputs.build_windows_cuda && !inputs.build_windows_cpu && !inputs.build_macos_arm64 && !inputs.build_macos_intel && !inputs.build_linux_x64 && !inputs.build_wheel && !inputs.build_example && !inputs.build_manuals }}
     strategy:
       fail-fast: false
       matrix:
@@ -101,6 +112,8 @@ jobs:
 
   windows-amd64-cuda:
     if: ${{ inputs.build_windows_cuda }}
+    outputs:
+      artifact_ids: ${{ steps.bundle.outputs.artifact-id }}
     runs-on: windows-2025
     timeout-minutes: 180
     steps:
@@ -147,6 +160,7 @@ jobs:
           }
 
       - name: Upload Windows CUDA 7z
+        id: bundle
         uses: actions/upload-artifact@v7
         with:
           name: AnnotationReviewer-windows-amd64-cuda-${{ env.AR_RELEASE_TAG }}.7z
@@ -157,6 +171,8 @@ jobs:
 
   windows-amd64-cpu:
     if: ${{ inputs.build_windows_cpu }}
+    outputs:
+      artifact_ids: ${{ steps.bundle.outputs.artifact-id }}
     runs-on: windows-2025
     timeout-minutes: 180
     steps:
@@ -169,6 +185,7 @@ jobs:
         shell: pwsh
         run: python packaging/build_release.py --target windows --arch amd64 --worker-flavor cpu --clean --archive
       - name: Upload Windows CPU ZIP
+        id: bundle
         uses: actions/upload-artifact@v7
         with:
           name: AnnotationReviewer-windows-amd64-cpu-${{ env.AR_RELEASE_TAG }}.zip
@@ -179,6 +196,8 @@ jobs:
 
   macos-arm64:
     if: ${{ inputs.build_macos_arm64 }}
+    outputs:
+      artifact_ids: ${{ steps.bundle.outputs.artifact-id }}
     runs-on: macos-15
     timeout-minutes: 180
     env:
@@ -192,6 +211,7 @@ jobs:
       - name: Build macOS 13+ Apple Silicon suite
         run: python packaging/build_release.py --target macos --arch arm64 --worker-flavor native --clean --archive
       - name: Upload macOS arm64 ZIP
+        id: bundle
         uses: actions/upload-artifact@v7
         with:
           name: AnnotationReviewer-macos-arm64-native-${{ env.AR_RELEASE_TAG }}.zip
@@ -202,6 +222,8 @@ jobs:
 
   macos-intel:
     if: ${{ inputs.build_macos_intel }}
+    outputs:
+      artifact_ids: ${{ steps.bundle.outputs.artifact-id }}
     runs-on: macos-15-intel
     timeout-minutes: 180
     env:
@@ -218,6 +240,7 @@ jobs:
       - name: Build macOS Intel suite
         run: python packaging/build_release.py --target macos --arch amd64 --worker-flavor native --clean --archive
       - name: Upload macOS Intel ZIP
+        id: bundle
         uses: actions/upload-artifact@v7
         with:
           name: AnnotationReviewer-macos-amd64-native-${{ env.AR_RELEASE_TAG }}.zip
@@ -228,6 +251,8 @@ jobs:
 
   linux-amd64:
     if: ${{ inputs.build_linux_x64 }}
+    outputs:
+      artifact_ids: ${{ steps.bundle.outputs.artifact-id }}
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     env:
@@ -260,6 +285,7 @@ jobs:
       - name: Build Linux x64 CPU suite
         run: python packaging/build_release.py --target linux --arch amd64 --worker-flavor cpu --clean --archive
       - name: Upload Linux ZIP
+        id: bundle
         uses: actions/upload-artifact@v7
         with:
           name: AnnotationReviewer-linux-amd64-cpu-${{ env.AR_RELEASE_TAG }}.zip
@@ -270,7 +296,9 @@ jobs:
 
   manual-pdfs:
     name: Build Chinese and English manual PDFs
-    if: ${{ inputs.build_windows_cuda || inputs.build_windows_cpu || inputs.build_macos_arm64 || inputs.build_macos_intel || inputs.build_linux_x64 }}
+    if: ${{ inputs.build_manuals }}
+    outputs:
+      artifact_ids: ${{ steps.en.outputs.artifact-id }},${{ steps.zh.outputs.artifact-id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -296,6 +324,7 @@ jobs:
             printf '%s=%s\n' "${language}" "${files[0]##*/}" >> "$GITHUB_OUTPUT"
           done
       - name: Upload English manual PDF
+        id: en
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.manuals.outputs.en }}
@@ -304,6 +333,7 @@ jobs:
           if-no-files-found: error
           retention-days: 2
       - name: Upload Chinese manual PDF
+        id: zh
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.manuals.outputs.zh }}
@@ -312,122 +342,89 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
-  publish-release:
-    name: Publish GitHub release
-    if: >-
-      ${{ !cancelled() && inputs.publish_mode != 'none' && needs.manual-pdfs.result == 'success' &&
-          (!inputs.build_windows_cuda || needs.windows-amd64-cuda.result == 'success') &&
-          (!inputs.build_windows_cpu || needs.windows-amd64-cpu.result == 'success') &&
-          (!inputs.build_macos_arm64 || needs.macos-arm64.result == 'success') &&
-          (!inputs.build_macos_intel || needs.macos-intel.result == 'success') &&
-          (!inputs.build_linux_x64 || needs.linux-amd64.result == 'success') }}
-    needs:
-      - windows-amd64-cuda
-      - windows-amd64-cpu
-      - macos-arm64
-      - macos-intel
-      - linux-amd64
-      - manual-pdfs
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: write
+  analysis-wheel:
+    if: ${{ inputs.build_wheel }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      artifact_ids: ${{ steps.bundle.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Download selected build artifacts
-        uses: actions/download-artifact@v8
+      - name: Check shared modules and build wheel from this commit
+        id: build
+        run: |
+          python packaging/build_analysis_release.py --ref "$GITHUB_SHA" --component wheel --output release
+          files=(release/*.whl)
+          [[ ${#files[@]} -eq 1 && -s "${files[0]}" ]]
+          echo "name=${files[0]##*/}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        id: bundle
+        with:
+          name: ${{ steps.build.outputs.name }}
+          path: release/${{ steps.build.outputs.name }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 2
+
+  analysis-example:
+    if: ${{ inputs.build_example }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      artifact_ids: ${{ steps.bundle.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Check shared modules and build example from this commit
+        id: build
+        run: |
+          python packaging/build_analysis_release.py --ref "$GITHUB_SHA" --component example --output release
+          files=(release/AnnotationReviewer-analysis-example.zip)
+          [[ ${#files[@]} -eq 1 && -s "${files[0]}" ]]
+          echo "name=${files[0]##*/}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        id: bundle
+        with:
+          name: ${{ steps.build.outputs.name }}
+          path: release/${{ steps.build.outputs.name }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 2
+
+  # Each publisher depends only on its own build, even if another runner never starts.
+  publish-release:
+    needs: [manual-pdfs]
+    if: ${{ success() && inputs.publish_mode != 'none' }}
+    runs-on: ubuntu-24.04
+    concurrency: &release-lock
+      group: release-${{ inputs.prerelease_tag || format('build-{0}', github.run_number) }}
+      queue: max
+    permissions: &release-permissions
+      contents: write
+      actions: write
+    steps: &publish-steps
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Select only this build's artifacts
+        id: files
+        env:
+          BUILDS: ${{ toJSON(needs) }}
+        run: |
+          ids="$(jq -er '.[].outputs.artifact_ids' <<< "$BUILDS")"
+          [[ "$ids" =~ ^[0-9]+(,[0-9]+)*$ ]]
+          echo "ids=$ids" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
         with:
           path: release-assets
-          pattern: 'Annotation*'
+          artifact-ids: ${{ steps.files.outputs.ids }}
           merge-multiple: true
           skip-decompress: true
-
-      - name: Prepare release assets
-        shell: bash
-        env:
-          EXPECTED_PLATFORM_ARCHIVES: >-
-            ${{ inputs.build_windows_cuda && format('AnnotationReviewer-windows-amd64-cuda-{0}.7z', env.AR_RELEASE_TAG) || '' }}
-            ${{ inputs.build_windows_cpu && format('AnnotationReviewer-windows-amd64-cpu-{0}.zip', env.AR_RELEASE_TAG) || '' }}
-            ${{ inputs.build_macos_arm64 && format('AnnotationReviewer-macos-arm64-native-{0}.zip', env.AR_RELEASE_TAG) || '' }}
-            ${{ inputs.build_macos_intel && format('AnnotationReviewer-macos-amd64-native-{0}.zip', env.AR_RELEASE_TAG) || '' }}
-            ${{ inputs.build_linux_x64 && format('AnnotationReviewer-linux-amd64-cpu-{0}.zip', env.AR_RELEASE_TAG) || '' }}
-        run: |
-          set -euo pipefail
-
-          read -r -a expected_archives <<< "$EXPECTED_PLATFORM_ARCHIVES"
-          for name in "${expected_archives[@]}"; do
-            if [[ ! -s "release-assets/${name}" ]]; then
-              echo "Missing selected platform bundle: ${name}" >&2
-              exit 1
-            fi
-          done
-
-          mapfile -t release_archives < <(
-            find release-assets -type f \
-              \( -name 'AnnotationReviewer-*.zip' -o -name 'AnnotationReviewer-*.7z' \) \
-              -print | sort
-          )
-          if (( ${#release_archives[@]} == 0 )); then
-            echo "No build archives were downloaded; refusing to create an empty release." >&2
-            exit 1
-          fi
-
-          shopt -s nullglob
-          for language in en zh; do
-            files=(release-assets/AnnotationReviewer_UserDocumentation_????????_"${language}".pdf)
-            [[ ${#files[@]} -eq 1 && -s "${files[0]}" ]]
-          done
-
-          split_count=0
-          for asset in "${release_archives[@]}"; do
-            size="$(stat -c '%s' "${asset}")"
-            if (( size >= 2147483648 )); then
-              base="$(basename "${asset}")"
-              echo "Splitting ${base} (${size} bytes) because GitHub Release assets must be under 2 GiB."
-              split -b 1900M -d -a 2 "${asset}" "release-assets/${base}.part-"
-              rm -f "${asset}"
-              split_count=$((split_count + 1))
-            fi
-          done
-
-          python3 packaging/build_analysis_release.py --ref "${GITHUB_SHA}" --output release-assets
-
-          (
-            cd release-assets
-            find . -maxdepth 1 -type f \
-              \( -name 'AnnotationReviewer-*.zip' \
-                 -o -name 'AnnotationReviewer-*.7z' \
-                 -o -name 'AnnotationReviewer-*.zip.part-*' \
-                 -o -name 'AnnotationReviewer-*.7z.part-*' \
-                 -o -name 'ar_analysis_geometry-*-py3-none-any.whl' \
-                 -o -name 'AnnotationReviewer_UserDocumentation_????????_??.pdf' \) \
-              -printf '%P\n' | sort | xargs -r sha256sum > SHA256SUMS.txt
-          )
-
-          if (( split_count > 0 )); then
-            cat > release-assets/REASSEMBLE_SPLIT_ARCHIVES.txt <<'EOT'
-          Some archives exceeded GitHub Releases' per-file limit and were split into numbered parts.
-
-          Windows PowerShell example (replace NAME.7z with the affected archive name):
-            $name = "NAME.7z"
-            $parts = Get-ChildItem "$name.part-*" | Sort-Object Name
-            $output = [System.IO.File]::Create($name)
-            foreach ($part in $parts) {
-              $input = [System.IO.File]::OpenRead($part.FullName)
-              $input.CopyTo($output)
-              $input.Dispose()
-            }
-            $output.Dispose()
-
-          macOS/Linux example (replace NAME.7z with the affected archive name):
-            cat NAME.7z.part-* > NAME.7z
-          EOT
-          fi
-
       - name: Publish or update release
         shell: bash
         env:
@@ -435,117 +432,82 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TARGET: ${{ inputs.release_repository }}
           SOURCE_RELEASE_TOKEN: ${{ inputs.release_repository == 'source' && github.repository != 'trhy123/annotation-reviewer' && secrets.SOURCE_RELEASE_TOKEN || '' }}
-          INPUT_TAG: ${{ env.AR_RELEASE_TAG }}
+          IDS: ${{ steps.files.outputs.ids }}
           INPUT_TITLE: ${{ inputs.prerelease_title }}
           PUBLISH_MODE: ${{ inputs.publish_mode }}
         run: |
           set -euo pipefail
-
+          IFS=, read -ra ids <<< "$IDS"
+          files=(release-assets/*)
+          [[ ${#files[@]} -eq ${#ids[@]} ]]
           if [[ "$RELEASE_TARGET" == source && "$GH_REPO" != trhy123/annotation-reviewer ]]; then
             : "${SOURCE_RELEASE_TOKEN:?A mirror needs SOURCE_RELEASE_TOKEN to publish to the source repository}"
             export GH_TOKEN="$SOURCE_RELEASE_TOKEN"
             export GH_REPO=trhy123/annotation-reviewer
             gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --silent
           fi
+          python3 packaging/publish_release.py | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Remove only verified published Actions artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IDS: ${{ steps.files.outputs.ids }}
+        run: |
+          for id in ${IDS//,/ }; do
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+          done
 
-          tag="${INPUT_TAG}"
-          if [[ -z "${tag}" ]]; then
-            tag="build-${GITHUB_RUN_NUMBER}"
-          fi
+  publish-windows-amd64-cuda:
+    needs: [windows-amd64-cuda]
+    if: ${{ success() && inputs.publish_mode != 'none' }}
+    runs-on: ubuntu-24.04
+    concurrency: *release-lock
+    permissions: *release-permissions
+    steps: *publish-steps
 
-          title="${INPUT_TITLE}"
-          if [[ -z "${title}" ]]; then
-            if [[ "${PUBLISH_MODE}" == "prerelease" ]]; then
-              title="Annotation Reviewer pre-release ${tag}"
-            else
-              title="Annotation Reviewer ${tag}"
-            fi
-          fi
+  publish-windows-amd64-cpu:
+    needs: [windows-amd64-cpu]
+    if: ${{ success() && inputs.publish_mode != 'none' }}
+    runs-on: ubuntu-24.04
+    concurrency: *release-lock
+    permissions: *release-permissions
+    steps: *publish-steps
 
-          mapfile -t assets < <(
-            find release-assets -maxdepth 1 -type f \
-              \( -name 'AnnotationReviewer-*.zip' \
-                 -o -name 'AnnotationReviewer-*.7z' \
-                 -o -name 'AnnotationReviewer-*.zip.part-*' \
-                 -o -name 'AnnotationReviewer-*.7z.part-*' \
-                 -o -name 'ar_analysis_geometry-*-py3-none-any.whl' \
-                 -o -name 'AnnotationReviewer_UserDocumentation_????????_??.pdf' \
-                 -o -name 'SHA256SUMS.txt' \
-                 -o -name 'REASSEMBLE_SPLIT_ARCHIVES.txt' \) \
-              -print | sort
-          )
-          if (( ${#assets[@]} == 0 )); then
-            echo "No release assets were prepared; refusing to create an empty release." >&2
-            exit 1
-          fi
+  publish-macos-arm64:
+    needs: [macos-arm64]
+    if: ${{ success() && inputs.publish_mode != 'none' }}
+    runs-on: ubuntu-24.04
+    concurrency: *release-lock
+    permissions: *release-permissions
+    steps: *publish-steps
 
-          split_parts="$(find release-assets -maxdepth 1 -type f -name '*.part-*' | wc -l | tr -d ' ')"
-          notes_file="${RUNNER_TEMP}/release-notes.md"
-          PYTHONPATH=packaging python3 - "$GH_REPO" "$tag" "$PUBLISH_MODE" "${assets[@]}" > "$notes_file" <<'PY'
-          import os
-          import sys
-          from release_assets import release_notes
+  publish-macos-intel:
+    needs: [macos-intel]
+    if: ${{ success() && inputs.publish_mode != 'none' }}
+    runs-on: ubuntu-24.04
+    concurrency: *release-lock
+    permissions: *release-permissions
+    steps: *publish-steps
 
-          repository, tag, mode, *paths = sys.argv[1:]
-          print(release_notes(repository, tag, map(os.path.basename, paths), prerelease=mode == 'prerelease'))
-          PY
-          cat >> "$notes_file" <<EOT
+  publish-linux-amd64:
+    needs: [linux-amd64]
+    if: ${{ success() && inputs.publish_mode != 'none' }}
+    runs-on: ubuntu-24.04
+    concurrency: *release-lock
+    permissions: *release-permissions
+    steps: *publish-steps
 
-          #### Build details
+  publish-analysis-wheel:
+    needs: [analysis-wheel]
+    if: ${{ success() && inputs.publish_mode != 'none' }}
+    runs-on: ubuntu-24.04
+    concurrency: *release-lock
+    permissions: *release-permissions
+    steps: *publish-steps
 
-          - Workflow run: ${GITHUB_RUN_NUMBER}
-          - Source branch: ${GITHUB_REF_NAME}
-          - Source commit: ${GITHUB_SHA}
-          - Attachments: ${#assets[@]}
-          - Split archive parts: ${split_parts}
-          - Media runtime: ${AR_MEDIA_RUNTIME_TAG:-latest-complete}
-          EOT
-
-          if gh release view "${tag}" >/dev/null 2>&1; then
-            is_prerelease="$(gh release view "${tag}" --json isPrerelease --jq '.isPrerelease')"
-            if [[ "${PUBLISH_MODE}" == "prerelease" && "${is_prerelease}" != "true" ]]; then
-              echo "Release ${tag} already exists and is not a pre-release; refusing to overwrite it." >&2
-              exit 1
-            fi
-            if [[ "${PUBLISH_MODE}" == "prerelease" ]]; then
-              gh release edit "${tag}" \
-                --prerelease \
-                --latest=false \
-                --title "${title}" \
-                --notes-file "${notes_file}"
-            else
-              gh release edit "${tag}" \
-                --prerelease=false \
-                --latest \
-                --title "${title}" \
-                --notes-file "${notes_file}"
-            fi
-            gh release upload "${tag}" "${assets[@]}" --clobber
-          else
-            create_args=(
-              "${tag}" "${assets[@]}"
-              --target "${GITHUB_SHA}"
-              --title "${title}"
-              --notes-file "${notes_file}"
-            )
-            if [[ "${PUBLISH_MODE}" == "prerelease" ]]; then
-              create_args+=(--prerelease --latest=false)
-            else
-              create_args+=(--latest)
-            fi
-            gh release create "${create_args[@]}"
-          fi
-
-          {
-            if [[ "${PUBLISH_MODE}" == "prerelease" ]]; then
-              echo "### Pre-release published"
-            else
-              echo "### Release published"
-            fi
-            echo
-            echo "- Tag: \`${tag}\`"
-            echo "- Assets: ${#assets[@]}"
-            echo "- Split parts: ${split_parts}"
-            echo "- Media runtime: \`${AR_MEDIA_RUNTIME_TAG:-latest-complete}\`"
-            echo "- URL: $(gh release view "${tag}" --json url --jq '.url')"
-          } >> "${GITHUB_STEP_SUMMARY}"
+  publish-analysis-example:
+    needs: [analysis-example]
+    if: ${{ success() && inputs.publish_mode != 'none' }}
+    runs-on: ubuntu-24.04
+    concurrency: *release-lock
+    permissions: *release-permissions
+    steps: *publish-steps

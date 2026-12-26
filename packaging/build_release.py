@@ -461,10 +461,8 @@ def add_media_runtime(
     suite: Path,
     build_root: Path,
     target: str,
-    arch: str,
-    requested_tag: str,
+    release: dict[str, str],
 ) -> dict[str, str]:
-    release = resolve_media_runtime_asset(target, arch, requested_tag)
     archive = build_root / "downloads" / release["asset"]
     digest = download_file(release["url"], archive)
     expected_digest = release["digest"]
@@ -691,6 +689,8 @@ def main() -> int:
     if sys.version_info[:2] != PYTHON_MINOR:
         raise SystemExit(f"Use Python {PYTHON_MINOR[0]}.{PYTHON_MINOR[1]} to build; current is {sys.version.split()[0]}.")
 
+    # Fail before installing dependencies and pin the exact runtime for this build.
+    runtime = None if args.skip_media_runtime else resolve_media_runtime_asset(target, arch, args.media_runtime_tag)
     if args.clean:
         for path in (build_root, suite):
             if path.exists():
@@ -742,14 +742,8 @@ def main() -> int:
     shutil.copy2(ROOT / f"settings.{target}.ini", suite / "settings.ini")
 
     third_party: dict[str, object] = {}
-    if not args.skip_media_runtime:
-        third_party["media_runtime"] = add_media_runtime(
-            suite,
-            build_root,
-            target,
-            arch,
-            args.media_runtime_tag,
-        )
+    if runtime is not None:
+        third_party["media_runtime"] = add_media_runtime(suite, build_root, target, runtime)
 
     if target == "macos":
         import plistlib

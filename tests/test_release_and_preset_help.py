@@ -153,7 +153,17 @@ class ReleaseTests(unittest.TestCase):
         uploads = {job: [step['with'] for step in data['steps']
                          if str(step.get('uses', '')).startswith('actions/upload-artifact@')]
                    for job, data in workflow['jobs'].items()}
-        archives = [upload for job, items in uploads.items() if job != 'manual-pdfs' for upload in items]
+        archives = [upload for job, items in uploads.items()
+                    if job != 'manual-pdfs' and not job.startswith('analysis-') for upload in items]
+        sources = {job for job, items in uploads.items() if items}
+        self.assertEqual(len(sources), 8)
+        self.assertTrue({'analysis-wheel', 'analysis-example'} <= sources)
+        publishers = [job for name, job in workflow['jobs'].items() if name.startswith('publish-')]
+        self.assertCountEqual([job['needs'] for job in publishers], [[name] for name in sources])
+        for job in publishers:
+            self.assertEqual(job['concurrency']['queue'], 'max')
+            self.assertIn('success()', job['if'])
+            self.assertIn('actions/artifacts/$id', job['steps'][-1]['run'])
         self.assertEqual(len(archives), 5)
         for upload in archives:
             self.assertIn('-${{ env.AR_RELEASE_TAG }}.', upload['name'])

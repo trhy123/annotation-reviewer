@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import unittest
 
@@ -14,6 +15,37 @@ spec.loader.exec_module(assets)
 
 
 class ReleaseAssetsTests(unittest.TestCase):
+    def test_partial_release_preserves_unselected_assets_and_notes(self):
+        sys.path.insert(0, str(ROOT / 'packaging'))
+        try:
+            import publish_release as publisher
+        finally:
+            sys.path.pop(0)
+        repo, tag = 'example/app', '0.82'
+        wheel = 'ar_analysis_geometry-2.0.0+g123456abcdef-py3-none-any.whl'
+        old = ['AnnotationReviewer-windows-amd64-cpu-0.82.zip',
+               'AnnotationReviewer_UserDocumentation_20261225_en.pdf']
+        previous = assets.release_notes(repo, tag, old + [assets.EXAMPLE_ARCHIVE])
+        previous = previous.replace('/download/0.82/', '/download/0.78/').replace(
+            'Original software', 'Custom note.\n\nOriginal software')
+        updated = publisher.updated_notes(repo, tag, old + [wheel], previous, [wheel], 'a'*40, False)
+        names = old + [wheel, assets.EXAMPLE_ARCHIVE]
+        body = publisher.updated_notes(repo, tag, names, updated, [assets.EXAMPLE_ARCHIVE], 'b'*40, False)
+        self.assertNotIn('/download/0.78/', body)
+        self.assertEqual(body.count('Custom note.'), 1)
+        self.assertEqual(body.count('/download/0.82/'), 3)
+        self.assertIn('2.0.0%2Bg123456abcdef', body)
+        self.assertIn('a'*40, body)
+        self.assertIn('b'*40, body)
+        self.assertEqual(publisher.component(wheel), publisher.component(wheel.replace('abcd', '1234')))
+        self.assertNotEqual(publisher.component(old[1]), publisher.component(old[1].replace('_en', '_zh')))
+        files = {n: {'digest': 'sha256:' + 'c'*64} for n in names}
+        files['SHA256SUMS.txt'] = {}
+        self.assertEqual(len(publisher.checksums(files).splitlines()), len(names))
+        files[wheel] = {}
+        with self.assertRaises(ValueError):
+            publisher.checksums(files)
+
     def test_release_destination_and_cuda_root(self):
         import yaml
         workflow = (ROOT / '.github/workflows/build.yml').read_text(encoding='utf-8')
