@@ -805,21 +805,10 @@ class AnnotationSession:
         return None
 
     def analysis_ranges(self) -> list[tuple[int, int]]:
-        from core.markers import extra_analysis_boundaries, marker_definitions
-
-        definitions = marker_definitions(self)
-        visible = None if definitions is None else {
-            row['key'] for row in definitions if row.get('enabled', True) and row['kind'] == 'frame'
-        }
-        start = self.working_analysis_start_frame if visible is None or 'analysis_start_frame' in visible else None
-        end = self.working_analysis_end_frame if visible is None or 'analysis_end_frame' in visible else None
-        ranges = [(first, last) for _, first, last in extra_analysis_boundaries(self, definitions)
-                  if first is not None and last is not None and first <= last]
-        if start is not None or end is not None or (
-                not ranges and (visible is None or 'analysis_end_frame' in visible)):
-            end = end or self.working_capture_frame or self.max_frame
-            if (start or 1) <= end:
-                ranges.append((start or 1, end))
+        from core.markers import analysis_intervals, marker_definitions
+        ranges = analysis_intervals(self.working_info_points, marker_definitions(self),
+                                    self.working_analysis_start_frame, self.working_analysis_end_frame,
+                                    self.working_capture_frame or self.max_frame)
         return normalize_frame_ranges(ranges)
 
     def load_annotation(self, annotation_path: str | Path, *, cancelled=None, read_command_archive: bool = True,

@@ -91,6 +91,54 @@ class PoseWorkflowTests(unittest.TestCase):
         w.set_boris_reference([])
         self.assertEqual(len(w.normalized_info_events()),len(before)+1)
 
+    def test_match_state_to_two_points(self):
+        w=self.w
+        data=dict(behavior='freeze',kind='State event',subject='A',modifier='up',
+                  records=[[0,'A','freeze','up','a'],[1,'A','freeze','up','b']])
+        ref=[dict(type='BORIS · freeze',start=1,end=3,boris=data)]
+        w.set_boris_reference(ref)
+        w.info_event_types_btn.click()
+        w.event_types_dialog.match_boris.click()
+        dlg=w.boris_match_dialog
+        dlg.tabs.setCurrentIndex(2)
+        dlg.split_pattern.setText('fr*')
+        self.assertEqual(dlg.split_table.rowCount(),1)
+        dlg.split_start.setCurrentIndex(1)
+        self.assertFalse(dlg.apply.isEnabled())
+        dlg.split_end.setCurrentIndex(2)
+        expected=[dict(type=dlg.split_start.currentData(),start=1,end=1,note='A · up · a'),
+                  dict(type=dlg.split_end.currentData(),start=3,end=3,note='A · up · b')]
+        self.assertEqual(dlg.preview(),expected)
+        dlg.split_mode.setCurrentIndex(1)
+        dlg.split_pattern.setText('[')
+        self.assertFalse(dlg.apply.isEnabled())
+        dlg.split_pattern.setText('fr.*')
+        before=w.normalized_info_events()
+        with patch.object(w,'prepare_for_annotation_edit',return_value=True):
+            dlg.apply.click()
+        for event in expected:
+            self.assertIn(event,w.normalized_info_events())
+        self.assertEqual(w.boris_events(),ref)
+        self.assertEqual(len(w.normalized_info_events()),len(before)+2)
+
+    def test_sleap_one_file_finds_sibling_without_second_picker(self):
+        w=self.w
+        with tempfile.TemporaryDirectory() as tmp:
+            paths=[Path(tmp).resolve()/stage/'best.ckpt' for stage in ('centroid','centered_instance')]
+            for path in paths:
+                path.parent.mkdir()
+                path.touch()
+            with patch.object(w,'pack_selected_sleap') as pack, \
+                 patch('ui.operations.inference.QFileDialog.getOpenFileNames',return_value=([str(paths[1])],'')), \
+                 patch('ui.operations.inference.get_open_file_name',return_value=('','')) as second:
+                w.choose_sleap_sources(False)
+                second.assert_not_called()
+                pack.assert_called_once_with(list(map(str,paths)))
+                paths[0].unlink()
+                w.choose_sleap_sources(False)
+                second.assert_called_once()
+                self.assertEqual(pack.call_count,1)
+
     def test_match_point_pairs_commits_only_intervals(self):
         w=self.w
         ref=[]

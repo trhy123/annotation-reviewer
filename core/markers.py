@@ -163,7 +163,27 @@ def marker_value(session, key, values=None, *, kind=None):
 def extra_analysis_boundaries(session, definitions=None):
     if definitions is None:
         definitions = marker_definitions(session)
-    values = session.working_info_points.get('markers') or {}
+    return _extra_boundaries(session.working_info_points, definitions)
+
+
+def analysis_intervals(info, definitions, first_frame, last_frame, fallback_end):
+    visible = None if definitions is None else {
+        row['key'] for row in definitions if row.get('enabled', True) and row['kind'] == 'frame'
+    }
+    start = first_frame if visible is None or 'analysis_start_frame' in visible else None
+    end = last_frame if visible is None or 'analysis_end_frame' in visible else None
+    ranges = [(first, last) for _, first, last in _extra_boundaries(info, definitions)
+              if first is not None and last is not None and first <= last]
+    if start is not None or end is not None or (
+            not ranges and (visible is None or 'analysis_end_frame' in visible)):
+        end = end or fallback_end
+        if (start or 1) <= end:
+            ranges.append((start or 1, end))
+    return ranges
+
+
+def _extra_boundaries(info, definitions):
+    values = info.get('markers') or {}
     keys = values.keys() if definitions is None else (row['key'] for row in definitions if row.get('enabled', True) and row['kind'] == 'frame')
     pairs = {}
     for key in keys:

@@ -442,6 +442,8 @@ Choose workers from measured peak memory and available cores. The example uses s
 
 Read source pixels, state, origin and score per point in `pose_json.nodes`. Look up the ordered node keys in `pose_profiles` to recover their `roles`. Default to the original keys. Labels and arrows are display preferences. Torchvision `logit` values are uncalibrated. Missing coordinates and unavailable scores are null. For a thorax-to-head heading use atan2(thorax y − head y, head x − thorax x) and exclude missing or foreshortened axes. Report sensitivity to excluding points with origin `interpolated` in freezing analyses. Keep `inference_roi` with the sampling criteria and distinguish derived SLP boxes from predicted detection boxes.
 
+The example's `utils.pose_analysis.pose_points` applies saved camera compensation, scale and analysis intervals to each node. Use `point_valid` for admission and `metric_status` to identify extrapolation or registration failure. Use `pose_trajectory(points, "thorax", space="metric")` for planar centimetres or `space="registered"` for stabilized pixels. Use `pose_samples` to process each video's metadata independently. You can read custom links and arrows from the matching settings.ini. See ANALYSIS_GUIDE.md in the example.
+
 Colors, symbols and outlines live in the local settings.ini. Solid white rings mark manual points and dashed rings mark interpolated ones. Read origin for analysis.
 
 ## 17.6 Validate and document the method

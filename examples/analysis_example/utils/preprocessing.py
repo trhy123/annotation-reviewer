@@ -2,65 +2,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .backend import backend_module
-
-
-def track_keys(df):
-    return [key for key in ("sample_id", "track_id") if key in df]
-
-
-def _flag(series):
-    return series.astype(str).str.strip().str.lower().isin(("true", "1", "1.0", "yes"))
-
-
-def hard_break_mask(df):
-    """Rows that cannot enter a trajectory or be filled by interpolation."""
-    blocked = pd.Series(False, index=df.index)
-    if "analysis_keep" in df:
-        blocked |= ~backend_module("core.annotation_geometry").analysis_keep_mask(df)
-    if "analysis_duplicate_flag" in df:
-        blocked |= _flag(df.analysis_duplicate_flag)
-    if "metric_status" in df:
-        accepted = df.metric_status.isin(("valid", "valid_1d", "valid_pixel"))
-        if "point_valid" in df:
-            accepted |= df.metric_status.eq("extrapolated") & df.point_valid.fillna(False).astype(bool)
-        blocked |= ~accepted
-    if "camera_frame_status" in df:
-        blocked |= df.camera_frame_status.isin(("unregistered", "camera_unregistered",
-                                                "missing_saved_camera_solution", "invalid_saved_camera_solution"))
-    if "track_id" in df:
-        blocked |= df.track_id.isna()
-    return blocked
-
-
-def link_breaks(df):
-    """Return explicit boundary flags on the incoming link of each sorted row."""
-    blocked = pd.Series(False, index=df.index)
-    if "repair_no_link_before" in df:
-        blocked |= _flag(df.repair_no_link_before)
-    if "repair_no_link_after" in df:
-        blocked |= _flag(df.repair_no_link_after).shift(fill_value=False)
-    for column in ("repair_segment_id", "class"):
-        if column in df:
-            value = df[column].astype("string")
-            if column == "repair_segment_id":
-                value = value.fillna("")
-            blocked |= value.ne(value.shift()).fillna(False)
-    return blocked
-
-
-def point_values(df, columns=("x", "y")):
-    xy = df[list(columns)].to_numpy(float, na_value=np.nan)
-    time = df.get("analysis_time_s", df.get("time_s", pd.Series(np.nan, index=df.index)))
-    t = time.to_numpy(float, na_value=np.nan)
-    valid = np.isfinite(xy).all(axis=1) & ~hard_break_mask(df).to_numpy()
-    if "point_valid" in df:
-        valid &= df["point_valid"].fillna(False).to_numpy(bool)
-    if "frame" in df:
-        frame = df["frame"].to_numpy(float, na_value=np.nan)
-        valid &= np.isfinite(frame) & (frame == np.floor(frame))
-        valid &= ~df["frame"].duplicated(keep=False).to_numpy()
-    return xy, t, valid
+from .trajectory_analysis import (assign_segments, hard_break_mask, link_breaks, point_values,
+                                  segment_groups, track_keys)
 
 
 def flag_outliers(df, *, max_speed=None, mad_multiplier=8.0, columns=("x", "y"), max_gap_s=0.1):
@@ -170,30 +113,6 @@ def interpolate_short_gaps(df, *, max_gap_s=0.1, max_gap_frames=2, max_speed=Non
         out["qc_outlier_reason"] = out["qc_outlier_reason"].fillna("")
     out.attrs.update(df.attrs)
     return out.sort_values([*track_keys(out), "frame"], kind="stable").reset_index(drop=True)
-
-
-def assign_segments(df, *, max_gap_s=0.1):
-    """Start a new segment after a missing frame, invalid point or time discontinuity."""
-    out = df.copy()
-    out["segment_id"] = -1
-    next_id = 0
-    for _, g in out.groupby(track_keys(out), sort=False):
-        g = g.sort_values("frame", kind="stable")
-        _, t, valid = point_values(g)
-        dt = np.diff(t)
-        df_frame = np.diff(g["frame"].to_numpy(float, na_value=np.nan))
-        separated = ~valid[:-1] | (df_frame != 1) | link_breaks(g).to_numpy()[1:]
-        if g.attrs.get("time_available", np.isfinite(t).any()):
-            separated |= ~np.isfinite(dt) | (dt <= 0) | (dt > max_gap_s + 1e-12)
-        cut = np.r_[True, separated] & valid
-        ids = np.cumsum(cut) - 1 + next_id
-        out.loc[g.index[valid], "segment_id"] = ids[valid]
-        next_id += int(cut.sum())
-    return out
-
-
-def segment_groups(df):
-    return df[df.segment_id >= 0].groupby([*track_keys(df), "segment_id"], sort=False)
 
 
 def smooth_tracks(df, *, method="gaussian", sigma_s=0.08, window_points=5, columns=("x", "y")):

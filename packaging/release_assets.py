@@ -53,6 +53,7 @@ BACKEND_PACKAGE = f'{BACKEND_PROJECT}/src/ar_analysis_geometry'
 BACKEND_MODULES = frozenset((
     'core/__init__.py', 'core/annotation_geometry.py', 'core/camera_geometry.py',
     'core/camera_solution.py', 'core/markers.py', 'core/pose_analysis.py', 'core/metric_footprint.py',
+    'core/pose_layout.py', 'core/trajectory_analysis.py',
     'core/migration_rows.py', 'core/scale_binding.py', 'core/scale_calibration.py',
     'media/__init__.py', 'media/analysis_clock.py',
 ))

@@ -1,14 +1,12 @@
 """Keypoint graphics shared by the interactive canvas and video export."""
-from functools import lru_cache
-import json
 import math
-from urllib.parse import quote
 from zlib import crc32
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPen
 
-from core.pose import encode, node_roles, point
+from core.pose import point
+from core.pose_layout import default_links, labels, layout_key, read_links
 from rendering.hud_renderer import draw_text
 from rendering.marker_symbols import draw_coordinate_marker, draw_direction_marker
 
@@ -16,47 +14,6 @@ from rendering.marker_symbols import draw_coordinate_marker, draw_direction_mark
 def default_style(name):
     color = QColor.fromHsv(crc32(name.encode('utf8')) % 360, 190, 255)
     return dict(symbol='●', fill=color.name(), size=8, border='#15191F', outline=1)
-
-
-def labels(pose, profiles, field='labels'):
-    names = list(pose['nodes'])
-    profile = profiles.get(encode(names)) if profiles else None
-    return dict(zip(names, profile[field] if profile else names))
-
-
-def default_links(pose, profiles):
-    roles = node_roles(pose, profiles)
-    axis = [roles['thorax'], roles['head']] if {'thorax','head'} <= roles.keys() else []
-    edges = pose['edges'] or [[roles[a], roles[b]] for a,b in [('head','thorax'), ('thorax','abdomen')]
-                              if a in roles and b in roles]
-    return edges, axis
-
-
-@lru_cache(maxsize=128)
-def _layout_key(names, roles):
-    # Identical numeric keys can represent different body parts.
-    layout = names if names == roles else (names, roles)
-    return 'pose_display/links/' + quote(json.dumps(layout, ensure_ascii=False), safe='')
-
-
-def layout_key(pose, profiles):
-    return _layout_key(tuple(pose['nodes']), tuple(labels(pose, profiles, 'roles').values()))
-
-
-def read_links(key, value):
-    from urllib.parse import unquote
-    try:
-        layout = json.loads(unquote(key.rsplit('/', 1)[1]))
-        names = layout[0] if isinstance(layout[0], list) else layout
-        decoded = json.loads(value)
-        edges, arrow = decoded['edges'], decoded['arrow']
-        if isinstance(edges, list) and isinstance(arrow, list) and all(
-                isinstance(pair, list) and len(pair) == 2 and pair[0] != pair[1] and
-                all(name in names for name in pair) for pair in edges + ([arrow] if arrow else [])):
-            return edges, arrow
-    except (ValueError, KeyError, IndexError, TypeError):
-        pass
-    return None
 
 
 def _place_label(metrics, caption, center, radius, bounds, occupied):

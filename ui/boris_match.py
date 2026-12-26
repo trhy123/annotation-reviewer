@@ -5,7 +5,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QTableWidgetItem, QHeaderView, QAbstractItemView, QHBoxLayout, QVBoxLayout, QWidget
 
 from app.i18n import tr
-from core.boris import name_pattern, point_pairs, interval_event, new_events, matched_events
+from core.boris import name_pattern, point_pairs, interval_event, new_events, matched_events, split_states
 from ui.widgets import QComboBox, QDialog, QLabel, QLineEdit, QPushButton, QTableWidget, QTabWidget
 
 
@@ -23,7 +23,8 @@ class BorisMatchDialog(QDialog):
         main.addWidget(self.tabs)
         direct=QWidget()
         self.tabs.addTab(direct,tr('By type'))
-        self.tabs.addTab(self.pairing_page(),tr('Pair points'))
+        self.tabs.addTab(self.pairing_page(),tr('Points to interval'))
+        self.tabs.addTab(self.split_page(),tr('Interval to points'))
         layout=QVBoxLayout(direct)
         pattern_row=QHBoxLayout()
         self.mode=QComboBox()
@@ -117,6 +118,72 @@ class BorisMatchDialog(QDialog):
         self.pair_target.currentIndexChanged.connect(self.preview)
         return page
 
+    def split_page(self):
+        page=QWidget()
+        layout=QVBoxLayout(page)
+        match=QHBoxLayout()
+        self.split_mode=QComboBox()
+        self.split_mode.add_translated_item(tr('Wildcard'),'glob')
+        self.split_mode.add_translated_item(tr('Regular expression'),'regex')
+        self.split_pattern=QLineEdit()
+        self.split_pattern.setClearButtonEnabled(True)
+        self.split_pattern.setPlaceholderText(tr('Full state name or pattern'))
+        match.addWidget(QLabel(tr('Match by:')))
+        match.addWidget(self.split_mode)
+        match.addWidget(self.split_pattern,1)
+        layout.addLayout(match)
+        targets=QHBoxLayout()
+        self.split_start=self.target_combo()
+        self.split_end=self.target_combo()
+        for title,combo in ((tr('Start:'),self.split_start),(tr('End:'),self.split_end)):
+            combo.setItemText(0,tr('Choose event type'))
+            targets.addWidget(QLabel(title))
+            targets.addWidget(combo,1)
+            combo.currentIndexChanged.connect(self.preview)
+        layout.addLayout(targets)
+        hint=QLabel(tr('Choose both point types. Each point keeps the subject, modifier and its own comment.'))
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.split_table=QTableWidget(0,5)
+        self.split_table.setHorizontalHeaderLabels([tr('BORIS behavior'),tr('Subject'),tr('Modifier'),
+                                                    tr('Start event'),tr('End event')])
+        self.split_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.split_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.split_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        layout.addWidget(self.split_table)
+        self.split_mode.currentIndexChanged.connect(self.preview)
+        self.split_pattern.textChanged.connect(self.preview)
+        return page
+
+    def split_preview(self):
+        self.split_table.setRowCount(0)
+        pattern=self.split_pattern.text()
+        start,end=self.split_start.currentData(),self.split_end.currentData()
+        if not pattern:
+            self.summary.setText(tr('Enter a state event pattern.'))
+            return []
+        try:
+            matches=list(split_states(self.reference,pattern,self.split_mode.currentData()=='regex',start,end))
+        except ValueError as exc:
+            self.summary.setText(tr(str(exc)))
+            return []
+        self.split_table.setRowCount(len(matches))
+        points=[]
+        for i,(event,pair) in enumerate(matches):
+            data=event['boris']
+            values=[data['behavior'],data['subject'],data['modifier']]
+            values.extend(f"{p['start']} · {p['type'] or '—'}" for p in pair)
+            for j,text in enumerate(values):
+                item=QTableWidgetItem(str(text))
+                if j>=3:
+                    item.setToolTip(pair[j-3].get('note',''))
+                self.split_table.setItem(i,j,item)
+            if start and end:
+                points.extend(pair)
+        new=new_events(points,self.reviewer.normalized_info_events())
+        self.summary.setText(tr('{v0} intervals · {v1} new points',v0=len(matches),v1=len(new)))
+        return new
+
     def pair_preview(self):
         regex=self.pair_mode.currentData()=='regex'
         self.start_pattern.setPlaceholderText(r'T(\d+)-1' if regex else 'T*-1')
@@ -202,8 +269,8 @@ class BorisMatchDialog(QDialog):
         self.preview()
 
     def preview(self):
-        if self.tabs.currentIndex()==1:
-            new=self.pair_preview()
+        if self.tabs.currentIndex() in (1,2):
+            new=self.pair_preview() if self.tabs.currentIndex()==1 else self.split_preview()
             self.apply.setEnabled(bool(new))
             return new
         mapping={k:combo.currentData() for k,combo in self.targets.items()}

@@ -2,27 +2,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 from .preprocessing import assign_segments, point_values, segment_groups, track_keys
-
-
-def calculate_kinematics(df, *, coordinate_columns=("x", "y")):
-    """Store each usable interval's duration, distance and speed at its ending row."""
-    out = df.copy() if "segment_id" in df else assign_segments(df)
-    for column in ("step_dt_s", "step_distance", "speed", "acceleration"):
-        out[column] = np.nan
-    for _, g in segment_groups(out):
-        g = g.sort_values("frame", kind="stable")
-        xy, t, valid = point_values(g, coordinate_columns)
-        dt = np.diff(t)
-        spatial = valid[:-1] & valid[1:] & (np.diff(g["frame"].to_numpy(float)) == 1)
-        timed = spatial & np.isfinite(dt) & (dt > 0)
-        ds = np.linalg.norm(np.diff(xy, axis=0), axis=1)
-        speed = np.divide(ds, dt, out=np.full_like(ds, np.nan), where=timed)
-        out.loc[g.index[1:][spatial], "step_distance"] = ds[spatial]
-        out.loc[g.index[1:][timed], ["step_dt_s", "speed"]] = np.column_stack((dt[timed], speed[timed]))
-        acc_ok = timed[1:] & timed[:-1]
-        out.loc[g.index[2:][acc_ok], "acceleration"] = np.diff(speed)[acc_ok] / (
-            (dt[1:][acc_ok] + dt[:-1][acc_ok]) / 2)
-    return out
+from .trajectory_analysis import calculate_kinematics
 
 
 def classify_stationary(df, *, radius, min_duration_s, columns=("x", "y"), max_unknown_gap_s=0.0,

@@ -40,13 +40,25 @@ python aggregate_statistics.py
 
 ## 按名称分析关键点
 
-这里使用原图像素，框中心经过标定也不会改变点坐标。角度从画面向右起逆时针增加。缺失、遮挡和低分点仍保留，valid 为假。没有分数的手工点可用。分析时另按 analysis_keep 筛选。安装 WHL 后从 ar_analysis_geometry.core.pose_analysis 导入同名函数。
+用 `load_trajectory` 加载 SQLite 或配有元数据的 CSV。以下例子以熊蜂为例，点名可替换为任意骨架上的原始名称。WHL 提供相同的分析函数，从 `ar_analysis_geometry.core.pose_analysis` 导入。自行读取数据时，将该视频的完整元数据传给 `pose_points(rows, metadata=meta)`。
 
 ```python
-from utils.readers import read_sqlite
-from utils.pose_analysis import pose_points, pose_axis
+from utils.readers import load_trajectory
+from utils.pose_analysis import (
+    pose_points, pose_samples, pose_axis, pose_bones, pose_angle,
+    pose_trajectory, pose_quality, read_pose_layouts,
+)
 
-rows = read_sqlite("review.sqlite", registered=False)
+rows = load_trajectory("review.sqlite")
 points = pose_points(rows, min_score=0.5, include_interpolated=False)
-heading = pose_axis(points, "thorax", "head")
+heading = pose_axis(points, "thorax", "head", min_length=20)
+track = pose_trajectory(points, "thorax", space="registered", max_gap_s=0.1)
+bones = pose_bones(points)
+bend = pose_angle(points, "head", "thorax", "abdomen")
+quality = pose_quality(points)
 ```
+
+- `name` 是原始标识，`role` 和 `label` 分别是角色和显示名。按角色选点时给轨迹函数传 `by_role=True`。默认使用原始连线和 Reviewer 默认方向。要复用自定义布局，给 `pose_points` 传 `layouts=read_pose_layouts("settings.ini")`。不指定两端的 `pose_axis(points)` 只输出有方向定义的骨架。
+- `valid` 检查观测、可见性、点分数和插值策略，无分数的人工点可用。`point_valid` 还检查分析区间、排除标记、镜头配准和每个点的测量域。保留不合格的原始记录供复核，计算时排除。仅明确传 `include_extrapolated=True` 才纳入外推点。
+- 方向、骨段、夹角默认使用原始像素 `source`。轨迹默认使用补偿像素 `registered`。二维标定可用 `metric`（厘米），一维沿尺轨迹用 `ruler`。像素方向从右起逆时针，厘米方向按标定坐标轴计算。夹角为中间点处的 0–180° 无向角。示例的 20 像素短轴阈值只作演示，短轴保留长度，方向留空。可靠性标记不判断头尾是否识别正确。
+- 多视频用 `pose_samples({"A": rows_a, "B": rows_b})`，先各自标定再按 `sample_id` 合并。轨迹保留每步距离、速度和标量加速度，距离单位见 `coordinate_unit`，时间单位为秒。不同 ID、缺帧、重复帧、无效点、分段边界或超时都将断开轨迹。只有标称帧率、无实测时间或确认依据时，速度和加速度留空。检查 `time_verified` 后再作实验解释。

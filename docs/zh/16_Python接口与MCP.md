@@ -233,7 +233,8 @@ print(thumb["frame"], thumb["overlay_frame"], thumb["size"])
 - 先用 `controls` 确认可见控件名，再用 `control` 操作。`tracking.box_mode` 的索引 0–5 按顺序为固定框、沿用前框、单点、多点、点 + 自动框、沿用点和框。`tracking.point_method` 的索引 0–2 为联合模板、独立模板、模型。用 `tracking.point_set` 打开点集，设置节点。用 `canvas` 在解码后的原图坐标发送 Alt 单击，核对待提交的点，调用 `tracking.finish` 后读取已提交的标注。
 - `open_file(kind="import", path=...)` 打开导入窗口。导入 BORIS 前先打开视频并等待索引完成。核对 `pose.boris_observation`，将 `pose.boris_alignment` 设为 0（时间）或 1（帧索引）。点击 `pose.convert` 只载入参考。
 - 在事件类型窗口点击 `events.types.match_boris`。用 `events.boris.mode` 选择通配符（0）或正则表达式（1），在 `events.boris.pattern` 填原始行为名的匹配规则。检查所选行，选择 `events.boris.target` 后点击 `events.boris.assign`。核对新增数后点击 `events.boris.apply`，用 `project(section="events")` 核验标注中的事件。
-- 合并点事件时，将 `events.boris.tabs` 切到起止配对（索引 1）。选择 `events.boris.pair_mode` 和 `events.boris.pair_target`，填写 `events.boris.start_pattern` 和 `events.boris.end_pattern`。在 `events.boris.pair_table` 核对帧范围与跳过项后再应用。
+- 合并点事件时，将 `events.boris.tabs` 切到点合成段（索引 1）。选择 `events.boris.pair_mode` 和 `events.boris.pair_target`，填写 `events.boris.start_pattern` 和 `events.boris.end_pattern`。在 `events.boris.pair_table` 核对帧范围与跳过项后再应用。
+- 拆分状态事件时，将 `events.boris.tabs` 切到段拆成点（索引 2）。设置 `events.boris.split_mode`、`events.boris.split_pattern`、`events.boris.split_start`、`events.boris.split_end`。核对 `events.boris.split_table` 后点击 `events.boris.apply`。
 - 用 `python -m app.launch --replay edits.zip --replay-step 1` 检查已导出的修改。要按顺序操作界面，运行 `python docs/tutorials/record.py --steps steps.yaml`，加 `--output demo.mp4` 即可录制。每步等待任务完成。需要保持对话框打开时声明 `wait_for: dialog_open`。失败或超时会停止后续步骤。JSON、YAML 和确认框示例见[教程执行程序](../tutorials/README.md)。
 
 ## 16.12 批量操作、任务与核验

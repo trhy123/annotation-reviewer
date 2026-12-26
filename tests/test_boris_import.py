@@ -22,6 +22,18 @@ class BorisTests(unittest.TestCase):
         return read_events(self.project,'clip','test.boris',total=30,duration=1,
                            to_frame=lambda s:round(s*30)+1,by_frame=by_frame)
 
+    def test_split_only_state_transitions_and_skip_prior_matches(self):
+        from core.boris import split_states
+        ref,_ = self.read()
+        ref[1]['end'] = ref[1]['start']
+        pairs = list(split_states(ref, 'r*n', False, 'on', 'off'))
+        self.assertEqual(len(pairs), 2)
+        a,b = pairs[0][1]
+        self.assertEqual((a['type'],b['type'],a['start'],b['end']), ('on','off',4,4))
+        self.assertEqual(new_events([a,b], [a]), [b])
+        self.assertEqual(list(split_states(ref,'LED_.*', True, 'on','off')), [])
+        self.assertNotIn('boris',a)
+
     def test_load_and_pair_by_modifier(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)/'clip.boris'

@@ -18,7 +18,7 @@ class ModelAdapterTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
 
     def test_static_export_pads_last_batch_and_keeps_original_shape_metadata(self):
         info = dict(task='pose', names={'0': 'bee'}, imgsz=[96, 64], batch=4, kpt_shape=[3, 3])

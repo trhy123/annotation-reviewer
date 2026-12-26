@@ -288,12 +288,18 @@ class OperationsInferenceMixin:
             path = QFileDialog.getExistingDirectory(self, tr('SLEAP model folder'), start)
             paths = [path] if path else []
         else:
-            paths, _ = QFileDialog.getOpenFileNames(self, tr('SLEAP checkpoints'), start, 'SLEAP (*.ckpt)')
-            # Native file pickers cannot select files across two directories.
+            from inference.sleap_bridge import checkpoint_paths
+            paths, _ = QFileDialog.getOpenFileNames(
+                self, tr('SLEAP checkpoints'), start, 'SLEAP (*.ckpt)',
+                options=QFileDialog.Option.DontUseNativeDialog | QFileDialog.Option.DontUseCustomDirectoryIcons)
             if len(paths) == 1:
-                other, _ = get_open_file_name(self, tr('Select second checkpoint'),
-                                               str(Path(paths[0]).parent.parent), 'SLEAP (*.ckpt)')
-                paths = paths + [other] if other else []
+                pair = checkpoint_paths(paths[0])
+                if len(pair) == 2:
+                    paths = list(map(str, pair))
+                else:
+                    other, _ = get_open_file_name(self, tr('Select second checkpoint'),
+                                                   str(pair[0].parent.parent), 'SLEAP (*.ckpt)')
+                    paths = paths + [other] if other else []
         if paths:
             self.pack_selected_sleap(paths)
 

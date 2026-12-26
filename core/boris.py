@@ -141,6 +141,24 @@ def interval_event(first, last, target):
     return item
 
 
+def split_states(reference, pattern, regex, start_type, end_type):
+    """Keep the two original transition frames, each with its own BORIS comment."""
+    expression = name_pattern(pattern, regex)
+    for event in reference:
+        data = event['boris']
+        if not data['kind'].startswith('State') or not expression.fullmatch(data['behavior']):
+            continue
+        points = []
+        for frame, target, record in zip((event['start'], event['end']), (start_type, end_type),
+                                         data['records'], strict=True):
+            point = dict(type=target, start=frame, end=frame)
+            note = ' · '.join(str(v) for v in (data['subject'], data['modifier'], record[4]) if v)
+            if note:
+                point['note'] = note
+            points.append(point)
+        yield event, points
+
+
 def matched_events(reference, mapping, existing):
     """Map chosen references without copying project metadata."""
     items = []

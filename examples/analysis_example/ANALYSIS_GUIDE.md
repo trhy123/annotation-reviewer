@@ -40,13 +40,25 @@ Keep your entry points, configuration and study-specific metrics outside `utils/
 
 ## Named keypoints
 
-Use source pixels even when box centers are calibrated. The angle runs counterclockwise from image right. Missing, occluded and low-score nodes remain in the table with valid=False. Unscored manual points are allowed. Filter analysis_keep separately. The wheel exposes the same functions in ar_analysis_geometry.core.pose_analysis.
+Use `load_trajectory` for SQLite or CSV with its metadata. Replace the bumblebee node identifiers with the original names for your skeleton. The wheel exposes the analysis functions in `ar_analysis_geometry.core.pose_analysis`. For raw rows supply the complete metadata for that video with `pose_points(rows, metadata=meta)`.
 
 ```python
-from utils.readers import read_sqlite
-from utils.pose_analysis import pose_points, pose_axis
+from utils.readers import load_trajectory
+from utils.pose_analysis import (
+    pose_points, pose_samples, pose_axis, pose_bones, pose_angle,
+    pose_trajectory, pose_quality, read_pose_layouts,
+)
 
-rows = read_sqlite("review.sqlite", registered=False)
+rows = load_trajectory("review.sqlite")
 points = pose_points(rows, min_score=0.5, include_interpolated=False)
-heading = pose_axis(points, "thorax", "head")
+heading = pose_axis(points, "thorax", "head", min_length=20)
+track = pose_trajectory(points, "thorax", space="registered", max_gap_s=0.1)
+bones = pose_bones(points)
+bend = pose_angle(points, "head", "thorax", "abdomen")
+quality = pose_quality(points)
 ```
+
+- `name` is the original identifier. `role` and `label` are the assigned role and display name. Pass `by_role=True` to track a role. Original edges and the Reviewer default arrow are used unless you pass `layouts=read_pose_layouts("settings.ini")` to `pose_points`. With no endpoint arguments, `pose_axis(points)` returns only skeletons with a defined arrow.
+- `valid` checks observation, visibility, score and interpolation policy. Unscored manual points are allowed. `point_valid` also checks analysis intervals, exclusions, camera registration and each node's measurement domain. Rejected observations remain available for review. Extrapolated points require `include_extrapolated=True`.
+- Axes, bones and joint angles default to original pixels (`source`). Trajectories default to stabilized pixels (`registered`). Use `metric` for a saved 2D calibration in centimetres or `ruler` for a 1D along-ruler trajectory. Pixel directions increase counterclockwise from image right. Metric directions use the calibrated axes. Joint angles span 0–180° at the middle point. The example 20 px threshold suppresses headings for short axes while retaining their lengths. Reliability flags cannot detect every reversed orientation.
+- For multiple videos use `pose_samples({"A": rows_a, "B": rows_b})`. Each sample is calibrated separately before combining by `sample_id`. Step distance, speed and scalar acceleration use the stated `coordinate_unit` and seconds. Tracks break at identity changes, missing or duplicate frames, invalid points, repair boundaries and time gaps. Nominal FPS alone does not establish speed or acceleration. Inspect `time_verified` before interpreting results.
