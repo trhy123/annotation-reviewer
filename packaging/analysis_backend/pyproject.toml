@@ -30,6 +30,7 @@ modules = [
     "core/camera_geometry.py",
     "core/camera_solution.py",
     "core/markers.py",
+    "core/pose_analysis.py",
     "core/metric_footprint.py",
     "core/migration_rows.py",
     "core/scale_binding.py",

@@ -9,10 +9,11 @@
     "camera_solution.py": "63c766e0b44eeeb5183712d09595638c0b6ea3eede7c3ee685a1c1e9487205ba",
     "demo_io.py": "62910592c6901df96f5ffd03280a1b1190e93d1a85741c6307fb2ef153118b3d",
     "direction.py": "3126383740d3a49e11fa1f07e0ebe2e7f4c5a938c517942cd8ab1becf4b217a6",
-    "markers.py": "b4b01465781102923812dfc8eb5a1a2dcf2fee3253caef57d3b0d67a7ca85f40",
+    "markers.py": "919cd60838455ba3d3cd1afa7fdb1c359ad197a42da5120727c4858a3ae6faa4",
     "metric_footprint.py": "8b87d3921f548c7f4b2ee2212be518bf6f0b7d471dbe46bd56a791233858ac28",
     "migration_rows.py": "fa620cd57a0776104d7271d2dfcc75b38f0d92a789091ffcd847b335c14be38f",
     "movement.py": "c7173a96901db44e811cc0b48bdf04abd47e79a41a97fb5e10d75f471db4e041",
+    "pose_analysis.py": "6ae3c9f1ec6c92386b683b3d5a53f57a4e5f38b148826cebe9c1603b2c473a5b",
     "preprocessing.py": "c0f8da6a269895a795558dfb2e3d6d4c91dd74ccd406c1fa0183765a08f664d9",
     "qc.py": "5434f7ee267503ffdeda7546ce7339f10dc19a511c384586a7cef6e43b7aa33d",
     "readers.py": "9003605d4585c24de5f7af0a0096c3edb7053968e461564b580b8d9d35e39584",
@@ -22,6 +23,6 @@
     "spatial.py": "6cbc008f19f249303de9f4a2cf2d1e0363ab3681b725c4ed004ff66fa4a87a6c"
   },
   "layout": "utils",
-  "sha256": "217f838943cad72583560d0f5e221938cf8ed573e7a904268f2177c288014464",
+  "sha256": "6a2db612e86f021f24288cf1b04a69e8db639896f3d9231b58a8917451bd51cc",
   "version": "2.0.0"
 }

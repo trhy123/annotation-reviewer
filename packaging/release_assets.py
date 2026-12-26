@@ -43,6 +43,7 @@ PUBLIC_EXAMPLE_FILES = frozenset(f'{EXAMPLE_PROJECT}/{name}' for name in (
     'utils/qc.py',
     'utils/runtime.py',
     'tests/test_core.py',
+    'tests/test_pose_analysis.py',
     'tests/test_release_demo.py',
     'tests/test_time_evidence.py',
 ))
@@ -51,7 +52,7 @@ BACKEND_PROJECT = f'{EXAMPLE_PROJECT}/backend'
 BACKEND_PACKAGE = f'{BACKEND_PROJECT}/src/ar_analysis_geometry'
 BACKEND_MODULES = frozenset((
     'core/__init__.py', 'core/annotation_geometry.py', 'core/camera_geometry.py',
-    'core/camera_solution.py', 'core/markers.py', 'core/metric_footprint.py',
+    'core/camera_solution.py', 'core/markers.py', 'core/pose_analysis.py', 'core/metric_footprint.py',
     'core/migration_rows.py', 'core/scale_binding.py', 'core/scale_calibration.py',
     'media/__init__.py', 'media/analysis_clock.py',
 ))
@@ -127,11 +128,10 @@ def release_notes(repository, tag, assets, *, prerelease=False):
             pdfs.append(f'- [{label}]({home}/releases/download/{ref}/{name})')
     if pdfs:
         notes.extend(('', '#### Offline PDFs', '', *pdfs))
-    if EXAMPLE_ARCHIVE in assets:
-        notes.extend((
-            '', '#### Analysis and statistics example', '',
-            f'- [Example project and backend source (ZIP)]({home}/releases/download/{ref}/{EXAMPLE_ARCHIVE})',
-        ))
+    if EXAMPLE_ARCHIVE in assets or any(BACKEND_WHEEL.fullmatch(name) for name in assets):
+        notes.extend(('', '#### Analysis and statistics example', ''))
+        if EXAMPLE_ARCHIVE in assets:
+            notes.append(f'- [Example project and backend source (ZIP)]({home}/releases/download/{ref}/{EXAMPLE_ARCHIVE})')
         for name in sorted(assets):
             if BACKEND_WHEEL.fullmatch(name):
                 notes.append(f'- [Installable backend (wheel)]({home}/releases/download/{ref}/{quote(name)})')
@@ -148,6 +148,11 @@ def release_notes(repository, tag, assets, *, prerelease=False):
         '- Native macOS builds can use Metal (MPS) on compatible hardware.',
         '',
     ))
+    if not any('.part-' in name for name in assets):
+        notes = [line for line in notes if 'REASSEMBLE_SPLIT_ARCHIVES' not in line]
+    if not any(platform_archive(name) for name in assets):
+        notes = notes[:notes.index('#### Choose a build')]
+        notes = [line.removeprefix('Download the archive for your platform. ') for line in notes]
     return '\n'.join(notes)
 
 
@@ -278,7 +283,7 @@ def verify_analysis_example(files, *, wheel=None):
             subprocess.run([str(python), '-m', 'pip', 'install', '--no-deps', str(Path(wheel).resolve())],
                            cwd=root, env=env, check=True)
             subprocess.run([str(python), '-I', '-c',
-                            'import ar_analysis_geometry.core.annotation_geometry, ar_analysis_geometry.media.analysis_clock'],
+                            'import ar_analysis_geometry.core.annotation_geometry, ar_analysis_geometry.core.pose_analysis, ar_analysis_geometry.media.analysis_clock'],
                            cwd=root, env=env, check=True)
 
 
@@ -290,7 +295,7 @@ def backend_wheel_name(files):
     return name
 
 
-def verify_analysis_assets(folder, files):
+def verify_example(folder, files):
     """Check the example and wheel against the selected source commit."""
     prefix = EXAMPLE_PROJECT + '/'
     example = {'analysis_example/' + path.removeprefix(prefix): files[path]
@@ -301,6 +306,8 @@ def verify_analysis_assets(folder, files):
         if any(archive.read(name) != content for name, content in example.items()):
             raise ValueError('Example archive differs from the tagged source.')
 
+
+def verify_wheel(folder, files):
     wheel_name = backend_wheel_name(files)
     dist = wheel_name.removesuffix('-py3-none-any.whl') + '.dist-info'
     prefix = f'{BACKEND_PROJECT}/src/'
@@ -319,7 +326,7 @@ def verify_analysis_assets(folder, files):
             raise ValueError('Backend wheel differs from the tagged source.')
 
 
-def build_analysis_assets(source, commit, output):
+def build_analysis_assets(source, commit, output, *, component='both'):
     """Package the versioned public example without using untracked worktree files."""
     files = analysis_files(source, commit)
     names = PUBLIC_EXAMPLE_FILES | PUBLIC_BACKEND_FILES
@@ -329,23 +336,29 @@ def build_analysis_assets(source, commit, output):
     output.mkdir(parents=True, exist_ok=True)
     wheel = output / backend_wheel_name(files)
     zip_path = output / EXAMPLE_ARCHIVE
-    with tempfile.TemporaryDirectory(prefix='ar-backend-build-') as tmp:
-        backend = Path(tmp) / 'backend'
-        for name in PUBLIC_BACKEND_FILES:
-            path = backend / name.removeprefix(f'{BACKEND_PROJECT}/')
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(files[name])
-        if 'LICENSE' in files:
-            (backend / 'LICENSE').write_bytes(files['LICENSE'])
-        timestamp = git(source, 'show', '-s', '--format=%ct', commit).stdout.decode().strip()
-        subprocess.run([sys.executable, '-m', 'pip', 'wheel', '--disable-pip-version-check', '--no-deps',
-                        str(backend), '--wheel-dir', tmp],
-                       env=dict(os.environ, SOURCE_DATE_EPOCH=timestamp), check=True)
-        wheel.write_bytes((Path(tmp) / wheel.name).read_bytes())
-    with ZipFile(zip_path, 'w') as archive:
-        for name in sorted(example_files(files)):
-            entry = ZipInfo(name.removeprefix('examples/'))
-            archive.writestr(entry, files[name], compress_type=ZIP_DEFLATED)
-    verify_analysis_assets(output, files)
-    verify_analysis_example(files, wheel=wheel)
-    return zip_path, wheel
+    paths = []
+    if component in ('wheel', 'both'):
+        with tempfile.TemporaryDirectory(prefix='ar-backend-build-') as tmp:
+            backend = Path(tmp) / 'backend'
+            for name in PUBLIC_BACKEND_FILES:
+                path = backend / name.removeprefix(f'{BACKEND_PROJECT}/')
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(files[name])
+            if 'LICENSE' in files:
+                (backend / 'LICENSE').write_bytes(files['LICENSE'])
+            timestamp = git(source, 'show', '-s', '--format=%ct', commit).stdout.decode().strip()
+            subprocess.run([sys.executable, '-m', 'pip', 'wheel', '--disable-pip-version-check', '--no-deps',
+                            str(backend), '--wheel-dir', tmp],
+                           env=dict(os.environ, SOURCE_DATE_EPOCH=timestamp), check=True)
+            wheel.write_bytes((Path(tmp) / wheel.name).read_bytes())
+        verify_wheel(output, files)
+        paths.append(wheel)
+    if component in ('example', 'both'):
+        with ZipFile(zip_path, 'w') as archive:
+            for name in sorted(example_files(files)):
+                entry = ZipInfo(name.removeprefix('examples/'))
+                archive.writestr(entry, files[name], compress_type=ZIP_DEFLATED)
+        verify_example(output, files)
+        paths.insert(0, zip_path)
+    verify_analysis_example(files, wheel=wheel if wheel in paths else None)
+    return paths

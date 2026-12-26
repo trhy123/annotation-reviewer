@@ -37,3 +37,16 @@ python aggregate_statistics.py
 ## 维护项目副本
 
 把项目入口、配置和研究专用指标放在 `utils/` 外。复制完整的 `utils/` 和依赖清单。更新时整体替换此目录，按清单补齐变动的依赖，再跑合成测试。`utils/_release.json` 记录接口版本和模块哈希，每次分析应保留返回的指纹。独立 wheel 供直接导入 `ar_analysis_geometry` 的程序选用。
+
+## 按名称分析关键点
+
+这里使用原图像素，框中心经过标定也不会改变点坐标。角度从画面向右起逆时针增加。缺失、遮挡和低分点仍保留，valid 为假。没有分数的手工点可用。分析时另按 analysis_keep 筛选。安装 WHL 后从 ar_analysis_geometry.core.pose_analysis 导入同名函数。
+
+```python
+from utils.readers import read_sqlite
+from utils.pose_analysis import pose_points, pose_axis
+
+rows = read_sqlite("review.sqlite", registered=False)
+points = pose_points(rows, min_score=0.5, include_interpolated=False)
+heading = pose_axis(points, "thorax", "head")
+```

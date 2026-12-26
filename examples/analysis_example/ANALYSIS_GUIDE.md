@@ -37,3 +37,16 @@ Use `--workers 1` for diagnosis. To summarize a particular run, pass `--run-dir`
 ## Maintain a copy
 
 Keep your entry points, configuration and study-specific metrics outside `utils/`. Copy that directory as a unit along with the dependency list. On update, replace the entire directory, install any changed requirements and rerun the synthetic checks. `utils/_release.json` records the API and module hashes. Record the returned fingerprint with each run. The standalone wheel is optional and is for clients importing `ar_analysis_geometry` directly.
+
+## Named keypoints
+
+Use source pixels even when box centers are calibrated. The angle runs counterclockwise from image right. Missing, occluded and low-score nodes remain in the table with valid=False. Unscored manual points are allowed. Filter analysis_keep separately. The wheel exposes the same functions in ar_analysis_geometry.core.pose_analysis.
+
+```python
+from utils.readers import read_sqlite
+from utils.pose_analysis import pose_points, pose_axis
+
+rows = read_sqlite("review.sqlite", registered=False)
+points = pose_points(rows, min_score=0.5, include_interpolated=False)
+heading = pose_axis(points, "thorax", "head")
+```
