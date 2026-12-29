@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,6 +16,25 @@ spec.loader.exec_module(assets)
 
 
 class ReleaseAssetsTests(unittest.TestCase):
+    def test_tutorial_files(self):
+        name = assets.TUTORIAL_ARCHIVE
+        self.assertTrue(assets.checked_asset(name))
+        self.assertFalse(assets.platform_archive(name))
+        with zipfile.ZipFile(ROOT / "docs/tutorials" / name) as archive:
+            self.assertIsNone(archive.testzip())
+            for path in ("README.md", "README_zh.md", "inputs/Trial1.csv", "inputs/Trial2.csv"):
+                self.assertIn("LightStudy/" + path, archive.namelist())
+        self.assertIn("/download/1.0/LightStudy.zip", assets.release_notes("owner/app", "1.0", [name]))
+
+    def test_chinese_manual_editions_are_distinct(self):
+        base = 'AnnotationReviewer_UserDocumentation_20261228_'
+        self.assertIn('Chinese UI', assets.manual_pdf_label(base + 'zh_cn.pdf'))
+        self.assertEqual(assets.manual_pdf_label(base + 'zh-cn.pdf'),
+                         assets.manual_pdf_label(base + 'zh_cn.pdf'))
+        self.assertNotEqual(assets.manual_pdf_label(base + 'zh.pdf'),
+                            assets.manual_pdf_label(base + 'zh-cn.pdf'))
+        self.assertIsNone(assets.manual_pdf_label(base + 'unknown.pdf'))
+
     def test_partial_release_preserves_unselected_assets_and_notes(self):
         sys.path.insert(0, str(ROOT / 'packaging'))
         try:
@@ -25,20 +45,28 @@ class ReleaseAssetsTests(unittest.TestCase):
         wheel = 'ar_analysis_geometry-2.0.0+g123456abcdef-py3-none-any.whl'
         old = ['AnnotationReviewer-windows-amd64-cpu-0.82.zip',
                'AnnotationReviewer_UserDocumentation_20261225_en.pdf']
-        previous = assets.release_notes(repo, tag, old + [assets.EXAMPLE_ARCHIVE])
+        previous = assets.release_notes(repo, tag, old + [assets.EXAMPLE_ARCHIVE, assets.TUTORIAL_ARCHIVE])
         previous = previous.replace('/download/0.82/', '/download/0.78/').replace(
             'Original software', 'Custom note.\n\nOriginal software')
         updated = publisher.updated_notes(repo, tag, old + [wheel], previous, [wheel], 'a'*40, False)
-        names = old + [wheel, assets.EXAMPLE_ARCHIVE]
+        names = old + [wheel, assets.EXAMPLE_ARCHIVE, assets.TUTORIAL_ARCHIVE]
         body = publisher.updated_notes(repo, tag, names, updated, [assets.EXAMPLE_ARCHIVE], 'b'*40, False)
         self.assertNotIn('/download/0.78/', body)
         self.assertEqual(body.count('Custom note.'), 1)
-        self.assertEqual(body.count('/download/0.82/'), 3)
+        self.assertEqual(body.count('/download/0.82/'), 4)
         self.assertIn('2.0.0%2Bg123456abcdef', body)
         self.assertIn('a'*40, body)
         self.assertIn('b'*40, body)
         self.assertEqual(publisher.component(wheel), publisher.component(wheel.replace('abcd', '1234')))
         self.assertNotEqual(publisher.component(old[1]), publisher.component(old[1].replace('_en', '_zh')))
+        intel = 'AnnotationReviewer-macos-Intel-native-0.82.zip'
+        legacy = intel.replace('-Intel-', '-amd64-')
+        self.assertEqual(publisher.component(legacy), intel)
+        previous = publisher.updated_notes(repo, tag, [legacy], '', [legacy], 'a'*40, False)
+        previous = previous.replace(intel, legacy)
+        updated = publisher.updated_notes(repo, tag, [intel], previous, [intel], 'b'*40, False)
+        self.assertIn(intel, updated)
+        self.assertNotIn(legacy, updated)
         files = {n: {'digest': 'sha256:' + 'c'*64} for n in names}
         files['SHA256SUMS.txt'] = {}
         self.assertEqual(len(publisher.checksums(files).splitlines()), len(names))

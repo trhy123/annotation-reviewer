@@ -129,9 +129,11 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn('ubuntu-24.04', config['jobs']['source-checks']['strategy']['matrix']['os'])
 
     def test_portable_versioned_names(self):
-        for key in ('windows-amd64-cpu', 'windows-amd64-cuda', 'macos-arm64-native', 'macos-amd64-native', 'linux-amd64-cpu'):
+        for key in ('windows-amd64-cpu', 'windows-amd64-cuda', 'macos-arm64-native', 'linux-amd64-cpu'):
             self.assertEqual(builder.release_suite_name(key, '0.55'), f'AnnotationReviewer-{key}-0.55')
             self.assertEqual(builder.release_suite_name(key, 'build-123'), f'AnnotationReviewer-{key}-build-123')
+        self.assertEqual(builder.release_suite_name('macos-amd64-native', '0.55'),
+                         'AnnotationReviewer-macos-Intel-native-0.55')
         self.assertEqual(builder.release_suite_name('linux-amd64-cpu', ''), 'AnnotationReviewer-linux-amd64-cpu')
         for tag in ('../escape', 'v1/2', '0.55 ', 'v1:', '.hidden', 'v1.'):
             with self.assertRaises(ValueError):
@@ -165,11 +167,13 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn('success()', job['if'])
             self.assertIn('actions/artifacts/$id', job['steps'][-1]['run'])
         self.assertEqual(len(archives), 5)
+        intel = builder.release_suite_name('macos-amd64-native', 'build-123') + '.zip'
+        self.assertEqual(uploads['macos-intel'][0]['name'].replace('${{ env.AR_RELEASE_TAG }}', 'build-123'), intel)
         for upload in archives:
             self.assertIn('-${{ env.AR_RELEASE_TAG }}.', upload['name'])
             self.assertEqual(upload['path'], 'release/'+upload['name'])
         manuals = {upload['name']: upload['path'] for upload in uploads['manual-pdfs']}
-        names = ['${{ steps.manuals.outputs.' + language + ' }}' for language in ('en', 'zh')]
+        names = ['${{ steps.manuals.outputs.' + language + ' }}' for language in ('en', 'zh', 'zh_cn')]
         self.assertEqual(manuals, {name: 'release/'+name for name in names})
         self.assertIn('manual-pdfs', workflow['jobs']['publish-release']['needs'])
 

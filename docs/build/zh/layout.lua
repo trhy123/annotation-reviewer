@@ -189,7 +189,7 @@ end
 local function document(el)
   local blocks = {}
   for i, block in ipairs(el.blocks) do
-    if block.t == 'Header' and block.level > 1 then
+    if block.t == 'Header' and block.level > 2 then
       local previous = el.blocks[i-1]
       if not previous or previous.t ~= 'Header' then
         local count, j = 1, i+1
@@ -217,6 +217,13 @@ local function html_break(el)
   if el.format == 'html' and el.text:lower():match('^<br%s*/?>$') then return pandoc.LineBreak() end
 end
 local function compact_navigation(el)
+  local first = el.content[1]
+  if first and first.t == 'Image' and el.content[2] and el.content[2].t == 'LineBreak' then
+    el.content:remove(1)  -- image
+    el.content:remove(1)  -- line break before the visible caption
+    return {pandoc.RawBlock('latex', '\\par\\noindent\\begin{minipage}{\\linewidth}\\centering\\includegraphics[width=0.89\\linewidth,height=0.39\\textheight,keepaspectratio]{\\detokenize{' .. first.src .. '}}\\par\\small'),
+      pandoc.Plain(el.content), pandoc.RawBlock('latex', '\\par\\end{minipage}\\par\\addvspace{8pt}')}
+  end
   if pandoc.utils.stringify(el) == '返回总目录' then
     return {pandoc.RawBlock('latex', '{\\setlength{\\parskip}{0pt}\\fontsize{10.5}{11}\\selectfont'),
       el, pandoc.RawBlock('latex', '\\par}\\vspace{-2pt}')}

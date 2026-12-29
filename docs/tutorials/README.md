@@ -1,6 +1,12 @@
 # Recording a Reviewer tutorial
 
-Run these examples from the repository root with the Reviewer Python environment and FFmpeg on PATH. Choose new output names. The recorder opens a Qt window on the offscreen platform and captures its contents and dialogs. It adds a cursor and Chinese captions and records no desktop or audio.
+[中文说明](README_zh.md)
+
+To follow Chapter 9, download [LightStudy.zip](LightStudy.zip) here or from the matching [Release](https://github.com/trhy123/annotation-reviewer/releases). Extract it and open `LightStudy/README.md`. The recorder below is only for making videos.
+
+Run these examples from the repository root with the Reviewer Python environment and FFmpeg on PATH. Choose new output names. The recorder opens a Qt window on the offscreen platform and captures its contents and dialogs. It can add a cursor, input badges and captions in the language of the supplied text. It records no desktop or audio.
+
+Recorded dialogs have a rounded border and shadow. The recorder uses an isolated Qt picker for `open_video`, `open_annotation`, the inference model and output directory, and the script ZIP destination. Only the scripted item and its parent path are shown. A new ZIP name is typed in its destination folder. The usual Reviewer API applies the result. Native dialogs and private windows remain unavailable to remote control.
 
 ## Record the 230926 practice clip
 
@@ -54,3 +60,21 @@ steps:
 Paths are relative to the steps file. Use the shared Reviewer `controls` discovery names and zero-based combo indices. Video frames start at 1. Canvas coordinates use source pixels. Other actions include `open_annotation`, `seek` with `frame`, `control` with `verb` and `value`, and `wait` with `seconds`. The `call` action uses an existing Reviewer operation and its parameters.
 
 Steps run in order. Each waits for new Reviewer jobs and busy operations to finish. Set `timeout` in seconds per step (default 120). A failed job, exception or timeout stops the sequence at that step. Earlier successful writes remain on disk. An action that opens a dialog needs `wait_for: dialog_open`, including subsequent actions that keep it open. For a supported confirmation prompt use `confirm` on the triggering step with the exact localized `title`, `choice` and an optional `contains` message fragment. Other wait conditions include `video_ready`, `frame_rendered`, `inference_completed`, `tracking_stopped` and `idle`. A sequence controls the application. A replay ZIP describes completed annotation edits and uses the separate `--replay` option.
+
+
+## Record a light English lesson and keep the source footage
+
+Run from the repository root with FFmpeg and FFprobe on PATH. Use a neutral practice directory and an isolated copy of each project. Start with a short trusted steps file.
+
+```powershell
+python docs/tutorials/record.py --steps D:/AR_Lesson/lesson.json --output D:/AR_Lesson/lesson.mp4 --language en --light --fps 10 --keep --chapter "01    Open a field video"
+python docs/tutorials/record.py --compose D:/AR_Lesson/lesson.timeline.json --output D:/AR_Lesson/revised.mp4
+```
+
+With `--keep` the first pass writes `lesson.clean.mp4` and `lesson.timeline.json`. The second pass draws the pointer, captions and optional input badge. A nonempty `chapter` adds a two-second title card. The event frame numbers are zero-based in the clean recording. Copy the JSON to translate captions and keep the `clean` filename unchanged. Use a new output name for every render. The recording retains the actual interface language, pointer hover effects and window contents, so a change there requires another capture. Use `--bumblebee` for a steps-based exercise with that model class.
+
+Each step accepts `caption`, `keys` (a short author-supplied badge such as `Ctrl + Wheel`) and `pause_before` in seconds. Show only gestures the action actually performs. The recorder does not log system keystrokes. Review the clean master for names, embedded paths, file dialogs and project text before sharing. Failed captures may leave partial masters for diagnosis.
+
+### Adjusting pauses for narration
+
+Keep the clean MP4 and a copy of its timeline in the same folder. Add `"holds": [[163, 0.8, 1.8], [331, 0.8, 0.3]]` to the copy for static intervals. Each entry specifies the zero-based start frame in the clean recording before titles, the original duration in seconds and the optional desired duration. At 10 fps this example adds one second and then removes half a second. Use ordered, non-overlapping intervals without clicks, dialogs or caption changes. Compose to a new file with `--compose`. The recorded actions, pointer and embedded captions shift together. Update external narration and subtitle timings separately.

@@ -23,12 +23,14 @@ The example imports geometry, time and reader modules from `utils/` after instal
 
 ## Inspect the synthetic results
 
+Run `generate_demo.py` to create the four synthetic cases in `inputs/`. The mapping in `boutlist.csv` selects the CSV for `demo_pause` and SQLite for the other three cases. Compare each row below with `output/run_*/<sample_id>/individual_summary.csv` from the run you just completed. After aggregation, `statistics/track_summaries.csv` in that run contains all four cases.
+
 | Case | Expected result |
 | --- | --- |
 | `demo_pause` | A stationary interval followed by motion, in pixels with a verified synthetic time column. |
 | `demo_gap` | One reconstructed position at frame 5. Frames 9–11 stay disconnected. Path 28 px over 0.7 s, mean speed 40 px/s. |
 | `demo_geometry` | Saved affine Scale and Similarity Camera recover 11 cm over 0.20 s from three admitted steps, mean speed 55 cm/s. Two of eight source rows are excluded from analysis. Origin, beacon, VFR PTS and the 384/168 cm² visible/measured areas have independent expectations. Compare SQLite with `python demo_geometry.py --input inputs/demo_geometry.csv`. |
-| `demo_ruler` | 3 cm along the ruler, one reversal, empty duration and speed. |
+| `demo_ruler` | 3 cm along the ruler and one reversal. At the nominal 50 fps, estimated duration is 0.04 s and mean speed is 75 cm/s. Time is available but unverified (`time_available=true`, `time_verified=false`). |
 
 The clock in `demo_geometry_truth.json` defines picture starts and the terminal edge, including a nominal 50 FPS header as a control. Inspect `time_verified`, `coordinate_contract`, `geometry_backend`, `geometry_admission` and the row and interval counts in each sample manifest. The geometry test disables all fit constructors after generating the saved inputs.
 

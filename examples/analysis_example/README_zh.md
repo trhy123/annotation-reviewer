@@ -23,12 +23,14 @@ Windows 安装后也可运行 `run_all.bat`。每次分析会打印一个新的 
 
 ## 核对结果
 
+运行 `generate_demo.py` 后，四组合成数据保存在 `inputs/`。`boutlist.csv` 指定 `demo_pause` 读取 CSV，其余三组读取 SQLite。按本次运行打印的目录，逐项核对 `output/run_*/<sample_id>/individual_summary.csv`。汇总后也可在该目录的 `statistics/track_summaries.csv` 中对照四组结果。
+
 | 合成案例 | 核对项 |
 | --- | --- |
 | `demo_pause` | 像素轨迹先停驻后移动，配套文件提供合成时钟证据。 |
 | `demo_gap` | 第 5 帧补点，第 9–11 帧保持断开。路程 28 px、时长 0.7 s、均速 40 px/s。 |
 | `demo_geometry` | 使用保存的 Scale、Camera 和 Origin。8 个位置中纳入 6 个，3 步共 11 cm、0.20 s、均速 55 cm/s。另可核对参考点、VFR PTS 和可见面积 384 cm²、测量域内面积 168 cm²。 |
-| `demo_ruler` | 沿尺一维路程 3 cm、反向 1 次，时长和速度留空。 |
+| `demo_ruler` | 沿尺一维路程 3 cm，反向 1 次。按标称 50 fps 推算，时长 0.04 s，均速 75 cm/s。时间可用但未经核实（`time_available=true`，`time_verified=false`）。 |
 
 可运行 `python demo_geometry.py --input inputs/demo_geometry.csv` 核对同一几何案例的注册 CSV。自备输入时，`boutlist.csv` 每行指定一个样本，相关路径以该清单所在目录为基准。文件用途、读取规则、指标适用条件及统计分母见[分析指南](ANALYSIS_GUIDE_zh.md)。 [English quick start](README.md)
 

@@ -12,14 +12,14 @@
 - 自动检测框、轨迹、ID、坐标轴及手工轨迹叠加显示
 - OpenGL 高性能标注预览，以及 Qt/OpenCV CPU 稳定回退
 - 自动标注和手工标注表格浏览、选择、修改和保存
-- 通过启动文件路径正常打开，或从核验列表／目标参数跳到片段并选择 ID；均无需 Boutlist，[调用方法](docs/zh/01_基础操作说明.md#135-核验列表与跳转接口)
+- 通过启动文件路径正常打开，或从核验列表／目标参数跳到片段并选择 ID；均无需 Boutlist，[调用方法](docs/zh/21_Python接口与MCP.md#2113-核验队列的启动参数与-python-调用)
 - 手工轨迹与自动轨迹的时空对齐和绑定
 - 历史记录、恢复文件和缓存管理
 - 调用独立 `InferenceWorker` 加载 Ultralytics YOLO `.pt` 模型
 - CPU、NVIDIA CUDA 和 Apple Silicon MPS 推理
 - FFmpeg 导出带标注视频
-- **File → Script（文件 → 脚本）** 导出指定标注和可独立运行的 Python 分析，可选择重放编辑命令或各次保存间的变化。详见[运行与核验脚本](docs/zh/17_输出数据分析指南.md#177-运行与核验脚本)。
-- 底栏 **Open Boutlist** 左侧的 **AI** 打开可停靠助手，支持多种聊天接口、本地模型和命令行客户端，可选择模型和思考强度，按需检索历史对话。**显示设置 → 其他 → MCP** 提供本机访问。详见[连接、权限和调用示例](docs/zh/16_Python接口与MCP.md)。
+- **File → Script（文件 → 脚本）** 导出指定标注和可独立运行的 Python 分析，可选择重放编辑命令或各次保存间的变化。详见[运行与核验脚本](docs/zh/22_输出数据分析指南.md#227-运行与核验脚本)。
+- 底栏 **Open Boutlist** 左侧的 **AI** 打开可停靠助手，支持多种聊天接口、本地模型和命令行客户端，可选择模型和思考强度，按需检索历史对话。**显示设置 → 其他 → MCP** 提供本机访问。详见[连接、权限和调用示例](docs/zh/21_Python接口与MCP.md)。
 
 ## 程序结构
 
@@ -57,11 +57,11 @@ AnnotationReviewer-macos-<arch>/
 
 **移动整个 macOS 绿色版目录**时，优先使用 `.app` 同级 `settings.ini`；模型、可编辑预设、缓存和结果的相对路径以该目录为基准。**只移动 `.app`**、且新位置没有同级配置时，使用 `~/Library/Application Support/AnnotationReviewer/` 保存配置与用户数据，系统默认缓存位于 `~/Library/Caches/AnnotationReviewer/`。已有配置中显式指定的缓存路径优先。程序不向已签名 `.app` 写入用户数据，也不要求外置 runtime 或 Worker。
 
-详见 [macOS 打包与诊断](docs/zh/ARCHITECTURE.md#14-macos-绿色版打包诊断与签名)。
+详见 [macOS 打包与诊断](docs/ARCHITECTURE_zh.md#14-macos-绿色版打包诊断与签名)。
 
 GUI 不包含 PyTorch、Ultralytics 或 scikit-image；模型推理由 `InferenceWorker` 承载。GUI 使用 SciPy 支持轨迹插值、平滑等功能。因此推理进程的启动、退出或显存错误不会直接破坏 GUI 进程。
 
-架构及后端边界见[架构文档(中文)](docs/zh/ARCHITECTURE.md)与[架构文档(English)](docs/en/ARCHITECTURE.md)。
+架构及后端边界见[架构文档(中文)](docs/ARCHITECTURE_zh.md)与[架构文档(English)](docs/ARCHITECTURE.md)。
 
 ## 视频与标注后端
 
@@ -205,7 +205,7 @@ Actions 的 `Optional release tag; blank uses build-<run number>` 同时决定 R
 ## 平台兼容性
 
 - Windows：64 位 Windows 10 1809 或更新版本、Windows 11
-- macOS：macOS 13 Ventura 或更新版本；分别提供 Apple Silicon 和 Intel 构建
+- macOS 13 Ventura 或更新版本。使用 Apple 芯片的 Mac 请选择文件名带 `macos-arm64-native` 的压缩包，使用 Intel 处理器的 Mac 请选择带 `macos-Intel-native` 的压缩包。
 - Linux：x86-64，以 Ubuntu 22.04（glibc 2.35）为构建基线；不保证兼容更旧 glibc 或所有发行版。桌面需具备 Qt 对应的 X11/xcb 或 Wayland 依赖，以及可用的 OpenGL 驱动。
 
 不维护 32 位、Windows 7、Windows 8.1 版本或单独的 macOS 12 兼容构建。

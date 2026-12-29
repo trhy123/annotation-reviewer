@@ -52,13 +52,13 @@ def demo(r,args):
 
     r.say('熊蜂姿态校对   ·   打开 230926 练习视频，核对尺寸和帧率')
     page(w.file_tab_widget)
-    r.call('open_file',kind='video',path=str(args.video.resolve()))
+    r.open_source('video',args.video)
     r.wait(25,lambda:w.session.video_path and not w.video_index_pending())
     r.wait(1)
     if args.model:
         infer(r,args)
     else:
-        r.call('open_file',kind='annotation',path=str(args.annotation.resolve()))
+        r.open_source('annotation',args.annotation)
         r.wait(20,lambda:'pose_json' in w.session.working_df)
     r.wait(30,lambda:not w.annotation_commit_busy())
     page(w.file_tab_widget)

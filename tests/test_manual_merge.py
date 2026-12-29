@@ -42,12 +42,58 @@ class ManualMergeTests(unittest.TestCase):
             self.assertIn('# 0 Introduction',text)
             self.assertNotIn('](01_Basic_Operations.md',text)
 
+    def test_bilingual_parts_chapters_and_figures(self):
+        outlines = []
+        with tempfile.TemporaryDirectory() as folder:
+            for language in ('zh', 'en'):
+                output = Path(folder) / f'{language}.md'
+                _, assets = builder.merge_manual(ROOT/'docs'/language, output)
+                text = output.read_text(encoding='utf-8')
+                headings = [(len(m[1]), m[2]) for line, prose in builder.prose_lines(text)
+                            if prose and (m := builder.HEADING.match(line.rstrip()))]
+                self.assertEqual([n for depth, n in headings if depth == 2],
+                                 [str(i) for i in range(23)] + ['A', 'B'])
+                self.assertTrue(all(depth == n.count('.') + 2 for depth, n in headings))
+                parts = re.findall(r'^# (.+)\n\n## (\d+|[AB]) ', text, re.M)
+                self.assertEqual([n for _, n in parts if n != '0'],
+                                 ['1', '3', '8', '12', '15', '17', '20', 'A'])
+                self.assertGreater(assets, 0)
+                outlines.append(headings)
+        self.assertEqual(*outlines)
+
+    def test_source_chapter_links_do_not_require_rename_fallback(self):
+        for language, readme in [('en', 'README.md'), ('zh', 'README_zh.md')]:
+            directory = ROOT/'docs'/language
+            chapters = [p for p in directory.iterdir() if builder.CHAPTER.match(p.name)]
+            anchors = {p: {builder.github_slug(line.strip().split(' ', 1)[1])
+                           for line, prose in builder.prose_lines(p.read_text(encoding='utf-8'))
+                           if prose and builder.HEADING.match(line.rstrip())} for p in chapters}
+            for source in chapters + [directory.parent/('ARCHITECTURE_zh.md' if language == 'zh' else 'ARCHITECTURE.md'), ROOT/readme]:
+                for line, prose in builder.prose_lines(source.read_text(encoding='utf-8')):
+                    if not prose:
+                        continue
+                    for link in builder.LINK.finditer(line):
+                        name, _, slug = link[2].partition('#')
+                        target = source.parent / name
+                        if target.parent == directory and builder.CHAPTER.match(target.name):
+                            self.assertIn(target, anchors, source.name)
+                            if slug:
+                                self.assertIn(slug, anchors[target], source.name)
+
+    def test_duplicate_chapter_number_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ('00_one.md', '00_two.md'):
+                (root/name).write_text('# 0 Introduction\n', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'unique'):
+                builder.merge_manual(root, root/'manual.md')
+
     def test_geometry_walkthrough_uses_translated_controls(self):
         _, strings = json.loads((ROOT/'translations/zh_CN.json').read_text(encoding='utf-8'))
         chapter_controls = {
-            '09': ('Add bar', 'Review Scale', 'Delete', 'Apply selection',
+            '13': ('Add bar', 'Review Scale', 'Delete', 'Apply selection',
                    'Advanced', 'Grid coverage', 'Entire canvas'),
-            '10': ('Enable', 'Review Camera', 'Fixed video', 'Fixed canvas'),
+            '14': ('Enable', 'Review Camera', 'Fixed video', 'Fixed canvas'),
         }
         for number, controls in chapter_controls.items():
             chapter = next((ROOT/'docs/zh').glob(f'{number}_*.md'))
@@ -56,24 +102,26 @@ class ManualMergeTests(unittest.TestCase):
             english_text = english_chapter.read_text(encoding='utf-8')
             for english in controls:
                 with self.subTest(chapter=chapter.name, control=english):
-                    label = f'**{strings[english]}**（{english}）'
+                    label = f'**{english}**'
+                    self.assertIn(f'**{strings[english]}**', builder.localize_controls(text))
                     self.assertIn(label, text, f'Missing GUI label {label}')
                     self.assertRegex(english_text, rf'(?<!\w){re.escape(english)}(?!\w)')
 
-    def test_scale_section_links_match_both_source_manuals(self):
-        for language in ('en', 'zh'):
-            directory = ROOT/'docs'/language
-            for chapter in directory.glob('*.md'):
-                for name, fragment in re.findall(r'\]\((09_[^#)]+\.md)#([^)]*)\)', chapter.read_text(encoding='utf-8')):
-                    with self.subTest(chapter=chapter.name, target=fragment):
-                        text = (directory/name).read_text(encoding='utf-8')
-                        headings = re.findall(r'^#{1,6} (.+)$', text, re.M)
-                        self.assertIn(fragment, [builder.github_slug(heading) for heading in headings])
+    def test_chinese_control_labels_leave_code_unchanged(self):
+        path = next((ROOT/'docs/zh').glob('07_*.md'))
+        sample = path.read_text(encoding='utf-8')
+        self.assertIn('<span title="姿态 CSV（frame0、框、关键点）">**Pose CSV (frame0, box, keypoints)**</span>', sample)
+        result = builder.localize_controls(sample)
+        self.assertIn('**姿态 CSV（frame0、框、关键点）**', result)
+        self.assertIn('**姿态 NPZ 序列（000000.npz）**', result)
+        self.assertNotIn('<span title=', result)
+        code = '~~~html\n<span title="文件">**File**</span>\n~~~'
+        self.assertEqual(builder.localize_controls(code), code)
 
     def test_python_api_chapter_examples_match_in_both_languages(self):
         examples = []
         for language in ('en', 'zh'):
-            path = next((ROOT/'docs'/language).glob('16_*.md'))
+            path = next((ROOT/'docs'/language).glob('21_*.md'))
             text = path.read_text(encoding='utf-8')
             blocks = re.findall(r'```python\n(.*?)```', text, re.S)
             self.assertTrue(blocks)
@@ -83,10 +131,10 @@ class ManualMergeTests(unittest.TestCase):
         self.assertEqual(*examples)
 
     def test_pixel_example_honors_explicit_exclusion_in_both_formats(self):
-        chapters = [next((ROOT/'docs'/language).glob('17_*.md')) for language in ('en', 'zh')]
+        chapters = [next((ROOT/'docs'/language).glob('22_*.md')) for language in ('en', 'zh')]
         for file in chapters:
             chapter = file.read_text(encoding='utf-8')
-            section = chapter.split('### 17.2.2 ', 1)[1].split('### 17.2.3 ', 1)[0]
+            section = chapter.split('### 22.2.2 ', 1)[1].split('### 22.2.3 ', 1)[0]
             code = section.split('```python\n', 1)[1].split('\nrows, metadata = read_annotations(', 1)[0]
             namespace = {}
             exec(compile(code, str(file), 'exec'), namespace)

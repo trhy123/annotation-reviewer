@@ -12,14 +12,14 @@ A cross-platform Qt application for reviewing video annotations, with a separate
 - Annotation boxes, trails, IDs, coordinate axes, and manual-trajectory overlays
 - High-performance OpenGL annotation previews and a Qt/OpenCV CPU fallback
 - Browsing, selecting, editing, and saving automatic and manual annotations in tables
-- Opening files through startup arguments, or jumping to a segment and selecting IDs from a review queue or target arguments; neither requires a Boutlist. See the [navigation interface](docs/en/01_Basic_Operations.md#135-review-queue-and-navigation-interface)
+- Opening files through startup arguments, or jumping to a segment and selecting IDs from a review queue or target arguments; neither requires a Boutlist. See the [navigation interface](docs/en/21_Python_API_and_MCP.md#2113-review-queue-startup-options-and-python-calls)
 - Spatial and temporal alignment and binding of manual and automatic trajectories
 - Command history, recovery files, and cache management
 - Loading Ultralytics YOLO `.pt` models through the independent `InferenceWorker`
 - CPU, NVIDIA CUDA, and Apple Silicon MPS inference
 - Annotated-video export through FFmpeg
-- **File → Script** exports selected annotations and a standalone Python analysis with optional replay of edit commands or saved changes. See [running and verifying a script](docs/en/17_Output_Data_Analysis_Guide.md#177-run-and-verify-a-script).
-- **AI** to the left of **Open Boutlist** opens a dockable assistant with model and reasoning effort selection, optional chat retrieval, native and compatible APIs, local models and CLI clients. **Display → Others → MCP** manages local access. See [connections, permissions and examples](docs/en/16_Python_API_and_MCP.md).
+- **File → Script** exports selected annotations and a standalone Python analysis with optional replay of edit commands or saved changes. See [running and verifying a script](docs/en/22_Output_Data_Analysis_Guide.md#227-run-and-verify-a-script).
+- **AI** to the left of **Open Boutlist** opens a dockable assistant with model and reasoning effort selection, optional chat retrieval, native and compatible APIs, local models and CLI clients. **Display → Others → MCP** manages local access. See [connections, permissions and examples](docs/en/21_Python_API_and_MCP.md).
 
 ## Application Layout
 
@@ -57,11 +57,11 @@ AnnotationReviewer-macos-<arch>/
 
 **Moving the entire macOS portable folder** preserves the sibling `settings.ini` as the preferred configuration. Relative paths for models, editable presets, caches, and results are resolved against that folder. **Moving only the `.app`**, when its new location has no sibling configuration, uses `~/Library/Application Support/AnnotationReviewer/` for configuration and user data, and `~/Library/Caches/AnnotationReviewer/` for the default system cache. Explicit cache paths in an existing configuration take precedence. The application does not write user data into the signed `.app` and does not require an external runtime or Worker.
 
-See [macOS packaging and diagnostics](docs/en/ARCHITECTURE.md#14-macos-portable-packaging-diagnostics-and-signing).
+See [macOS packaging and diagnostics](docs/ARCHITECTURE.md#14-macos-portable-packaging-diagnostics-and-signing).
 
 The GUI does not bundle PyTorch, Ultralytics, or scikit-image; model inference runs in `InferenceWorker`. The GUI uses SciPy for trajectory interpolation and smoothing. Starting or stopping inference, or a GPU-memory error in the worker, therefore does not directly bring down the GUI process.
 
-Architecture and backend boundaries are described in the [English architecture guide](docs/en/ARCHITECTURE.md) and [Chinese architecture guide](docs/zh/ARCHITECTURE.md).
+Architecture and backend boundaries are described in the [English architecture guide](docs/ARCHITECTURE.md) and [Chinese architecture guide](docs/ARCHITECTURE_zh.md).
 
 ## Video and Annotation Backends
 
@@ -205,7 +205,7 @@ For local builds, pass `python packaging/build_release.py --release-tag 0.55 --a
 ## Platform Compatibility
 
 - Windows: 64-bit Windows 10 version 1809 or later, and Windows 11.
-- macOS: macOS 13 Ventura or later; separate Apple Silicon and Intel builds.
+- macOS 13 Ventura or later. Download the archive with `macos-arm64-native` for Apple silicon or `macos-Intel-native` for an Intel Mac.
 - Linux: x86-64, built against Ubuntu 22.04 (glibc 2.35). Older glibc versions and all Linux distributions are not guaranteed to work. Desktops need Qt's X11/xcb or Wayland dependencies and working OpenGL drivers.
 
 There are no maintained 32-bit, Windows 7, Windows 8.1, or separate macOS 12 builds.

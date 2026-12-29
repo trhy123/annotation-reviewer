@@ -72,10 +72,11 @@ MANUAL_EN = 'docs/en/00_Annotation_Reviewer_User_Manual.md'
 ARCHIVE_NAME = re.compile(r'AnnotationReviewer-[A-Za-z0-9_.+-]+\.(?:zip|7z)(?:\.part-[0-9]+)?\Z')
 
 EXAMPLE_ARCHIVE = 'AnnotationReviewer-analysis-example.zip'
+TUTORIAL_ARCHIVE = 'LightStudy.zip'
 BACKEND_WHEEL = re.compile(r'ar_analysis_geometry-[0-9]+(?:\.[0-9]+)*\+g[0-9a-f]{12}-py3-none-any\.whl\Z')
 
 
-MANUAL_PDF = re.compile(r'AnnotationReviewer_UserDocumentation_([0-9]{8})_(en|zh)\.pdf\Z')
+MANUAL_PDF = re.compile(r'AnnotationReviewer_UserDocumentation_([0-9]{8})_(en|zh|zh[-_]cn)\.pdf\Z')
 DATED_LEGACY_MANUAL_PDF = re.compile(
     r'Annotation\.Reviewer\.User\.Documentation\.(Chinese|English)\.version\.([0-9]{8})\.pdf\Z')
 MANUAL_LANGUAGES = {'en': 'English', 'zh': 'Chinese'}
@@ -87,6 +88,8 @@ def manual_pdf_label(name):
     match = MANUAL_PDF.fullmatch(name)
     if match:
         date, language = match.groups()
+        if language in ('zh-cn', 'zh_cn'):
+            return f'Chinese user manual (PDF, Chinese UI, {date})'
         return f'{MANUAL_LANGUAGES[language]} user manual (PDF, {date})'
     match = DATED_LEGACY_MANUAL_PDF.fullmatch(name)
     if match:
@@ -102,7 +105,7 @@ def platform_archive(name):
 
 
 def checked_asset(name):
-    return bool(platform_archive(name) or name == EXAMPLE_ARCHIVE or
+    return bool(platform_archive(name) or name in (EXAMPLE_ARCHIVE, TUTORIAL_ARCHIVE) or
                 BACKEND_WHEEL.fullmatch(name) or manual_pdf_label(name))
 
 
@@ -129,8 +132,10 @@ def release_notes(repository, tag, assets, *, prerelease=False):
             pdfs.append(f'- [{label}]({home}/releases/download/{ref}/{name})')
     if pdfs:
         notes.extend(('', '#### Offline PDFs', '', *pdfs))
-    if EXAMPLE_ARCHIVE in assets or any(BACKEND_WHEEL.fullmatch(name) for name in assets):
+    if EXAMPLE_ARCHIVE in assets or TUTORIAL_ARCHIVE in assets or any(BACKEND_WHEEL.fullmatch(name) for name in assets):
         notes.extend(('', '#### Analysis and statistics example', ''))
+        if TUTORIAL_ARCHIVE in assets:
+            notes.append(f'- [Chapter 9 tutorial files (LightStudy.zip)]({home}/releases/download/{ref}/{TUTORIAL_ARCHIVE})')
         if EXAMPLE_ARCHIVE in assets:
             notes.append(f'- [Example project and backend source (ZIP)]({home}/releases/download/{ref}/{EXAMPLE_ARCHIVE})')
         for name in sorted(assets):
@@ -146,7 +151,7 @@ def release_notes(repository, tag, assets, *, prerelease=False):
         '',
         '- Windows CUDA supports NVIDIA GPU and CPU inference.',
         '- Windows CPU and Linux CPU use CPU inference. Choose Windows CPU if you do not have an NVIDIA GPU.',
-        '- Native macOS builds can use Metal (MPS) on compatible hardware.',
+        '- On macOS, choose **Intel** for an Intel Mac or **arm64** for Apple silicon. Compatible Macs can use Metal (MPS).',
         '',
     ))
     if not any('.part-' in name for name in assets):

@@ -2,6 +2,20 @@
 \setlength{\cftbeforechapskip}{8pt}
 \bookmarksetup{open=true,openlevel=1}
 \makeatletter
+% The first chapter carries the part label, without an extra title page.
+\let\manual@parttitle\@empty
+\renewcommand{\part}[1]{%
+  \clearpage\phantomsection\addcontentsline{toc}{part}{#1}%
+  \gdef\manual@parttitle{#1}}
+\pretocmd{\chapterband}{%
+  \ifx\manual@parttitle\@empty\else
+    {\color{accent}\headingfont\fontsize{18}{23}\selectfont\bfseries\manual@parttitle\par\nobreak\vspace{4pt}}%
+    \global\let\manual@parttitle\@empty
+  \fi}{}{}
+\renewcommand{\cftpartfont}{\large\headingfont\bfseries\color{accent}}
+\renewcommand{\cftpartpagefont}{\cftpartfont}
+\setlength{\cftbeforepartskip}{9pt}
+\def\manual@toc@part{0}
 \newcount\manual@toclevel
 \def\manual@splitnumber#1 #2\manual@stop{%
   \def\manual@tocnumber{#1}%
@@ -74,7 +88,12 @@
       \csname manual@toc@#1\endcsname}%
     \setbox\csname manual@box@\the\manual@total\endcsname=\vbox{%
       \hsize=\linewidth \parskip=0pt
-      \manual@numberedcontentsline{#1}{#2}{#3}{#4}%
+      \def\manual@kind{#1}\def\manual@part{part}%
+      \ifx\manual@kind\manual@part
+        \manual@savedcontentsline{#1}{#2}{#3}{#4}%
+      \else
+        \manual@numberedcontentsline{#1}{#2}{#3}{#4}%
+      \fi
       \expandafter\xdef\csname manual@lines@\the\manual@total\endcsname{%
         \ifnum\prevgraf>0 \the\prevgraf\else 1\fi}%
     }%

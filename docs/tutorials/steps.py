@@ -33,6 +33,9 @@ def execute(r, folder, step):
     w = r.w
     action = step['action']
     timeout = float(step.get('timeout',120))
+    r.keys = step.get('keys','')
+    if step.get('pause_before'):
+        r.wait(float(step['pause_before']))
     if step.get('caption'):
         r.say(step['caption'])
     start = r.api.job_serial
@@ -75,7 +78,7 @@ def execute(r, folder, step):
         if action in ('open_video','open_annotation'):
             file = (folder/step['path']).resolve()
             kind = action.removeprefix('open_')
-            r.call('open_file',kind=kind,path=str(file))
+            r.open_source(kind, file)
             field = kind+'_path'
             r.wait(timeout,lambda:getattr(w.session,field,None) and Path(getattr(w.session,field)).resolve()==file
                    and not w.video_index_pending() and not getattr(w,'_active_document_load',None))

@@ -499,6 +499,8 @@ def release_suite_name(key: str, tag: str) -> str:
     """Use the release tag verbatim as a portable archive/directory suffix."""
     if tag and (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]*', tag) or tag.endswith('.')):
         raise ValueError('Release tag must be a filename-safe version using letters, digits, dot, underscore, plus or hyphen, without a trailing dot.')
+    if key == 'macos-amd64-native':
+        key = 'macos-Intel-native'
     return f'AnnotationReviewer-{key}' + (f'-{tag}' if tag else '')
 
 def sign(path: Path, identity: str, *, outer: bool = False) -> None:

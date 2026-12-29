@@ -39,7 +39,7 @@ on:
         default: false
         type: boolean
       build_manuals:
-        description: Build both PDF manuals (English and Chinese)
+        description: Build PDF manuals (English and both Chinese editions)
         required: true
         default: false
         type: boolean
@@ -243,8 +243,8 @@ jobs:
         id: bundle
         uses: actions/upload-artifact@v7
         with:
-          name: AnnotationReviewer-macos-amd64-native-${{ env.AR_RELEASE_TAG }}.zip
-          path: release/AnnotationReviewer-macos-amd64-native-${{ env.AR_RELEASE_TAG }}.zip
+          name: AnnotationReviewer-macos-Intel-native-${{ env.AR_RELEASE_TAG }}.zip
+          path: release/AnnotationReviewer-macos-Intel-native-${{ env.AR_RELEASE_TAG }}.zip
           archive: false
           if-no-files-found: error
           retention-days: 2
@@ -298,7 +298,7 @@ jobs:
     name: Build Chinese and English manual PDFs
     if: ${{ inputs.build_manuals }}
     outputs:
-      artifact_ids: ${{ steps.en.outputs.artifact-id }},${{ steps.zh.outputs.artifact-id }}
+      artifact_ids: ${{ steps.en.outputs.artifact-id }},${{ steps.zh.outputs.artifact-id }},${{ steps.zh_cn.outputs.artifact-id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -310,6 +310,7 @@ jobs:
           python-version: '3.12'
       - name: Install manual build dependencies
         run: |
+          python -m pip install "PyMuPDF>=1.24.3,<2"
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends \
             pandoc texlive-xetex texlive-latex-extra texlive-lang-chinese texlive-fonts-recommended
@@ -318,10 +319,13 @@ jobs:
         run: |
           python docs/build/build_manual.py --pdf-dir release
           shopt -s nullglob
-          for language in en zh; do
+          for language in en zh zh-cn; do
             files=(release/AnnotationReviewer_UserDocumentation_????????_"${language}".pdf)
             [[ ${#files[@]} -eq 1 && -s "${files[0]}" ]]
-            printf '%s=%s\n' "${language}" "${files[0]##*/}" >> "$GITHUB_OUTPUT"
+            if (( $(stat -c %s "${files[0]}") > 10000000 )); then
+              echo "::warning::Generated $language manual exceeds 10 MB"
+            fi
+            printf '%s=%s\n' "${language//-/_}" "${files[0]##*/}" >> "$GITHUB_OUTPUT"
           done
       - name: Upload English manual PDF
         id: en
@@ -332,12 +336,22 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 2
-      - name: Upload Chinese manual PDF
+      - name: Upload Chinese manual PDF with tooltips for English UI
         id: zh
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.manuals.outputs.zh }}
           path: release/${{ steps.manuals.outputs.zh }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 2
+
+      - name: Upload Chinese manual PDF for Chinese UI
+        id: zh_cn
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.manuals.outputs.zh_cn }}
+          path: release/${{ steps.manuals.outputs.zh_cn }}
           archive: false
           if-no-files-found: error
           retention-days: 2
@@ -440,6 +454,8 @@ jobs:
           IFS=, read -ra ids <<< "$IDS"
           files=(release-assets/*)
           [[ ${#files[@]} -eq ${#ids[@]} ]]
+          python3 -m zipfile -t docs/tutorials/LightStudy.zip
+          cp docs/tutorials/LightStudy.zip release-assets/
           if [[ "$RELEASE_TARGET" == source && "$GH_REPO" != trhy123/annotation-reviewer ]]; then
             : "${SOURCE_RELEASE_TOKEN:?A mirror needs SOURCE_RELEASE_TOKEN to publish to the source repository}"
             export GH_TOKEN="$SOURCE_RELEASE_TOKEN"

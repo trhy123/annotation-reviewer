@@ -2,71 +2,113 @@
 
 # 0 Introduction
 
-## 0.1 Scope
+## 0.1 How to use this manual
 
-This manual describes the inputs, operating procedures, practical effects, algorithmic principles, and data limitations of Annotation Reviewer.
+Start with the files you have and the result you need. Use the table below or follow the [walkthrough in Appendix B](B_Review_Walkthrough.md).
 
-## 0.2 Chapter Index
+![Fig 0-1](../figures/Fig_0-1_first-frame.png)\
+*Fig 0-1 The playhead is on frame 15. The video is open on the left. The current-frame table at upper right is empty. Editing tools are below the table and the timeline runs across the bottom.*
 
-| Chapter | Contents |
-| --- | --- |
-| 1 | [Basic operations: startup, opening files, navigation, playback, saving, and export](01_Basic_Operations.md) |
-| 2 | [Main interface, data tables, Filter, selection, segment review, and display appearance](02_Interface_and_Segment-by-Segment_Review.md) |
-| 3 | [Inference: model inference and batch jobs](03_Inference_Operations.md) |
-| 4 | [Inference: postprocessing parameter tests and result replay](04_Inference_Postprocessing_Tests.md) |
-| 5 | [Edit: Box, ID, Interpolate, Swap, and staged operations](05_Edit_Operations.md) |
-| 6 | [Trajectory: Edit, Draw, Smooth, Redistribute, Transform](06_Trajectory_Operations.md) |
-| 7 | [Match: manual and automatic trajectory alignment, candidates, binding, and review](07_Match_Operations.md) |
-| 8 | [Tracking: manual addition, template tracking, and manual takeover](08_Tracking_Instructions.md) |
-| 9 | [Scale: calibration bars, lengths, angles, and spatial measurement](09_Scale_Operations.md) |
-| 10 | [Camera: anchors, stabilization, and Fixed canvas](10_Camera_Operations.md) |
-| 11 | [Markers and Events: reference information, subjects, events, and verification](11_Markers_and_Events_Operations.md) |
-| 12 | [Undo, redo, and recovery](12_Undo_and_Recovery.md) |
-| 13 | [Boutlist creation, field mapping, and synchronization](13_Creating_and_Using_a_Boutlist.md) |
-| 14 | [Settings, decoding, rendering, performance, and Profiler](14_Settings_and_Performance.md) |
-| 15 | [Terminology, shortcuts, and data conventions](15_Terminology_Shortcuts_and_Data_Conventions.md) |
-| 16 | [Python API, MCP and AI assistant](16_Python_API_and_MCP.md) |
-| 17 | [Output data analysis guide](17_Output_Data_Analysis_Guide.md) |
+**Bold** identifies interface controls. Arrows indicate a path through tabs or menus, such as **File → Clip**. Shortcuts, commands, filenames and field names appear in monospace.
 
-## 0.3 Standard Workflow
+| Starting point | Method | Chapters |
+| --- | --- | --- |
+| Video and a distinctive object | Mark positions manually or use automatic **Tracking** | 5–6 |
+| A suitable detection or pose model | Run **Inference** to generate initial annotations | 3–4 |
+| A few reliable positions with relatively smooth motion | Set endpoints with **Change position**, then **Interpolate** | 8–9 |
+| A curved path that needs redrawing | Use **Trajectory → Draw** and check timing | 10 |
+| External tracks or behavioral events | **Import** the data and align tracks or map events | 7, 15 |
+| Distances or speeds | Define the plane, compensate for camera motion and verify distance and time scales | 13–14, 22 |
 
-1. Open the video and its corresponding sources, and verify image identity, frame count, coordinates, classes, and paths.
-2. If a model task is required, complete Inference, test postprocessing with a fixed raw input, and then explicitly load the results.
-3. Use data tables, timeline strips, and trails to locate problematic segments; distinguish identity errors from position errors first.
-4. Correct errors with Edit, Trajectory, Match, or Tracking. Inspect the preview before confirming and committing.
-5. For a moving camera, establish the reference with [Camera, Chapter 10](10_Camera_Operations.md), then calibrate lengths/angles using [Scale, Chapter 9](09_Scale_Operations.md). A fixed camera can use Scale directly.
-6. Set Origin and other reference markers, events and verification using [Markers and Events, Chapter 11](11_Markers_and_Events_Operations.md). Check geometry alignment.
-7. Check History, transitions at segment boundaries, and source fields, and save the results; reopen the file for spot checks.
+## 0.2 Guide by part
+
+**Part I · Getting started**
+
+- [1 · Opening, navigating and saving](01_Basic_Operations.md)
+- [2 · Inspecting and selecting objects](02_Interface_and_Selection.md)
+
+**Part II · Creating annotations**
+
+- [3 · Model inference and batch jobs](03_Inference_Operations.md)
+- [4 · Postprocessing and parameter tests](04_Inference_Postprocessing_Tests.md)
+- [5 · Tracking and correcting tracks](05_Tracking_Operations.md)
+- [6 · Template matching and tracking parameters](06_Tracking_Templates_and_Parameters.md)
+- [7 · Importing and matching external data](07_Import_and_Match.md)
+
+**Part III · Reviewing and recovering edits**
+
+- [8 · Editing boxes, IDs and frame ranges](08_Edit_Operations.md)
+- [9 · Editing poses and keypoints](09_Pose_Operations.md)
+- [10 · Trajectory editing](10_Trajectory_Operations.md)
+- [11 · Undo, history and recovery](11_Undo_and_Recovery.md)
+
+**Part IV · Regions and calibration**
+
+- [12 · Regions of interest (ROI)](12_ROI_Operations.md)
+- [13 · Scale and spatial calibration](13_Scale_Operations.md)
+- [14 · Camera motion compensation](14_Camera_Operations.md)
+
+**Part V · Managing projects**
+
+- [15 · Markers and events](15_Markers_and_Events_Operations.md)
+- [16 · Boutlists, review and synchronization](16_Boutlists_and_Review.md)
+
+**Part VI · Export and transfer**
+
+- [17 · Exporting annotated videos](17_Annotated_Video_Export.md)
+- [18 · Editing source videos and transferring annotations](18_Source_Video_Editing.md)
+- [19 · Reproducible analysis and edit replay](19_Reproducible_Analysis_and_Replay.md)
+
+**Part VII · Settings, interfaces and scientific analysis**
+
+- [20 · Settings, performance and troubleshooting](20_Settings_and_Performance.md)
+- [21 · Python API, MCP and AI assistance](21_Python_API_and_MCP.md)
+- [22 · Output data and scientific analysis](22_Output_Data_Analysis_Guide.md)
+
+**Appendices**
+
+- [A · Glossary, shortcuts and data fields](A_Glossary_and_Shortcuts.md)
+- [B · From video to verified edits](B_Review_Walkthrough.md)
+
+## 0.3 Starting with a video
+
+1. Open the video and verify the first and last images, resolution and frame count. If you already have annotations, check that they align with the video.
+2. Choose how to obtain positions. Track an object manually or automatically, interpolate between marked frames, draw a path, run a model, or load existing results.
+3. Inspect classes and positions in **Current frame**. Use **IDs** to locate gaps, duplicates and identity switches.
+4. Correct errors with **Edit**, **Trajectory**, **Match**, or Tracking. Inspect the preview before confirming and committing.
+5. For a moving camera, establish the reference with [Chapter 14](14_Camera_Operations.md), then calibrate lengths/angles using [Chapter 13](13_Scale_Operations.md). A fixed camera can use Scale directly.
+6. Use [Chapter 15](15_Markers_and_Events_Operations.md) for reference markers and behavioral events. For batch review and synchronization see [Chapter 16](16_Boutlists_and_Review.md).
+7. Check **History**, transitions at segment boundaries, and source fields, and save the results; reopen the file for spot checks.
 8. Treat annotated video as a separate output. Verify display and encoding with a short clip before exporting the full video.
-9. For analysis, verify timing, coordinates, identity, and missing observations in the saved annotations before computing and summarizing metrics. See the [Output Data Analysis Guide](17_Output_Data_Analysis_Guide.md).
+9. For analysis, verify timing, coordinates, identity, and missing observations in the saved annotations before computing and summarizing metrics. See the [Output Data Analysis Guide](22_Output_Data_Analysis_Guide.md).
 
 ## 0.4 Shared Conventions
 
-- Video images are numbered from 1; ranges include both endpoints. `100-110` contains 11 frames.
+- **Video** images are numbered from 1; ranges include both endpoints. `100-110` contains 11 frames.
 - The original image origin is at the upper left, with X increasing to the right and Y downward; box x/y specify the center, and w/h specify dimensions.
 - View zoom does not change original coordinates; Camera and Scale provide separate coordinate and measurement transformations.
-- Display, candidates, preview, commit, and saving to disk are distinct states.
+- **Display**, candidates, preview, commit, and saving to disk are distinct states.
 - Hover over labels for explanations and over input fields to view their current contents; buttons and checkboxes describe their actions.
 - Percentage match scores, model confidence, geometric residuals, and position sources are different measures.
 - Interpolation, smoothing, redistribution, and position holding rely on assumptions. Visually smooth results alone do not establish more accurate reconstruction of actual motion.
 - Save original videos, inference outputs, and manually reviewed results separately. Recovery snapshots support recovery and do not replace formal results.
 
-## 0.5 Task-Based Reference
+## 0.5 Troubleshooting by task
 
 | Task | Main chapters |
 | --- | --- |
-| Find missed-detection segments or locate outliers | 2, 5, 6 |
-| A stationary target reappears under a different ID | 5 |
-| Two targets exchange IDs after crossing | 5, 7 |
-| An entire segment has no boxes and requires manual or template-based trajectory completion | 8, 5 |
-| A curved trajectory has incorrect positions, jitter, or unreasonable speed allocation | 6 |
-| Detection boxes remain present but identities change frequently | 3, 4 |
-| Camera movement or image/annotation correspondence problems | 1, 10 |
-| Pixel-to-centimeter conversion and perspective variation | 9 |
-| Events, capture participants, and left truncation | 11 |
-| Unexpected exit, operating errors, or comparison of alternatives | 12 |
-| Quickly open multiple bouts and write back changes | 13 |
-| Playback, tracking, or export performance | 14 |
-| Export a Script package, replay commands or saves, or verify results | 1.5.7, 17.7 |
-| Use the assistant or an external MCP client to inspect the canvas and unsaved changes and operate Reviewer | [16](16_Python_API_and_MCP.md) |
-| Preprocess trajectories, calculate motion and spatial metrics, or structure an analysis project | [17](17_Output_Data_Analysis_Guide.md) |
+| Find missed-detection segments or locate outliers | [2](02_Interface_and_Selection.md), [8](08_Edit_Operations.md), [10](10_Trajectory_Operations.md) |
+| A stationary target reappears under a different ID | [8](08_Edit_Operations.md) |
+| Two targets exchange **IDs** after crossing | [8](08_Edit_Operations.md), [7](07_Import_and_Match.md) |
+| An entire segment has no boxes and requires manual or template-based trajectory completion | [5](05_Tracking_Operations.md), [8](08_Edit_Operations.md) |
+| A curved trajectory has incorrect positions, jitter, or unreasonable speed allocation | [10](10_Trajectory_Operations.md) |
+| Detection boxes remain present but identities change frequently | [3](03_Inference_Operations.md), [4](04_Inference_Postprocessing_Tests.md), [6](06_Tracking_Templates_and_Parameters.md) |
+| **Camera** movement or image/annotation correspondence problems | [1](01_Basic_Operations.md), [14](14_Camera_Operations.md) |
+| Pixel-to-centimeter conversion and perspective variation | [13](13_Scale_Operations.md) |
+| **Events**, capture participants, and left truncation | [15](15_Markers_and_Events_Operations.md) |
+| Unexpected exit, operating errors, or comparison of alternatives | [11](11_Undo_and_Recovery.md) |
+| Quickly open multiple bouts and write back changes | [16](16_Boutlists_and_Review.md) |
+| Playback, tracking, or export performance | [20](20_Settings_and_Performance.md) |
+| **Export** a **Script** package, replay commands or saves, or verify results | [19](19_Reproducible_Analysis_and_Replay.md), [22](22_Output_Data_Analysis_Guide.md) |
+| Use the assistant or an external MCP client to inspect the canvas and unsaved changes and operate Reviewer | [21](21_Python_API_and_MCP.md) |
+| Preprocess trajectories, calculate motion and spatial metrics, or structure an analysis project | [22](22_Output_Data_Analysis_Guide.md) |

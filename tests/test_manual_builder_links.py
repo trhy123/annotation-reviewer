@@ -15,6 +15,62 @@ spec.loader.exec_module(builder)
 
 
 class ManualBuilderLinkTests(unittest.TestCase):
+    def test_manual_figure_numbers_match_the_files_and_both_languages(self):
+        figures = ROOT / "docs/figures"
+        for lang in ("en", "zh"):
+            referenced = []
+            for source in sorted((ROOT / "docs" / lang).glob("*.md")):
+                ch = source.name.split("_")[0].lstrip("0") or "0"
+                lines = source.read_text(encoding="utf-8").splitlines()
+                count = 0
+                for i, line in enumerate(lines):
+                    if "../figures/" in line:
+                        count += 1
+                        label = f"Fig {ch}-{count}"
+                        name = line.split("../figures/")[1].split(")")[0]
+                        self.assertNotIn(" ", name)
+                        self.assertTrue(name.startswith(label.replace(" ", "_") + "_"), name)
+                        self.assertTrue(lines[i+1].startswith(f"*{label} ") and lines[i+1].endswith("*"), name)
+                        referenced.append(name)
+            self.assertCountEqual(referenced, [p.name for p in figures.glob("*.png")])
+
+    def test_manual_copies_shared_figures_next_to_each_book(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            figures = root/'docs'/'figures'
+            figures.mkdir(parents=True)
+            (figures/'example.png').write_bytes(b'example')
+            for lang in ('zh','en'):
+                docs = figures.parent/lang
+                docs.mkdir()
+                (docs/'00_Start.md').write_text('# 0 Start\n\n![Example](../figures/example.png)\n',encoding='utf8')
+                output = root/'build'/f'{lang}.md'
+                builder.merge_manual(docs,output)
+                relative = f'{lang}_assets/figures/example.png'
+                self.assertIn(relative,output.read_text(encoding='utf8'))
+                self.assertEqual((output.parent/relative).read_bytes(),b'example')
+
+    def test_cli_layout_shares_images_and_links_external_documents(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            docs = root/'docs'/'zh'
+            docs.mkdir(parents=True)
+            images = docs.parent/'figures'
+            images.mkdir()
+            (images/'match.png').write_bytes(b'example')
+            (docs.parent/'ARCHITECTURE.md').write_text('# Architecture',encoding='utf8')
+            (docs/'00_Start.md').write_text(
+                '# 0 Start\n\n![Match](../figures/match.png)\n[Architecture](../ARCHITECTURE.md)\n',
+                encoding='utf8')
+            for name in ('zh','zh-cn'):
+                output = root/'build'/f'{name}.md'
+                builder.merge_manual(docs,output,share_figures=True)
+                text = output.read_text(encoding='utf8')
+                self.assertIn('](figures/match.png)',text)
+                self.assertIn('](../docs/ARCHITECTURE.md)',text)
+            self.assertEqual((output.parent/'figures/match.png').read_bytes(),b'example')
+            self.assertFalse(list(output.parent.glob('*_assets')))
+
     def test_cli_prompts_for_missing_inputs_and_missing_folder_writes_nothing(self):
         script=ROOT/'docs/build/build_manual.py'
         result=subprocess.run([sys.executable,str(script)],input='',capture_output=True,text=True)

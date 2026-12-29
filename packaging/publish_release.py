@@ -32,8 +32,10 @@ def component(name):
     if name == EXAMPLE_ARCHIVE:
         return 'analysis example'
     if m := MANUAL_PDF.fullmatch(name):
-        return 'manual ' + m[2]
-    return name.split('.part-', 1)[0]
+        return 'manual ' + m[2].replace('_', '-')
+    # Updating an older release should replace its Intel ZIP, not list both names.
+    return name.split('.part-', 1)[0].replace('AnnotationReviewer-macos-amd64-native-',
+                                             'AnnotationReviewer-macos-Intel-native-', 1)
 
 
 def checksums(assets):
@@ -65,7 +67,7 @@ def updated_notes(repo, tag, assets, previous, built, commit, prerelease):
         provenance.update(re.findall(r'^- (.+?): `([0-9a-f]{40})`$', block, re.M))
         body = (before + after).strip()
     sections = (r'(?m)^#### (?:Offline PDFs|Analysis and statistics example)\n\n'
-                r'(?:- \[(?:(?:Chinese|English) user manual \(PDF|Example project and backend source|'
+                r'(?:- \[(?:(?:Chinese|English) user manual \(PDF|Chapter 9 tutorial files|Example project and backend source|'
                 r'Installable backend \(wheel\))[^\n]*\n?)+\n?')
     body = re.sub(sections, '', body)
     links = ''.join(m[0] for m in re.finditer(sections, generated))
@@ -76,7 +78,10 @@ def updated_notes(repo, tag, assets, previous, built, commit, prerelease):
     if '#### Choose a build' in generated and '#### Choose a build' not in body:
         body += '\n\n#### Choose a build' + generated.split('#### Choose a build', 1)[1]
     for name in built:
-        provenance[component(name)] = commit
+        key = component(name)
+        if key.startswith('AnnotationReviewer-macos-Intel-native-'):
+            provenance.pop(key.replace('-Intel-', '-amd64-', 1), None)
+        provenance[key] = commit
     lines = [f'- {key}: `{rev}`' for key, rev in sorted(provenance.items())]
     return '\n'.join([body.rstrip(), '', start, '#### Component source commits', '', *lines, end, ''])
 
