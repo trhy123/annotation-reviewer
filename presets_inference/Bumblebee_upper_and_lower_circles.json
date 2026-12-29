@@ -1,5 +1,6 @@
 {
-  "preset": "Circular bumblebee",
+  "preset": "Bumblebee (upper and lower circles)",
+  "aliases": ["Circular bumblebee", "Bumblebee_upper_and_lower_circles"],
   "version": 1,
   "confidence_policy": "dual_stream_v1",
   "modules": {
@@ -51,7 +52,7 @@
     "pose_checks": "Flag missing points, short thorax-to-head vectors and abrupt turns. No head swaps.",
     "pose_reselect": "Resolve competing candidates only with support from both sides of a gap.",
     "pose_interpolation": "Fill short, bounded gaps from reliable observations. Synthesized points have no model score.",
-    "pose_two_arenas": "Use only when one bumblebee occupies each of two vertically stacked arenas.",
+    "pose_two_arenas": "Only for one individual per arena. Use inclusion ROIs when present, otherwise upper and lower halves. Off groups by track ID.",
     "POSE_MIN_SCORE": "Minimum model point score for checks and interpolation anchors.",
     "POSE_MIN_FRONT_PX": "Minimum projected thorax-to-head length in original pixels.",
     "POSE_TURN_DEG": "Flag a change larger than this angle between consecutive frames.",

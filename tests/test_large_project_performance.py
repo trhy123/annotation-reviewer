@@ -26,6 +26,16 @@ def rows():
 
 class LargeProjectCoreTests(unittest.TestCase):
 
+    def test_interpolation_creates_shared_anchor_once(self):
+        s = V5AnnotationSession()
+        s.base_df = rows()
+        s.rebuild()
+        anchors = [dict(frame=f, x=float(f), y=20., w=5., h=6.) for f in (2, 4, 6)]
+        s.add_command(EditCommand('interpolate', dict(track_id=1, anchors=anchors,
+            include_anchor_frames=True, gap_ranges=[(3, 5)])))
+        frames = s.working_df.loc[s.working_df.track_id == 1, 'frame']
+        self.assertEqual(sorted(frames), [1, 2, 3, 4, 5])
+
     def test_interpolation_restores_deleted_gap_without_reviving_duplicates(self):
         s=V5AnnotationSession()
         s.base_df=pd.DataFrame([dict(frame=f,track_id=212,x=float(f),y=20.,w=10.,h=12.,analysis_keep=keep,**{'class':'bee'})

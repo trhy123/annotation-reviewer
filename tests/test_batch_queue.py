@@ -55,6 +55,92 @@ class BatchQueueTests(unittest.TestCase):
             row = table_row_for_source_index(self.batch.table, index)
             self.batch.table.selectionModel().select(self.batch.table.model().index(row, 0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
 
+    def test_still_group_owns_independent_outputs(self):
+        self.batch.jobs = []
+        self.batch.queue_order = []
+        paths = [str(self.root/f'{i}.png') for i in range(2)]
+        self.main.inference_batch_size_spin.setValue(2)
+        self.batch.mode_combo.setCurrentIndex(self.batch.mode_combo.findData('raw-postprocess'))
+        self.batch.add_video_paths(paths)
+        self.batch.start_batch()
+        self.assertEqual(len(self.launched),1)
+        proc = self.launched[0][1]
+        for i in range(2):
+            self.batch.handle_worker_event(dict(event='image_done',offset=i,result=f'{i}.sqlite'),proc)
+        self.batch.process_finished(proc,True)
+        self.assertEqual([(j['status'],j['total'],j['output']) for j in self.batch.jobs],
+                         [('done',1,'0.sqlite'),('done',1,'1.sqlite')])
+
+    def test_bout_selection_auto_roi_output_and_index_queue(self):
+        import json
+        from app.config import resolve_boutlist_path
+        from core.boutlist_edit import BoutlistEditor
+        from core.reviewer_core import read_boutlist
+        from media.analysis_clock import source_video_fingerprint
+        from ui.boutlist_dialog import BoutSelectDialog
+        from ui.video_index_dialog import VideoIndexDialog
+        from unittest.mock import patch
+        csv = self.root/'bouts.csv'
+        csv.write_text('origin_video_file,roi_file,comment\na.mp4,,001\nb.mp4,roi.json,002\n',encoding='utf8')
+        for name in ('a','b'):
+            (self.root/(name+'.mp4')).write_bytes(name.encode())
+        video = self.root/'b.mp4'
+        roi = dict(schema='annotation-reviewer.roi',version=1,enabled=True,shapes=[],
+                   video=dict(video_sample_sha256=source_video_fingerprint(video)))
+        (self.root/'roi.json').write_text(json.dumps(roi))
+        self.main.resolve_video_from_boutlist = resolve_boutlist_path
+        self.main.open_batch_inference_dialog = Mock()
+        self.main.batch_dialog = self.batch
+        self.main.open_video_indexes = Mock()
+        self.main.video_index_dialog = VideoIndexDialog(self.main)
+        chooser = BoutSelectDialog(read_boutlist(csv,raw_columns=True),self.main,editor=BoutlistEditor(csv))
+        self.addCleanup(chooser.close)
+        chooser.table.clearSelection()
+        chooser.index_button.click()
+        self.assertEqual(len(self.main.video_index_dialog.jobs),2)
+        self.assertTrue(self.main.video_index_dialog.beside.isChecked())
+        chooser.table.selectRow(1)
+        with patch.object(self.batch,'probe_total_frames',return_value=5):
+            chooser.batch_button.click()
+        job = self.batch.jobs[-1]
+        self.assertEqual(Path(job['video']),video.resolve())
+        self.assertEqual(job['roi'],roi)
+        self.assertEqual(job['roi_source'],'Boutlist')
+        from ui.batch_roi import tooltip
+        self.assertEqual(Path(tooltip(job,'')).resolve(), (self.root/'roi.json').resolve())
+        output=self.root/'test.sqlite'
+        output.touch()
+        job.update(output=str(output), status='done')
+        self.batch.run_mode='raw-postprocess'
+        proc=QProcess(self.batch)
+        self.batch.active_processes[proc]=len(self.batch.jobs)-1
+        with patch.object(self.batch,'start_more'):
+            self.batch.process_finished(proc,True)
+        table=read_boutlist(csv,raw_columns=True)
+        self.assertEqual(table.annotation_file.tolist(),['',str(output.resolve())])
+        self.assertEqual(table.comment.tolist(),['001','002'])
+
+    def test_find_per_video_copies_current_search_and_filter(self):
+        from ui.batch_roi import resolve, summary
+        panel = self.main.region_panel = Mock()
+        panel.search_options.return_value = dict(kind='ellipse', count=3, inner=65, scale_percent=90)
+        panel.apply_options.return_value = dict(filter='keypoint', keypoint='left_eye', input='mask')
+        job = dict(video='test.avi', roi_mode='fit')
+        resolve(self.batch, job)
+        self.assertEqual(job['roi_search']['apply']['keypoint'],'left_eye')
+        self.assertEqual(summary(job), 'Ellipse × 3 · 90%')
+
+    def test_import_path_list_deduplicates_and_resolves_relative_paths(self):
+        from unittest.mock import patch
+        clip=self.root/'has space.mp4'
+        clip.touch()
+        path=self.root/'paths.txt'
+        path.write_text(f'"{clip.name}"\n\n{clip}\n',encoding='utf-8-sig')
+        with patch('ui.inference_dialogs.QFileDialog.getOpenFileName',return_value=(str(path),'')), \
+             patch.object(self.batch,'probe_total_frames',return_value=10):
+            self.batch.list_btn.click()
+        self.assertEqual([j['video'] for j in self.batch.jobs[5:]],[str(clip.resolve())])
+
     def test_roi_manifest_uses_fingerprint_and_holds_only_unmatched_jobs(self):
         import json
         from media.analysis_clock import source_video_fingerprint
@@ -83,7 +169,7 @@ class BatchQueueTests(unittest.TestCase):
         batch.roi_apply.click()
         self.assertEqual(batch.jobs[0]['roi'], roi)
         self.assertTrue(batch.jobs[1]['roi_error'])
-        self.assertIn('+1', batch.table.item(table_row_for_source_index(batch.table, 0), 5).text())
+        self.assertIn('1 in / 0 out', batch.table.item(table_row_for_source_index(batch.table, 0), 5).text())
         batch.start_batch()
         self.assertEqual([i for i, _, _ in self.launched], [0])
         self.assertEqual(batch.jobs[1]['status'], 'error')
@@ -166,6 +252,17 @@ class BatchQueueTests(unittest.TestCase):
         self.assertTrue(self.batch.jobs[0]['removed'])
         self.assertIsNone(table_row_for_source_index(self.batch.table, 0))
         self.assertEqual(self.launched[-1][0], 2)
+
+    def test_worker_crash_is_not_a_requested_stop(self):
+        self.batch.start_batch()
+        first, second = (entry[1] for entry in self.launched[:2])
+        self.batch.request_stop(second, 1)
+        for proc in (first, second):
+            proc.setProperty('worker_error', 'Process crashed')
+            self.batch.process_finished(proc, False)
+        self.assertEqual(self.batch.jobs[0]['status'], 'error')
+        self.assertIn('Process crashed', self.batch.jobs[0]['output'])
+        self.assertEqual(self.batch.jobs[1]['status'], 'stopped')
 
     def test_selected_and_global_pause_resume_stop(self):
         self.batch.start_batch()

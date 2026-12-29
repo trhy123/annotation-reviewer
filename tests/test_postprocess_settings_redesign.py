@@ -103,6 +103,39 @@ class SettingsRedesignTests(unittest.TestCase):
         before['playback/loop'] = 1
         self.assertEqual({key: settings.value(key) for key in settings.allKeys()}, before)
 
+    def test_arena_option_is_specific_to_the_stacked_circle_preset(self):
+        from PySide6.QtCore import Qt
+        dialog = ui.InferenceSettingsDialog(self.controller)
+        self.addCleanup(dialog.reject)
+        key = 'modules', 'pose_two_arenas'
+        dual = load_config('Circular bumblebee')
+        self.assertEqual(dual['preset'], 'Bumblebee (upper and lower circles)')
+        self.assertTrue(dual['modules'][key[1]])
+        def hidden():
+            return dialog.table.isRowHidden(dialog.editors[key][2])
+        for _, name, path, data in dialog.presets:
+            if name == dual['preset']:
+                self.assertEqual(path.stem, 'Bumblebee_upper_and_lower_circles')
+                continue
+            self.assertNotIn(key[1], data['modules'])
+            self.assertNotIn(key[1], data.get('tips', {}))
+            dialog.scheme_combo.setCurrentIndex(dialog.scheme_combo.findData(name))
+            dialog.compare_scheme()
+            self.assertTrue(hidden())
+        dialog.sort_parameters(0, Qt.DescendingOrder)
+        self.assertTrue(hidden())
+        dialog.scheme_combo.setCurrentIndex(dialog.scheme_combo.findData(dual['preset']))
+        dialog.compare_scheme()
+        self.assertFalse(hidden())
+        dialog.use_scheme()
+        self.assertTrue(dialog.effective_config()['modules'][key[1]])
+        dialog.scheme_combo.setCurrentIndex(dialog.scheme_combo.findData('Bumblebee (individual tracks)'))
+        dialog.compare_scheme()
+        self.assertFalse(hidden())
+        dialog.use_scheme()
+        self.assertTrue(hidden())
+        self.assertFalse(dialog.effective_config()['modules'][key[1]])
+
     def test_scheme_selection_does_not_edit_until_use(self):
         dialog = ui.InferenceSettingsDialog(self.controller)
         before = dialog.effective_config()

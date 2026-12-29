@@ -5,12 +5,12 @@ import math
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QRect, QSignalBlocker, QTimer, Qt
 from PySide6.QtGui import QDoubleValidator, QIntValidator
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QRubberBand, QScrollArea,
+from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QRubberBand, QScrollArea,
                                QSizePolicy, QStyle, QVBoxLayout, QWidget)
 
 from app.i18n import tr
 from ui.help_text import set_help
-from ui.scale_review_state import proportional_button_rows, scale_point_display, saved_scale_mode, saved_scale_click_sigma, scale_bar_role
+from ui.scale_review_state import scale_point_display, saved_scale_mode, saved_scale_click_sigma, scale_bar_role
 from core.scale_calibration import calibration_lines, calibration_constraints, calibration_type
 from ui.widgets import (CompactTextButton, QCheckBox, QComboBox, QDialog, QLabel, QLineEdit,
                         QMenu, QPushButton, ResolvedComboBox)
@@ -32,7 +32,8 @@ class ScalePanel(QScrollArea):
         self.setWidgetResizable(True)
         self.content = QWidget()
         self.rows = []
-        self.body = QVBoxLayout(self.content)
+        self.body = QGridLayout(self.content)
+        self.body.setColumnStretch(1, 1)
         self.body.setContentsMargins(3, 3, 3, 3)
         self.body.setSpacing(3)
         self.body.setAlignment(Qt.AlignmentFlag.AlignTop)
@@ -46,13 +47,18 @@ class ScalePanel(QScrollArea):
         self.content.installEventFilter(self)
 
     def add_row(self, *items):
-        row = QHBoxLayout()
-        row.setSpacing(3)
-        self.body.addLayout(row)
+        row = len(self.rows)
+        if len(items)==1:
+            self.body.addWidget(items[0],row,0,1,2)
+        else:
+            self.body.addWidget(items[0],row,0)
+            middle = QHBoxLayout()
+            middle.setSpacing(3)
+            for widget in items[1:]:
+                stretch = int(isinstance(widget,(QLineEdit,QComboBox)))
+                middle.addWidget(widget,stretch)
+            self.body.addLayout(middle,row,1)
         for widget in items:
-            stretch = int(isinstance(widget, (QComboBox, QLineEdit, QLabel)) and
-                          widget.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Ignored)
-            row.addWidget(widget, stretch)
             widget.installEventFilter(self)
         self.rows.append(items)
         self._resize_timer.start()
@@ -67,40 +73,29 @@ class ScalePanel(QScrollArea):
         return super().eventFilter(watched, event)
 
     def resize_buttons(self):
-        rows = []
-        changed = False
-        chrome = self.body.contentsMargins().left() + self.body.contentsMargins().right()
-        for index, items in enumerate(self.rows):
-            for widget in items:
+        first_width = min(145,max(105,self.viewport().width()//5))
+        for items in self.rows:
+            for i,widget in enumerate(items):
                 labels = getattr(widget, 'scale_width_labels', ())
                 if labels:
                     text_width = max(widget.fontMetrics().horizontalAdvance(tr(label)) for label in labels)
                     width = max(widget.scale_minimum_width, text_width + 34)
-                    if widget.minimumWidth() != width:
-                        widget.setMinimumWidth(width)
-                        changed = True
-            buttons = [w for w in items if isinstance(w, CompactTextButton)]
-            if not buttons:
-                continue
-            widths = [self.button_width(w) for w in buttons]
-            spacing = self.body.itemAt(index).layout().spacing()
-            fixed = chrome + spacing * (len(items) - 1) + sum(
-                w.minimumWidth() if w.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Ignored
-                else w.minimumSizeHint().width() for w in items if w not in buttons)
-            rows.append((buttons, widths, fixed))
-        minimum = max((fixed + sum(widths) for _, widths, fixed in rows), default=0)
-        width = max(self.viewport().width(), minimum)
-        if self.content.minimumWidth() != minimum:
-            self.content.setMinimumWidth(minimum)
-            changed = True
-        values = proportional_button_rows([widths for _, widths, _ in rows], [width - fixed for _, _, fixed in rows])
-        for (buttons, _, _), widths in zip(rows, values or ()):
-            for button, desired in zip(buttons, widths):
-                if button.minimumWidth() != desired:
-                    button.setFixedWidth(desired)
-                    changed = True
-        if changed:
-            self.body.activate()
+                elif isinstance(widget, CompactTextButton):
+                    width = self.button_width(widget)
+                elif i==1:
+                    width = first_width
+                else:
+                    continue
+                if i==1 or isinstance(widget,CompactTextButton):
+                    width = max(width,first_width) if i==1 else width
+                    if widget.minimumWidth()!=width or widget.maximumWidth()!=width:
+                        widget.setFixedWidth(width)
+                elif widget.minimumWidth()!=width:
+                    widget.setMinimumWidth(width)
+        self.body.activate()
+        width = self.body.minimumSize().width()
+        if self.content.minimumWidth()!=width:
+            self.content.setMinimumWidth(width)
 
     @staticmethod
     def button_width(button):
@@ -272,7 +267,7 @@ class ScalePanelMixin:
                       self.scale_constraint_unit, self.scale_intervals_btn, self.scale_add_angle_btn,
                       self.scale_clear_constraint_btn)
         panel.add_row(caption('Area:', True), self.scale_area_combo, self.scale_draw_btn, caption('Cross:'),
-                      self.scale_cross_combo, caption('Click σ (px):'), self.scale_sigma_edit, scale_settings)
+                      self.scale_cross_combo, caption('σ (px):'), self.scale_sigma_edit, scale_settings)
 
         self.scale_need_label = flexible(QLabel(), 0)
         self.scale_need_label.setTextFormat(Qt.TextFormat.RichText)

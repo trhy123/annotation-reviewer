@@ -247,7 +247,11 @@ class OperationsTrackingMixin:
         panel.rotation_range, panel.scale_range = SimpleFloatEdit(), SimpleFloatEdit()
         panel.rotation_range.setRange(0, 180)
         panel.rotation_range.setValue(90)
-        panel.rotation_search.setChecked(True)
+        for name in ('rotation_search', 'scale_search'):
+            checkbox = getattr(panel, name)
+            key = 'tracking/' + name
+            checkbox.setChecked(str(self.settings.value(key, '0')).lower() in ('1', 'true', 'yes'))
+            checkbox.toggled.connect(lambda value, key=key: self.settings.setValue(key, int(value)))
         panel.scale_range.setRange(0, 75)
         panel.scale_range.setValue(20)
         wg.addWidget(panel.rotation_search, 2, 0, alignment=Qt.AlignRight)

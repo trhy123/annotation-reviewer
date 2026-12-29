@@ -45,6 +45,7 @@ REVIEWER_METADATA_KEYS = (
     "axis_origin",
     "markers",
     "marker_types",
+    "marker_notes",
     "scale_px_per_cm",
     "victim_id_at_capture",
     "captor_id_at_capture",

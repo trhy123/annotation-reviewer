@@ -5,7 +5,7 @@ from PySide6.QtCore import QEvent, Qt, QPointF, QProcess, QSignalBlocker
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QFileDialog, QGridLayout, QHBoxLayout, QSizePolicy, QWidget
 from app.i18n import tr
-from core.pose import decode, point
+from core.pose import decode, point, node_roles
 from ui.pose_profiles import PointNamesDialog, profiles_for
 from core.reviewer_core import safe_int
 from ui.widgets import QCheckBox, QComboBox, QLabel, QDialog, QLineEdit, CompactTextButton
@@ -17,6 +17,91 @@ from rendering.marker_symbols import draw_coordinate_marker
 
 
 from ui.pose_edit import PoseEditMixin
+
+
+def current_pose_flags(rows, metadata, height, cache=None):
+    """Derive warnings from current kept annotations, preserving the history of actions."""
+    from math import dist
+    from core.pose import front
+    from core.reviewer_core import bool_keep_mask
+    from core.inference_roi import Region
+    from inference.postprocess.pose import delta, pose_group
+    config = metadata.get('postprocess_config') or {}
+    params = config.get('parameters') or {}
+    threshold = params.get('POSE_MIN_SCORE',.5)
+    profiles = metadata.get('pose_profiles') or {}
+    roi = metadata.get('inference_roi') or {}
+    region = None
+    arenas = (config.get('modules') or {}).get('pose_two_arenas')
+    if roi.get('enabled') and arenas:
+        video = roi['video']
+        region = Region(roi,video['width'],video['height'],profiles)
+    flags = {}
+    status = rows.get('pose_review',['']*len(rows))
+    if 'pose_json' not in rows:
+        return {i:set(s.split(',')) for i,s in enumerate(status) if isinstance(s,str) and s}
+    # Reuse only decoded geometry across revisions. Membership and neighbours can
+    # change on a delete, ID edit or ROI change, even with untouched keypoints.
+    previous = cache.copy() if cache is not None else {}
+    if cache is not None:
+        cache.clear()
+    kept = bool_keep_mask(rows).to_numpy()
+    groups = {}
+    checks = (config.get('modules') or {}).get('pose_checks',True)
+    def measure(value):
+        pose = decode(value)
+        nodes = pose.get('nodes')
+        if not nodes:
+            return None
+        roles = node_roles(pose,profiles)
+        axis = (roles.get('thorax'),roles.get('head'))
+        center,head = (point(pose,k,threshold) for k in axis)
+        issues = []
+        if any(point(pose,k) is None for k in nodes):
+            issues.append('missing_point')
+        if any(point(pose,k) and not point(pose,k,threshold) for k in nodes):
+            issues.append('low_score')
+        if center and head and dist(center,head)<params.get('POSE_MIN_FRONT_PX',20.):
+            issues.append('short_axis')
+        if any(v.get('origin')=='interpolated' for v in nodes.values()):
+            issues.append('interpolated')
+        return axis,front(pose,threshold,axis),tuple(issues),center
+
+    values = zip(rows['frame'],rows['track_id'],rows['class'],rows.get('x',[None]*len(rows)),
+                 rows['y'],rows['pose_json'],status)
+    detected = rows['detected'].to_numpy() if 'detected' in rows else None
+    for i,(f,track,cls,x,y,value,s) in enumerate(values):
+        if not kept[i]:
+            continue
+        actions = set(s.split(',')) if isinstance(s,str) else set()
+        issues = actions.intersection(('interpolated','reselected'))
+        result = previous[value] if value in previous else measure(value)
+        if result and cache is not None:
+            cache[value] = result
+        if result:
+            axis,angle,derived,center = result
+            if checks:
+                issues.update(derived)
+                if detected is None or detected[i]==1:
+                    key = pose_group(region,track,x,y,value,height if arenas else None,center,f)
+                    groups.setdefault((cls,key,axis,f),[]).append((i,angle))
+            elif 'interpolated' in derived:
+                issues.add('interpolated')
+        if issues or actions-{'','manual','model'}:
+            flags[i] = issues
+    for (cls,key,axis,f),items in groups.items():
+        if len(items)>1:
+            for i,_ in items:
+                flags.setdefault(i,set()).add('multiple')
+            continue
+        following = groups.get((cls,key,axis,f+1))
+        if following and len(following)==1:
+            i,a = items[0]
+            j,b = following[0]
+            if a is not None and b is not None and delta(a,b)>params.get('POSE_TURN_DEG',120.):
+                flags.setdefault(i,set()).add('turn')
+                flags.setdefault(j,set()).add('turn')
+    return flags
 
 
 class PosePanel(PoseEditMixin, QWidget):
@@ -102,20 +187,24 @@ class PosePanel(PoseEditMixin, QWidget):
         self.external_db = self.external_source = self.external_path = None
         self.issue = QComboBox()
         self.flag_styles = {
-            'missing_point':((222,62,56),10), 'short_axis':((234,143,23),10),
+            'missing_point':((222,62,56),10), 'low_score':((208,118,37),10), 'short_axis':((234,143,23),10),
             'turn':((145,78,196),10), 'multiple':((0,125,179),15),
             'reselected':((0,145,115),15), 'interpolated':((76,164,52),15)}
-        for key,label in [('','All pose flags'),('missing_point','Missing point'),('short_axis','Short axis'),
+        self.issue_labels = {}
+        for key,label in [('','All pose flags'),('missing_point','Missing point'),('low_score','Low point confidence'),('short_axis','Short axis'),
                           ('turn','Abrupt turn'),('multiple','Multiple candidates'),('reselected','Reselected'),
                           ('interpolated','Interpolated')]:
-            self.issue.add_translated_item(tr(label),key)
+            self.issue_labels[key] = label
+            self.issue.addItem(tr(label) + ' (0)', key)
             if key:
                 swatch=QPixmap(12,12)
                 swatch.fill(QColor(*self.flag_styles[key][0]))
                 self.issue.setItemIcon(self.issue.count()-1,QIcon(swatch))
         self.issue.currentIndexChanged.connect(window.update_tracking_timeline)
-        self.previous = CompactTextButton(tr('Previous flag'))
-        self.next = CompactTextButton(tr('Next flag'))
+        self.previous = CompactTextButton(tr('Previous ({n})', n=0))
+        self.next = CompactTextButton(tr('Next ({n})', n=0))
+        self.previous.setEnabled(False)
+        self.next.setEnabled(False)
         self.previous.clicked.connect(lambda:self.jump(False))
         self.next.clicked.connect(lambda:self.jump(True))
         layout.addWidget(self.issue,2,0,1,2)
@@ -268,18 +357,41 @@ class PosePanel(PoseEditMixin, QWidget):
     def flag_ranges(self):
         from core.reviewer_core import contiguous_ranges
         rows = self.w.session.working_df
-        key = (id(rows),self.w._annotation_revision,len(rows))
+        meta = self.w.session.metadata
+        settings = (id(self.w.session),repr(meta.get('pose_profiles')),repr(meta.get('postprocess_config')))
+        if getattr(self,'_geometry_key',None)!=settings:
+            self._geometry_key,self._geometry_cache = settings,{}
+        key = (id(rows),self.w._annotation_revision,len(rows),settings,id(meta.get('inference_roi')))
         if getattr(self,'_flags_key',None)!=key:
             frames = {self.issue.itemData(i):set() for i in range(1,self.issue.count())}
-            if 'pose_review' in rows:
-                for frame,status in zip(rows['frame'],rows['pose_review']):
-                    if isinstance(status,str) and status not in ('','model','manual'):
-                        for flag in status.split(','):
-                            if flag in frames:
-                                frames[flag].add(int(frame))
+            self._row_flags = {}
+            if 'pose_json' in rows or 'pose_review' in rows:
+                for i,issues in current_pose_flags(rows,meta,self.w.session.height,self._geometry_cache).items():
+                    self._row_flags[rows.index[i]] = issues
+                    for issue in issues:
+                        if issue in frames:
+                            frames[issue].add(int(rows['frame'].iat[i]))
             self._flags = {flag:contiguous_ranges(sorted(values)) for flag,values in frames.items() if values}
+            self._flag_frames = {k:sorted(values) for k,values in frames.items()}
+            self._flag_frames[''] = sorted(set().union(*frames.values()))
             self._flags_key = key
+            from app.i18n import bind_text
+            for i in range(self.issue.count()):
+                k = self.issue.itemData(i)
+                text = tr(self.issue_labels[k]) + f' ({len(self._flag_frames[k])})'
+                self.issue.setItemText(i, text)
+                bind_text(self.issue, ('choice', i), text, lambda combo, value, i=i: combo.setItemText(i,value),
+                          lambda combo, i=i: combo.itemText(i))
         issue = self.issue.currentData()
+        from bisect import bisect_left, bisect_right
+        ids = self._flag_frames.get(issue, ())
+        frame = self.w.current_frame
+        for button, label, n in ((self.previous, 'Previous ({n})', bisect_left(ids,frame)),
+                                 (self.next, 'Next ({n})', len(ids)-bisect_right(ids,frame))):
+            if button.property('flagCount') != n:
+                button.setProperty('flagCount', n)
+                button.setText(tr(label,n=n))
+                button.setEnabled(n > 0)
         return {k:v for k,v in self._flags.items() if not issue or k==issue}
 
     def flag_bands(self):
@@ -601,6 +713,7 @@ class PosePanel(PoseEditMixin, QWidget):
         return None
 
     def refresh(self):
+        self.flag_ranges()
         key = (self.w.session,getattr(self.w,'_document_load_generation',0))
         if key!=self.edit_session:
             self.reset_edit_options()
@@ -680,10 +793,12 @@ class PosePanel(PoseEditMixin, QWidget):
                       state=tr(data['state']), xy=xy)
             if data.get('score') is not None:
                 text += f" · {data['score']:.2%}"
-            flag = row.get('pose_review')
-            if isinstance(flag,str) and flag:
+            if self._row_flags.get(row.name):
                 labels = {self.issue.itemData(i): self.issue.itemText(i) for i in range(1,self.issue.count())}
-                text += ' · '+', '.join(labels.get(k,k) for k in flag.split(','))
+                active = self._row_flags.get(row.name,set())
+                flags = [k for k in labels if k in active]
+                if flags:
+                    text += ' · '+', '.join(labels.get(k,k) for k in flags)
             if data.get('locked'):
                 text += '   '+tr('Locked')
         self.node.setToolTip(text)

@@ -197,7 +197,7 @@ class OperationsInferenceMixin:
         il.setRowStretch(5, 1)
         dl.addWidget(QLabel(tr("Output:")), 1, 0)
         dl.addWidget(self.inference_output_edit, 1, 1, 1, 5)
-        browse_out = QPushButton(tr("..."))
+        self.inference_output_browse_btn = browse_out = QPushButton(tr("..."))
         browse_out.clicked.connect(self.choose_inference_output_dir)
         dl.addWidget(browse_out, 1, 6)
         dl.addWidget(QLabel(tr("Device:")), 2, 0)
@@ -423,7 +423,8 @@ class OperationsInferenceMixin:
             return None
         video_path, output_dir, mode_args, mode = prepared
         output_dir.mkdir(parents=True, exist_ok=True)
-        self.settings.setValue("inference/output_dir", config_path_value(output_dir.parent))
+        if "--run-name" in mode_args:
+            self.settings.setValue("inference/output_dir", config_path_value(output_dir.parent))
         if hasattr(self, "inference_model_edit"):
             self.settings.setValue("inference/model_path", config_path_value(self.inference_model_edit.text().strip()))
         launch_device = "cpu" if mode == "replay" else self.resolve_inference_device_for_launch()

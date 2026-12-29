@@ -1346,6 +1346,7 @@ class SelectionMixin:
         row = self.session.row_by_uid(uid)
         return [dict(uid=uid, track_id=track, center=(row['x'], row['y']))] if row is not None else []
 
+    @browse_selection
     def handle_canvas_click(self, source_x: float, source_y: float, ctrl: bool, shift: bool) -> None:
         if not self.require_video_index():
             return

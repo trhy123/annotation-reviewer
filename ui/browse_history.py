@@ -44,7 +44,8 @@ class BrowseStack:
             self.entries = self.entries[:self.index+1] + [before]
             self.index += 1
             coalesce = False
-        else:
+        elif not self.selection:
+            # A seek between selections must not overwrite the frame where the previous object was picked.
             self.entries[self.index] = before
         self.entries = self.entries[:self.index+1]
         if coalesce and self.index > 0:
@@ -148,8 +149,11 @@ class BrowseHistory(QObject):
         if selection:
             whole = set(window.selected_manual_whole_track_names)
             partial = frozenset(key for key in window.selected_manual_keys if key[0] not in whole)
-            values = (frozenset(window.selected_track_ids), frozenset(window.selected_uids),
-                      frozenset(whole), partial, window.active_track_id, window.active_uid,
+            # current_active_row follows playback. Only store the user's selected records.
+            uids = frozenset(window.selected_uids)
+            active_uid = window.active_uid if window.active_uid in uids else min(uids, default=None)
+            values = (frozenset(window.selected_track_ids), uids,
+                      frozenset(whole), partial, window.active_track_id, active_uid,
                       window.active_manual_track_name if whole or partial else None,
                       window.active_manual_frame if partial else None,
                       window.selection_indicator_prefer_manual, window.hive_selected)

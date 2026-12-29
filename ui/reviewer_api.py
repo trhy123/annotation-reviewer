@@ -35,8 +35,9 @@ class ReviewerAPI(QObject, WorkflowActions):
                              canvas=self._canvas, undo=self._undo, redo=self._redo)
         self._read.update(jobs=self._jobs)
         self._actions.update(batch=self._batch, events=self._events, camera=self._camera,
-                             scale=self._scale, export_video=self._export_video,
-                             inference=self._inference, cancel_job=self._cancel_job)
+                             scale=self._scale, roi=self._roi, export_video=self._export_video,
+                             inference=self._inference, cancel_job=self._cancel_job,
+                             source_edit=self._source_edit, build_indexes=self._build_indexes)
         self.job_serial = 0
         self.tasks = {}
         self._pending = set()
@@ -199,6 +200,43 @@ class ReviewerAPI(QObject, WorkflowActions):
         if section and section not in sections:
             raise ValueError('Unknown project section.')
         return copy.deepcopy({name: fn() for name, fn in sections.items() if not section or name == section})
+
+    def _roi(self, region: int, geometry: dict):
+        """Adjust an existing unlocked static ROI by 1-based Region number. Read project(section="roi") first. Supply changed geometry only, e.g. {"center":[620,405],"radius":390} in source pixels. Does not move annotations or save SQLite."""
+        w = self.parent()
+        panel = w.region_panel
+        config = panel.for_video(w.session.video_path)
+        shapes = (config or {}).get('shapes', [])
+        if type(region) is not int or not 1 <= region <= len(shapes):
+            raise ValueError('Choose an existing ROI region.')
+        shape = shapes[region - 1]
+        if shape.get('locked') or shape.get('motion') or panel.poll.isActive() or panel.drafts:
+            raise ValueError('Finish ROI preview or unlock the static shape first.')
+        allowed = {'center', 'radius', 'inner_radius', 'angle', 'size', 'radii', 'points'}
+        if not isinstance(geometry, dict) or not geometry or not geometry.keys() <= (allowed & shape.keys()):
+            raise ValueError('Only existing geometry fields can be updated.')
+        def number(x):
+            return type(x) in (int, float) and -1e7 <= x <= 1e7
+
+        def pair(x):
+            return isinstance(x, list) and len(x) == 2 and all(map(number, x))
+
+        for key, value in geometry.items():
+            if key == 'points':
+                valid = isinstance(value, list) and len(value) >= 3 and all(map(pair, value))
+            elif key in ('center', 'size', 'radii'):
+                valid = pair(value)
+            else:
+                valid = number(value)
+            if not valid:
+                raise ValueError('Invalid ROI geometry.')
+        before = copy.deepcopy(shape)
+        shape.update(copy.deepcopy(geometry))
+        if shape != before:
+            panel.commit(config)
+            panel.shapes.setCurrentIndex(region - 1)
+        return dict(region=region, before=before, after=copy.deepcopy(panel.config['shapes'][region - 1]),
+                    changed=shape != before, annotations_changed=False)
 
     def _history(self, redo: bool = False, offset: int = 0, limit: int = 25):
         """Document commands, newest first. redo=true lists next redo first. Preview/local undo can take priority."""

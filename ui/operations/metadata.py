@@ -1,5 +1,6 @@
 from __future__ import annotations
 from app.i18n import tr
+from core.markers import event_fields
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import QItemSelectionModel, QSignalBlocker
 from PySide6.QtCore import Qt
@@ -268,7 +269,7 @@ class OperationsMetadataMixin:
             }
         if command.op == "set_info_points":
             values = dict(command.params.get("values", {}) or {})
-            fields = {key: value for key, value in values.items() if key not in ('markers', 'marker_types')}
+            fields = {key: value for key, value in values.items() if key not in ('markers', 'marker_types', 'marker_notes')}
             if 'markers' in values:
                 current = self.current_marker_boutlist_fields()
                 fields.update({key: current.get(key) for key in ('nest_x_px', 'nest_y_px', 'hive_reference_frame')
@@ -673,9 +674,7 @@ class OperationsMetadataMixin:
             if start > end:
                 start, end = end, start
             events.append({"type": event_type, "start": int(start), "end": int(end),
-                           **({"note": str(event["note"])} if event.get("note") else {}),
-                           **({"event_kind":"interval"} if event.get("event_kind")=="interval" else {}),
-                           **({"boris": event["boris"]} if isinstance(event.get("boris"), dict) else {})})
+                           **event_fields(event)})
         events.sort(
             key=lambda event: (
                 int(event["start"]),
@@ -1014,7 +1013,7 @@ class OperationsMetadataMixin:
                 commands.append(EditCommand(op, {name: points.get(key, current.get(key)) for name, key in names.items()},
                                             note=reason))
         extras = {key: points[key] for key in ('victim_id_at_capture', 'captor_id_at_capture', 'review_notes',
-                                              'bout_id', 'trial_id', 'axis_origin', 'markers', 'marker_types', 'trk_video_reference')
+                                              'bout_id', 'trial_id', 'axis_origin', 'markers', 'marker_types', 'marker_notes', 'trk_video_reference')
                   if key in changed}
         if extras:
             commands.append(EditCommand('set_info_points', {'values': extras}, note=reason))
@@ -1127,12 +1126,7 @@ class OperationsMetadataMixin:
             if start > end:
                 start, end = end, start
             record = {"type": event_type, "start": start, "end": end}
-            if event.get("note"):
-                record["note"] = str(event["note"])
-            if event.get('event_kind') == 'interval':
-                record['event_kind'] = 'interval'
-            if isinstance(event.get('boris'),dict):
-                record['boris'] = event['boris']
+            record.update(event_fields(event))
             normalized.append(record)
             normalized_by_index[index] = record
         normalized.sort(
@@ -1148,10 +1142,11 @@ class OperationsMetadataMixin:
         from collections import Counter
         definitions = self.event_type_map()
         def changed(items, other):
-            counts = Counter((event["type"],event["start"],event["end"],event.get("note", ""),event.get("event_kind")) for event in other)
+            from ui.data.pending_changes import event_identity
+            counts = Counter(map(event_identity, other))
             result = []
             for event in items:
-                key = event["type"],event["start"],event["end"],event.get("note", ""),event.get("event_kind")
+                key = event_identity(event)
                 if counts[key]:
                     counts[key] -= 1
                 else:
@@ -1221,12 +1216,17 @@ class OperationsMetadataMixin:
             )
             table.setItem(0, column, type_item)
             frame_text = str(event["start"]) if event["start"] == event["end"] else f"{event['start']}-{event['end']}"
-            table.setItem(1, column, QTableWidgetItem(frame_text))
+            frame_cell = QTableWidgetItem(frame_text)
+            frame_cell.setToolTip(self.reference_time_tip(event['start'], event['end']))
+            table.setItem(1, column, frame_cell)
             note = QTableWidgetItem(event.get("note", ""))
             interval = (event["start"] != event["end"] or event.get("event_kind") == "interval"
                         or event.get("boris",{}).get("kind","").startswith("State"))
-            note.setData(Qt.UserRole, tr("Interval") if interval else tr("Point"))
-            note.setToolTip('\n'.join(filter(None, (note.text(), tr("Click to pick a box or marker. Double-click to type a note."),
+            label = tr("Interval") if interval else tr("Point")
+            if event.get('ids'):
+                label += ' · ID=' + ','.join(map(str,event['ids']))
+            note.setData(Qt.UserRole, label)
+            note.setToolTip('\n'.join(filter(None, (label, note.text(), tr("Click to pick a box or marker. Double-click to type a note."),
                                                        tr("Right-click to set the event duration type.")))))
             table.setItem(2, column, note)
             if column >= native_count:
@@ -1378,14 +1378,13 @@ class OperationsMetadataMixin:
             self.select_info_event_columns([column])
             event=events[column]
             if row == 2:
-                from PySide6.QtWidgets import QInputDialog
-                text, accepted = QInputDialog.getText(self, tr('Events'), tr('Note:'), text=event.get('note', ''))
-                if accepted and self.normalized_info_events() == events:
-                    event['note'] = text
+                result = self.edit_reference_note(dict(ids=event.get('ids',[]), text=event.get('note','')),
+                                                  interval=(event['start'], event['end']))
+                if result is not None and self.normalized_info_events() == events:
+                    event.update(note=result['text'], ids=result['ids'])
                     self.commit_info_events(events, note="Edit event note", edited_indices=(column,))
                 return
-            target=max(int(event["start"]),min(int(self.current_frame),int(event["end"])))
-            self.sync_video_to_frame(target,update_panels=True)
+            self.jump_reference(event['start'], event['end'])
 
     def info_event_selection_changed(self) -> None:
         if not hasattr(self,"slider"):
@@ -1463,6 +1462,10 @@ class OperationsMetadataMixin:
                     start = min(int(events[column]["start"]), int(events[column]["end"]))
                     end = max(int(events[column]["start"]), int(events[column]["end"]))
                     selected_keys.append((str(events[column]["type"]), start, end, events[column].get("note", "")))
+        # Ending a point on its start frame completes selection without an edit.
+        if which == "end" and columns and events == self.normalized_info_events():
+            self.info_events_table.clearSelection()
+            return
         if not self.commit_info_events(events, note=f"Set information event {which}", edited_indices=columns):
             return
         if which == "end":

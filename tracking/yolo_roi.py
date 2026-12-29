@@ -143,7 +143,7 @@ def serve_roi(model, requests, emit, *, device, half=False, class_names=None):
                               if config and config.get('enabled') else None)
                     region_key = key
                 box = refine_roi(model, image, request["box"], request["class_name"], device=device,
-                                 half=half, class_names=class_names, region=region,
+                                 half=half, class_names=class_names, region=region.at(frame) if region else None,
                                  pose_target=request.get('pose_target'))
                 emit("roi_result", request_id=request["request_id"], box=box,
                      device=str(getattr(model, "device", device)))

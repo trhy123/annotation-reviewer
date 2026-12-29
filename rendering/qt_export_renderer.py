@@ -7,7 +7,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPen, QTransform, QPolygonF
 from rendering.gl_overlay_renderer import build_geometry_instances
-from rendering.overlay_data_store import FLAG_MATCHED, FLAG_MERGE_FINAL, FLAG_SELECTED
+from rendering.overlay_data_store import FLAG_MATCHED, FLAG_MERGE_FINAL, FLAG_SELECTED, FLAG_INTERPOLATED, corner_segments
 from rendering.hud_renderer import draw_text_instance
 from rendering.trail_styles import segment_offsets, wave_points
 from rendering.trail_ribbon import ribbons_from_packet
@@ -92,8 +92,19 @@ class OffscreenQtCompositor:
                     painter.setBrush(fill if fill.alpha() else Qt.BrushStyle.NoBrush)
                     if marker == 1:
                         painter.drawRect(rect)
+                        if flags & int(FLAG_INTERPOLATED) and item[16]>0:
+                            pen.setColor(QColor(70,130,255,color.alpha()))
+                            painter.setPen(pen)
+                            for a,b in corner_segments((rect.topLeft(),rect.topRight(),rect.bottomRight(),rect.bottomLeft())):
+                                painter.drawLine(a,b)
                     elif marker == 2:
                         painter.drawEllipse(rect)
+                        if flags & int(FLAG_INTERPOLATED) and item[16]>0:
+                            pen.setColor(QColor(70,130,255,color.alpha()))
+                            pen.setCapStyle(Qt.FlatCap)
+                            painter.setPen(pen)
+                            for angle in (0,180):
+                                painter.drawArc(rect,angle*16,90*16)
                     elif marker in (4, 5):
                         arms = ((rect.topLeft(), rect.bottomRight()), (rect.bottomLeft(), rect.topRight())) if marker == 5 else (
                             (QPointF(rect.center().x(), rect.top()), QPointF(rect.center().x(), rect.bottom())),

@@ -77,7 +77,7 @@ class PlaybackButton(QPushButton):
         option = QStyleOptionButton()
         self.initStyleOption(option)
         text = option.text
-        symbol = next((s for s in ('|◀','▶|','|◁','▷|','▷','||') if s in text), None)
+        symbol = next((s for s in ('|◀','▶|','|◁','▷|','▷','||','↻','<<','>>') if s in text), None)
         if not symbol:
             return super().paintEvent(event)
         label = text.replace(symbol, '').strip()
@@ -88,13 +88,31 @@ class PlaybackButton(QPushButton):
         color = option.palette.buttonText().color()
         painter.setPen(_QtGui.QPen(color,1.5))
         size = min(self.height()*.53, 17 if symbol in ('▷','||') else 12)
-        extra = self.fontMetrics().horizontalAdvance(label)+4 if label else 0
+        gap = 10 if symbol in ('<<', '>>') else 4
+        extra = self.fontMetrics().horizontalAdvance(label)+gap if label else 0
         painter.translate(self.width()/2, self.height()/2+int(self.isDown()))
-        first = symbol.startswith('|')
+        first = symbol.startswith('|') or text.startswith('>>')
         if label:
             painter.drawText(QRectF((size-extra)/2 if first else -(size+extra)/2, -self.height()/2,
                                     extra,self.height()),Qt.AlignCenter,label)
             painter.translate(-extra/2 if first else extra/2,0)
+        if symbol == '↻':
+            r = min(self.width(), self.height()) * .20
+            # The arrowhead fills the last 40 degrees of a clockwise 270-degree turn.
+            painter.rotate(-45)
+            painter.drawArc(QRectF(-r, -r, 2*r, 2*r), -90*16, -230*16)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(color)
+            painter.drawPolygon(_QtGui.QPolygonF([QPointF(r, 0), QPointF(.42*r, -.54*r),
+                                                 QPointF(1.14*r, -.78*r)]))
+            return
+        if symbol in ('<<', '>>'):
+            if symbol == '<<':
+                painter.scale(-1, 1)
+            for x in (-size*.52, 0):
+                painter.drawPolyline(_QtGui.QPolygonF([QPointF(x, -size*.36),
+                                     QPointF(x+size*.43, 0), QPointF(x, size*.36)]))
+            return
         if symbol=='||':
             for x in (-.32,.10):
                 painter.fillRect(QRectF(x*size,-size/2,.22*size,size),color)
@@ -216,9 +234,17 @@ class _SavedPath(_QtWidgets.QPlainTextEdit):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         self.setPlainText(str(path))
+        self.viewport().setCursor(Qt.PointingHandCursor)
+        self.setStyleSheet('QPlainTextEdit {color:palette(link); text-decoration:underline;}')
         self.setFixedWidth(min(520, int(self.screen().availableGeometry().width() * .72)))
         self.setFixedHeight(self.fontMetrics().lineSpacing() + self.horizontalScrollBar().sizeHint().height()
                             + 2 * (self.frameWidth() + int(self.document().documentMargin())) + 4)
+
+    def mouseReleaseEvent(self,event):
+        super().mouseReleaseEvent(event)
+        if event.button()==Qt.LeftButton and not self.textCursor().hasSelection():
+            from ui.path_links import reveal
+            reveal(self.toPlainText())
 
     def wheelEvent(self, event):
         bar = self.horizontalScrollBar()
@@ -386,6 +412,8 @@ class QLineEdit(_QtQLineEdit):
     def __init__(self, *args, comma_separated=False, **kwargs):
         super().__init__(*args, **kwargs)
         if comma_separated:
+            # A partial last ID or frame range would silently change the edit scope.
+            self.setMaxLength(2**31 - 1)
             self.textChanged.connect(self._normalize_commas)
             self._normalize_commas(self.text())
         self.textChanged.connect(self._sync_content_tooltip)

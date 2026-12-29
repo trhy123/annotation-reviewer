@@ -476,16 +476,19 @@ class InferenceUIController(QObject):
             # Each run owns a fresh result; effective settings are stored inside it.
             output = Path(output)
             output.mkdir(parents=True, exist_ok=True)
-            run_dir = create_run_directory(output, video)
             panel = getattr(self.main, 'region_panel', None)
             job = batch.jobs[batch.current_index] if batch is not None else {}
+            beside = bool(job.get('bout') and batch.same_folder_check.isChecked())
+            run_dir = output if beside else create_run_directory(output, video)
             if 'roi' in job:
                 roi = job['roi']
             elif mode == 'replay':
                 roi = replay_roi(self.main, video, metadata)
             else:
                 roi = panel.for_video(video) if panel is not None else None
-            if roi is not None:
+            if job.get('roi_mode') == 'fit':
+                config = dict(config, roi_search=job['roi_search'])
+            elif roi is not None:
                 config = dict(config, inference_roi=roi)
             source = metadata if mode == 'replay' else self.model_info
             profiles = profiles_for(self.main, source)
@@ -493,8 +496,20 @@ class InferenceUIController(QObject):
                 config = dict(config, pose_profiles=profiles)
                 if mode != 'replay':
                     config['pose_model_id'] = source['pose_model_id']
+            if job.get('image_group'):
+                extra = []
+                for i in job['image_group']:
+                    entry = batch.jobs[i]
+                    image = Path(entry['video'])
+                    folder = batch.output_dir_for_job(str(image))
+                    if not (entry.get('bout') and batch.same_folder_check.isChecked()):
+                        folder = create_run_directory(folder,image)
+                    extra.append([str(image),str(folder),entry.get('roi')])
+                config = dict(config,image_group=extra)
             config_path = temporary_worker_file(json.dumps(config, ensure_ascii=False), '.json')
-            args = ["--mode", mode, "--run-name", run_dir.name, "--preset", config["preset"], "--postprocess-config", str(config_path)]
+            args = ["--mode", mode, "--preset", config["preset"], "--postprocess-config", str(config_path)]
+            if not beside:
+                args += ["--run-name", run_dir.name]
             if job.get('roi_mode') in ('off', 'fit'):
                 args += ['--batch-roi', job['roi_mode']]
             if mode == "replay":
@@ -604,6 +619,8 @@ class InferenceUIController(QObject):
             self.replay_finished(proc, -1)
 
     def worker_error(self, proc, error):
+        if error in (QProcess.ProcessError.Crashed, QProcess.ProcessError.FailedToStart):
+            proc.setProperty("worker_error", proc.errorString())
         self.set_status(tr('Inference error ({v0}): {v1}', v0=(proc.property('worker_backend')), v1=(proc.errorString())))
         if error == QProcess.ProcessError.FailedToStart:
             proc.setProperty("launch_pending", False)
@@ -792,12 +809,13 @@ def install_batch_controls(dialog):
     dialog.mode_combo.currentIndexChanged.connect(save_mode)
     row.addWidget(QLabel(tr("Mode:")))
     row.addWidget(dialog.mode_combo)
-    row.addWidget(QLabel(tr("Replay reads video paths from cache metadata.")), 1)
+    dialog.mode_combo.setToolTip(tr("Replay reads video paths from cache metadata."))
+    row.addSpacing(12)
     dialog.layout().insertLayout(0, row)
     dialog.mode_combo.currentIndexChanged.connect(lambda: dialog.add_btn.setText(tr("Add caches" if dialog.mode_combo.currentData() == "replay" else "Add videos")))
     dialog.add_btn.setText(tr("Add caches" if dialog.mode_combo.currentData() == "replay" else "Add videos"))
     from ui import batch_roi
-    batch_roi.install(dialog)
+    batch_roi.install(dialog, row)
     protect_inputs(dialog)
     dialog.out_dir_edit.editingFinished.connect(lambda: (
         dialog.main.settings.setValue("inference/output_dir", dialog.out_dir_edit.text()),

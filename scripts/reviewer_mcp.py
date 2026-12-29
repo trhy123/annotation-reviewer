@@ -18,7 +18,14 @@ def _profile():
     if not path:
         return None
     try:
-        return json.loads(Path(path).read_text(encoding='utf8'))
+        profile = json.loads(Path(path).read_text(encoding='utf8'))
+        # Discovery appends a session epoch to the three GUI revision counters.
+        # Publish that same wire format to validating MCP clients.
+        for tool in profile['tools']:
+            revision = tool['inputSchema']['properties'].get('revision')
+            if revision is not None:
+                revision.update(minItems=4, maxItems=4)
+        return profile
     except (OSError, ValueError) as exc:
         raise ConnectionError('Reviewer profile unavailable. Copy Codex TOML again in MCP Details.') from exc
 

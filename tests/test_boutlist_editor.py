@@ -107,6 +107,23 @@ class BoutlistDialogTests(BoutlistFixture, unittest.TestCase):
         self.addCleanup(dialog.close)
         return dialog
 
+    def test_locate_all_cell_paths_without_launching_the_files(self):
+        dialog = self.dialog()
+        for name in ('a.boris','b.boris'):
+            (self.path.parent/name).touch()
+        dialog.table.setCurrentCell(0,2)
+        item = dialog.table.currentItem()
+        item.setText('a.boris; b.boris')
+        with patch('ui.boutlist_dialog.sys.platform','win32'), patch('ui.boutlist_dialog.subprocess.Popen') as launch:
+            dialog.locate_button.click()
+            self.assertEqual([Path(call.args[0][-1]).name for call in launch.call_args_list], ['a.boris','b.boris'])
+            self.assertTrue(all(call.args[0][:2] == ['explorer.exe','/select,'] for call in launch.call_args_list))
+            item.setText('a.boris; missing.boris')
+            with patch('ui.boutlist_dialog.QMessageBox.warning') as warning:
+                dialog.locate_button.click()
+                warning.assert_called_once()
+            self.assertEqual(launch.call_count,2)
+
     def test_modeless_edit_flags_button_state_and_color(self):
         dialog = self.dialog()
         self.assertFalse(dialog.isModal())
@@ -246,6 +263,7 @@ class BoutlistDialogTests(BoutlistFixture, unittest.TestCase):
         with patch('ui.boutlist_dialog.get_open_file_name', side_effect=choose), \
                 patch('ui.boutlist_dialog.QMessageBox.warning') as warning:
             QTest.mouseClick(dialog.browse_button, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
         warning.assert_called_once()
         self.assertEqual(self.path.read_bytes(), external)
         self.assertEqual(self.editor.undo_stack, [])
@@ -342,6 +360,34 @@ class BoutlistDialogTests(BoutlistFixture, unittest.TestCase):
         self.assertEqual(dialog.table.item(1,2).foreground().color().getRgb()[:3],(165,70,45))
         self.assertEqual(dialog.table.item(0,2).foreground().color(),accent)
         self.assertEqual(dialog.table.item(0,1).foreground().color(),accent)
+
+    def test_external_write_during_cell_edit_preserves_disk_version(self):
+        from PySide6.QtCore import QTimer
+        dialog = self.dialog()
+        dialog.show()
+        dialog.edit_button.setChecked(True)
+        dialog.table.editItem(dialog.table.item(0, 1))
+        self.app.processEvents()
+        editor = dialog.delegate.editor
+        editor.setText('local edit')
+        external = self.path.read_bytes().replace(b'1.2300', b'external')
+        self.path.write_bytes(external)
+        warnings = []
+        def dismiss():
+            box = self.app.activeModalWidget()
+            if box:
+                warnings.append(box.windowTitle())
+                box.accept()
+        timer = QTimer(dialog)
+        timer.timeout.connect(dismiss)
+        timer.start(100)
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+        QTest.qWait(350)
+        timer.stop()
+        dialog.check_external_changes()
+        self.assertEqual(len(warnings), 1)
+        self.assertEqual(self.path.read_bytes(), external)
+        self.assertEqual(dialog.table.item(0, 1).text(), 'external')
 
     def test_focus_change_commits_and_editor_shortcut_is_local(self):
         parent = QWidget()

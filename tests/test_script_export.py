@@ -287,6 +287,207 @@ class ScriptWindowTests(unittest.TestCase):
             time.sleep(.01)
         self.assertTrue(ready())
 
+    def test_replacement_timeline_keeps_lengths_and_signed_alignment(self):
+        from PySide6.QtCore import QPoint,Qt
+        from PySide6.QtTest import QTest
+        from ui.clip_dialog import ClipTimeline
+        bar = ClipTimeline()
+        bar.resize(820,38)
+        bar.set_tracks([(401,0,151,None,None),(201,-100,51,None,None)])
+        self.assertEqual(bar.height(),38)
+        self.assertEqual(bar.x(0,151),bar.x(1,51))
+        self.assertAlmostEqual(bar.x(0,401)-bar.x(0,1),2*(bar.x(1,201)-bar.x(1,1)))
+        seeks = []
+        bar.moved.connect(lambda i,k,f:seeks.append((i,k,f)))
+        for y in (15,22):
+            QTest.mouseClick(bar,Qt.LeftButton,pos=QPoint(310,y))
+        self.assertEqual(seeks,[(0,2,151),(1,2,51)])
+        bar.set_tracks([(201,0,51,None,None),(401,100,151,None,None)])
+        self.assertEqual(bar.x(0,51),bar.x(1,151))
+
+    def test_clip_from_file_controls(self):
+        import cv2
+        import numpy as np
+        from PySide6.QtCore import QPoint,Qt
+        from PySide6.QtTest import QTest
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)/'demo.avi'
+            writer = cv2.VideoWriter(str(src),cv2.VideoWriter_fourcc(*'MJPG'),10,(200,100))
+            for i in range(12):
+                writer.write(np.full((100,200,3),i*16,np.uint8))
+            writer.release()
+            w = self.w
+            w.session.set_video_info(str(src),fps=10,total_frames=12,width=200,height=100)
+            w.update_file_panel()
+            w.show()
+            api = w.reviewer_api
+            def use(name,verb='click',value=None):
+                api.call('control',name=name,verb=verb,value=value,allow_actions=True,revision=api.revision())
+                self.app.processEvents()
+            use('clip_btn','reveal')
+            use('clip_btn')
+            d = w.clip_dialog
+            try:
+                self.wait(lambda:getattr(d,'decoded',None))
+                self.assertFalse(d.save_annotations.isEnabled())
+                use('clip.tabs','index',1)
+                d.set_other(src)
+                self.assertTrue(d.isWindow() and d.parent() is None)
+                self.assertEqual(d.radius.value(),0)
+                self.assertTrue(d.output.text().endswith('_aligned.sqlite'))
+                self.assertFalse(d.run.isEnabled())
+                self.assertTrue(d.sync.isChecked())
+                self.assertEqual(d.timeline.tracks[0][3:],(None,None))
+                self.assertFalse(d.time_controls.isVisible())
+                use('clip.sync')
+                d.ranges[0][2].setValue(2)
+                d.ranges[1][2].setValue(3)
+                use('clip.sync')
+                d.ranges[0][2].setValue(4)
+                self.assertEqual(d.ranges[1][2].value(),5)
+                self.assertEqual(d.tabs.count(),2)
+                self.assertEqual(d.shift.value(),1)
+                self.assertEqual(d.timeline.x(0,4),d.timeline.x(1,5))
+                self.assertEqual(d.source_label.text(),str(src))
+                use('clip.tabs','index',0)
+                self.wait(lambda:d.requested==d.decoded)
+                d.canvas.repaint()
+                center = d.canvas.image_rects[0].center().toPoint()
+                QTest.mousePress(d.canvas,Qt.LeftButton,pos=center-QPoint(64,34))
+                QTest.mouseRelease(d.canvas,Qt.LeftButton,pos=center+QPoint(64,34))
+                self.assertTrue(0<d.canvas.crop[2]<200)
+                self.assertTrue(d.canvas.single)
+                self.assertIsNone(d.canvas.pictures[1])
+                self.assertFalse(d.copy.isEnabled())
+                self.assertEqual(len(d.timeline.tracks),1)
+                start = QPoint(round(d.timeline.x(0,1)),29)
+                end = QPoint(round(d.timeline.x(0,3)),29)
+                QTest.mousePress(d.timeline,Qt.LeftButton,pos=start)
+                QTest.mouseMove(d.timeline,end)
+                QTest.mouseRelease(d.timeline,Qt.LeftButton,pos=end)
+                self.assertEqual(d.span(0),(3,12))
+                use('clip.full')
+                self.assertEqual(d.canvas.crop,(0,0,200,100))
+                d.add_time.click()
+                d.action.setCurrentIndex(1)
+                self.assertEqual(len(d.intervals),2)
+                self.assertEqual(d.intervals[1],('remove',4,4))
+                anchor = QPoint(round(d.timeline.x(0,4))+3,29)
+                QTest.mousePress(d.timeline,Qt.LeftButton,pos=anchor)
+                end = QPoint(round(d.timeline.x(0,7)),29)
+                QTest.mouseMove(d.timeline,end)
+                QTest.mouseRelease(d.timeline,Qt.LeftButton,pos=end)
+                self.assertEqual(d.intervals[1],('remove',4,7))
+                d.drop_time.click()
+                d.add_area.click()
+                d.area_action.setCurrentIndex(1)
+                d.set_crop(5,0,45,100)
+                d.canvas.repaint()
+                picture = d.canvas.image_rects[0]
+                handle = QPoint(round(picture.left()+5*picture.width()/200),round(picture.center().y()))
+                QTest.mousePress(d.canvas,Qt.LeftButton,pos=handle)
+                QTest.mouseRelease(d.canvas,Qt.LeftButton,pos=QPoint(round(picture.left()+4),handle.y()))
+                self.assertEqual(d.areas[1],('exclude',0,0,50,100))
+                self.assertIn('150 × 100',d.summary.text())
+                self.assertEqual(len(d.areas),2)
+                d.drop_area.click()
+                self.wait(lambda:d.requested==d.decoded)
+                d.play.click()
+                self.wait(lambda:d.ranges[0][2].value()>4)
+                self.assertTrue(d.timer.isActive())
+                self.assertIsNotNone(d.canvas.pictures[0])
+                d.play.click()
+                self.wait(lambda:d.requested==d.decoded)
+            finally:
+                d.reject()
+
+    def test_replay_numbered_steps_and_empty_canvas(self):
+        from ui.script_replay import ReplayTimeline,Comparison
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from collections import Counter
+        bar = ReplayTimeline()
+        bar.resize(600,41)
+        bar.end,bar.marks = 800,[5,6,7,770]
+        bar.setEnabled(True)
+        groups = bar.clusters()
+        self.assertEqual([g[2] for g in groups],['1–3','4'])
+        bar.step = 1
+        selected = []
+        bar.select.connect(selected.append)
+        QTest.mouseClick(bar,Qt.LeftButton,pos=groups[0][0].center().toPoint())
+        self.assertEqual(selected,[2])
+        view = Comparison()
+        view.resize(660,320)
+        view.data = Counter(),Counter(),(100,200),False
+        image = view.grab().toImage()
+        self.assertEqual(image.pixelColor(165,140).name(),'#000000')
+        self.assertEqual(image.pixelColor(12,140).name(),'#17212b')
+
+    def test_replay_source_and_comparison_gestures(self):
+        from PySide6.QtCore import Qt, QPoint, QPointF
+        from PySide6.QtGui import QWheelEvent, QImage
+        from PySide6.QtTest import QTest
+        from media.analysis_clock import source_video_fingerprint
+        from ui.script_dialog import show_script_dialog
+        from types import SimpleNamespace
+        from collections import Counter
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'source.png'
+            image = QImage(100,60,QImage.Format_RGB32)
+            image.fill(Qt.red)
+            self.assertTrue(image.save(str(path)))
+            dialog = show_script_dialog(self.w)
+            dialog.tabs.setCurrentIndex(1)
+            panel = dialog.replay
+            panel.model = SimpleNamespace(video=dict(width=100,height=60),fingerprint='mismatch',
+                position=0,steps=[],view=lambda _: (Counter(),Counter()))
+            panel.set_source(path)
+            self.assertFalse(panel.show_source.isChecked())
+            panel.model.fingerprint = source_video_fingerprint(path)
+            panel.set_source(path)
+            self.assertEqual(panel.source_path.text(),str(path))
+            self.wait(lambda: panel.pending is None)
+            canvas = panel.canvas
+            self.assertIsNotNone(canvas.image,panel.picture_status.text())
+            self.assertEqual(canvas.image.pixelColor(5,5),Qt.red)
+            panel.layout_mode.setCurrentIndex(1)
+            self.assertTrue(canvas.wipe)
+            center = canvas.rect().center()
+            QTest.mousePress(canvas,Qt.LeftButton,pos=center)
+            QTest.mouseMove(canvas,center+QPoint(30,0))
+            QTest.mouseRelease(canvas,Qt.LeftButton,pos=center+QPoint(30,0))
+            self.assertGreater(canvas.ratio,.5)
+            for linked in [True,False]:
+                panel.link.setChecked(linked)
+                QTest.mousePress(canvas,Qt.MiddleButton,pos=QPoint(50,50))
+                QTest.mouseMove(canvas,QPoint(70,60))
+                QTest.mouseRelease(canvas,Qt.MiddleButton,pos=QPoint(70,60))
+                self.assertEqual(canvas.pan[0]==canvas.pan[1],linked)
+                canvas.wheelEvent(QWheelEvent(QPointF(50,50),QPointF(50,50),QPoint(),QPoint(0,120),
+                    Qt.NoButton,Qt.ControlModifier,Qt.ScrollUpdate,False))
+                self.assertEqual(canvas.zoom[0]==canvas.zoom[1],linked)
+            panel.buttons.setEnabled(True)
+            panel.frame.setRange(1,20)
+            panel.frame.setValue(5)
+            canvas.wheelEvent(QWheelEvent(QPointF(50,50),QPointF(50,50),QPoint(),QPoint(0,120),
+                Qt.NoButton,Qt.NoModifier,Qt.ScrollUpdate,False))
+            self.assertEqual(panel.frame.value(),4)
+            dialog.activateWindow()
+            self.app.processEvents()
+            QTest.keyClick(canvas,Qt.Key_R)
+            self.assertTrue(panel.reverse.isChecked())
+            QTest.keyClick(canvas,Qt.Key_Space)
+            self.assertTrue(panel.timer.isActive())
+            panel.stop()
+            panel.reset_btn.click()
+            self.assertEqual(canvas.zoom,[1.,1.])
+            self.assertEqual(canvas.pan,[QPointF(),QPointF()])
+            self.assertEqual(canvas.ratio,.5)
+            panel.show_source.setChecked(False)
+            self.assertIsNone(canvas.image)
+            dialog.reject()
+
     def test_background_and_readonly(self):
         api = self.w.reviewer_api
         self.assertIn('script_btn', api.call('controls'))
@@ -420,6 +621,18 @@ class ScriptWindowTests(unittest.TestCase):
             d = install(w, ['--replay',str(package),'--replay-step','0'])
             self.wait(lambda: d.worker is None)
             self.assertIsNotNone(d.replay.model,d.status.text())
+            import shutil
+            if shutil.which('ffmpeg'):
+                movie = Path(folder)/'comparison.mp4'
+                d.replay.export_comparison(movie)
+                self.assertIsNotNone(d.worker,d.status.text())
+                d.reject()
+                self.wait(lambda: d.worker is None)
+                self.assertFalse(movie.exists())
+                d.replay.export_comparison(movie)
+                self.wait(lambda: d.worker is None)
+                self.assertTrue(movie.is_file(),d.status.text())
+                self.assertIn('href=',d.status.text())
             d.reject()
             with zipfile.ZipFile(package, 'a') as z:
                 z.writestr('other/manifest.json', '{}')

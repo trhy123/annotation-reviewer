@@ -123,15 +123,21 @@ class ClassSelectionReviewTests(unittest.TestCase):
             path=Path(folder)/'settings.ini';path.write_text(CUSTOM,encoding='utf-8')
             with settings_fixtures.SettingsRoundtripTests.window(self,path) as w:
                 editor=w.class_catalog_editor
-                self.assertEqual(editor.table.rowCount(),3)
+                self.assertEqual(editor.table.rowCount(),4)
                 self.assertEqual(editor.table.item(1,1).text(),'wasp')
                 editor.edit.click();editor.add.click()
+                from PySide6.QtGui import QColor
+                self.assertEqual(editor.table.cellWidget(3,1).property('classColor'),'#ffffff')
+                with patch('ui.class_catalog.QColorDialog.getColor', return_value=QColor('#3456ab')):
+                    editor.table.cellWidget(3,1).click()
                 column=editor.table.columnCount()-1
                 editor.table.setItem(0,column,QTableWidgetItem('11'))
                 editor.table.setItem(1,column,QTableWidgetItem('gnat'))
                 editor.edit.click()
                 self.assertEqual(load_class_catalog(path)[0],{2:'ant',5:'wasp',8:'fly',11:'gnat'})
                 self.assertEqual(w.id_class_groups[1][1],('wasp','fly'))
+                self.assertEqual(w.settings.value('class_colors/wasp'),'#3456ab')
+                self.assertEqual(w.current_overlay_style(playing=True).class_colors['wasp'],(52,86,171))
                 self.assertIn('gnat',w.ids_tables)
                 for combo in (w.class_combo,w.tracking_controller.panel.class_name):
                     self.assertEqual([combo.itemText(i) for i in range(combo.count())],['ant','wasp','fly','gnat'])
@@ -152,14 +158,14 @@ class ClassSelectionReviewTests(unittest.TestCase):
                 else:
                     with ResultStore(source) as store:store.save(rows)
                 with settings_fixtures.SettingsRoundtripTests.window(self,path) as w:
-                    with patch('ui.operations.file.QMessageBox.question',return_value=answer) as asked, \
+                    with patch('ui.reviewer_controls.review_question',return_value=answer) as asked, \
                             patch('ui.operations.file.QMessageBox.critical') as failed:
                         w.load_annotation(source,metadata_override={},auto_open_video=False)
                     failed.assert_not_called();asked.assert_called_once()
                     self.assertEqual(list(w.session.working_df['class']),['gnat'])
                     self.assertEqual('gnat' in w.class_names,answer==QMessageBox.Yes)
                     if answer==QMessageBox.Yes:
-                        with patch('ui.operations.file.QMessageBox.question') as asked:
+                        with patch('ui.reviewer_controls.review_question') as asked:
                             w.load_annotation(source,metadata_override={},auto_open_video=False)
                         asked.assert_not_called()
 

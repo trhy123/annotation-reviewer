@@ -37,7 +37,8 @@ def vfr(tmp_path):
     return source
 
 
-def test_full_export_sources_keep_pts_last_duration_and_audio(vfr, tmp_path):
+@pytest.mark.parametrize('loudness',[None, dict(target=-19,range=6,peak=-1.5)])
+def test_full_export_sources_keep_pts_last_duration_and_audio(vfr, tmp_path, loudness):
     pytest.importorskip('av')
     from rendering.reviewer_render import export_annotated_video
 
@@ -46,7 +47,7 @@ def test_full_export_sources_keep_pts_last_duration_and_audio(vfr, tmp_path):
     expected = make_export_clock(shutil.which('ffmpeg'), vfr, ranges, 12, mode='source',
                                  fps=25, speed=1.25, keep_audio=True)
     export_annotated_video(vfr, pd.DataFrame(columns=['frame']), dict(width=64, height=48, fps=25),
-        output, frame_ranges=ranges, playback_speed=1.25, time_policy='source', keep_audio=True,
+        output, frame_ranges=ranges, playback_speed=1.25, time_policy='source', keep_audio=True, loudness=loudness,
         preset='ultrafast', display_options={'overlay_export_backend': 'Qt raster'})
     data = _probe(output)
     assert [stream['codec_type'] for stream in data['streams']] == ['video', 'audio']
@@ -56,6 +57,13 @@ def test_full_export_sources_keep_pts_last_duration_and_audio(vfr, tmp_path):
     assert abs(float(data['streams'][0]['duration']) - float(data['streams'][1]['duration'])) < .025
     sidecar = json.loads(output.with_suffix('.timing.json').read_text(encoding='utf-8'))
     assert sidecar['video_sha256'] == hashlib.sha256(output.read_bytes()).hexdigest()
+    assert sidecar.get('audio_normalization') == loudness
+    if loudness:
+        chain = expected.audio_args(vfr,loudness)
+        filters = chain[chain.index('-filter_complex')+1]
+        assert filters.index('concat=') < filters.index('loudnorm=I=-19:LRA=6:TP=-1.5,aresample=48000')
+        assert subprocess.check_output(['ffprobe','-v','error','-select_streams','a:0','-show_entries',
+            'stream=sample_rate','-of','csv=p=0',str(output)]).strip()==b'48000'
     assert [row['source_frame'] for row in sidecar['frames']] == [2, 3, 4, 9, 10, 11, 12]
 
 
@@ -148,7 +156,8 @@ def test_interlaced_picture_uses_picture_duration_and_preserves_the_first_field(
     from media import export_clock
     from rendering.export_annotations import deinterlace_source_picture
 
-    def probe(*args):
+    def probe(*args, cancel=None):
+        assert cancel is None
         return dict(streams=[dict(time_base='1/90000', r_frame_rate='50/1')],
                     frames=[dict(best_effort_timestamp=3600*i, duration=1800,
                                  interlaced_frame=1, top_field_first=1) for i in range(6)])
@@ -162,6 +171,27 @@ def test_interlaced_picture_uses_picture_duration_and_preserves_the_first_field(
     image[0::2] = np.array([10, 30, 50], dtype=np.uint8)[:, None, None]
     frame = deinterlace_source_picture(image, 0)
     assert tuple(frame[:, 0, 0]) == (10, 20, 30, 40, 50, 50)
+
+
+def test_normalized_segments_keep_sample_duration_after_speed_change(tmp_path):
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
+        pytest.skip('Local FFmpeg and ffprobe are required')
+    # More than 3 seconds triggers the streaming path in loudnorm.
+    source = tmp_path/'source.mp4'
+    output = tmp_path/'normalized.mp4'
+    subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=s=64x48:r=30:d=6',
+                    '-f','lavfi','-i','sine=sample_rate=48000:d=6','-c:v','libx264',
+                    '-c:a','aac',str(source)],check=True)
+    clock = make_export_clock(shutil.which('ffmpeg'),source,[(1,66),(91,156)],180,
+                              mode='source',fps=30,speed=1.25,keep_audio=True)
+    audio = clock.audio_args(source,dict(target=-24,range=7,peak=-1))
+    subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=s=64x48:r=25:d=3.52',
+                    *audio,'-c:v','libx264',str(output)],check=True)
+    streams = _probe(output)['streams']
+    assert len(streams)==2
+    assert abs(float(streams[0]['duration'])-float(streams[1]['duration'])) < .025
+    with pytest.raises(ValueError):
+        clock.audio_args(source,dict(target=0,range=7,peak=-1))
 
 
 def test_export_dialog_shares_speed_and_sound_and_links_fps_until_speed_edit(tmp_path):
@@ -205,7 +235,12 @@ def test_export_dialog_shares_speed_and_sound_and_links_fps_until_speed_edit(tmp
     assert main.speed_combo.currentText() == previous_speed
     main.speed_combo.setCurrentText('1.5')
     assert dlg.output_fps.value() == pytest.approx(37.5)
+    assert not dlg.normalize_audio.isEnabled()
     dlg.export_audio.setChecked(True)
+    assert not dlg.levels.isEnabled()
+    dlg.normalize_audio.setChecked(True)
+    assert dlg.levels.isEnabled()
+    assert dlg.values()['loudness']==dict(target=-24, range=7, peak=-1)
     assert not main.preview_audio_check.isChecked()
     main.preview_audio_check.setChecked(True)
     main.preview_audio_check.setChecked(False)

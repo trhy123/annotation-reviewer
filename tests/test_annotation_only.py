@@ -19,6 +19,96 @@ from ui.window import MainWindow
 
 
 class AnnotationOnlyTests(unittest.TestCase):
+    def test_save_video_metadata_without_detections(self):
+        window_support.SettingsRoundtripTests.setUpClass()
+        for kind in ('camera', 'roi', 'scale', 'event', 'marker'):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                video, project = root / 'clip.avi', root / 'metadata.sqlite'
+                writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*'MJPG'), 25, (160, 120))
+                self.assertTrue(writer.isOpened())
+                for _ in range(8):
+                    writer.write(np.zeros((120, 160, 3), np.uint8))
+                writer.release()
+                with patch('test_settings_roundtrip.MainWindow', side_effect=lambda: MainWindow(raster_only=True)), \
+                        patch('ui.window.DEFAULT_RECOVERY_DIR', root / 'recovery'), \
+                        patch.object(MainWindow, 'schedule_recovery_snapshot'), \
+                        window_support.SettingsRoundtripTests().window(root / 'settings.ini') as window, \
+                        patch.object(window, 'edit_confirmation_required', return_value=False), \
+                        patch.object(window, 'prompt_update_boutlist_fields'), \
+                        patch('ui.operations.file.QMessageBox.warning') as warning, \
+                        patch('ui.operations.file.QMessageBox.critical') as failed, \
+                        patch('ui.operations.file.QMessageBox.information'), \
+                        patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(project), '')):
+                    window.verify_before_save_check.setChecked(False)
+                    window.load_video(video, auto_open_csv=False)
+                    deadline = time.monotonic() + 8
+                    while window.video_index_pending() and time.monotonic() < deadline:
+                        QTest.qWait(10)
+                    self.assertFalse(window.video_index_pending())
+                    window.refresh_pending_project_state()
+                    self.assertFalse(window.session.dirty)
+                    if kind == 'camera':
+                        window.camera_motion_enable_check.setChecked(True)
+                        window.set_camera_motion_anchor_at(42, 35)
+                    elif kind == 'roi':
+                        window.region_panel.modify('draw', [dict(type='rectangle', op='include',
+                                                                center=[80, 60], size=[50, 40])])
+                    elif kind == 'scale':
+                        window.session.scale_calibration = 12.0
+                        window.session.mark_metadata_dirty()
+                        window.update_window_title()
+                    elif kind == 'event':
+                        window.commit_info_events([dict(type='freeze', start=1, end=4)], note='Event')
+                    else:
+                        window.apply_marker_value({'key': 'capture_frame', 'kind': 'frame'}, 4)
+                    self.assertTrue(window.session.working_df.empty)
+                    self.assertTrue(window.session.dirty, kind)
+                    def save_and_reopen(save):
+                        save()
+                        deadline = time.monotonic() + 10
+                        while window.annotation_save_thread is not None and time.monotonic() < deadline:
+                            QTest.qWait(10)
+                        self.assertIsNone(window.annotation_save_thread)
+                        self.assertFalse(failed.called, failed.call_args)
+                        self.assertFalse(warning.called, warning.call_args)
+                        self.assertTrue(project.is_file())
+                        session = V5AnnotationSession()
+                        session.load_annotation(project)
+                        self.assertTrue(session.working_df.empty)
+                        return session
+
+                    session = save_and_reopen(window.save_annotations_as)
+                    if kind == 'camera':
+                        self.assertEqual(session.metadata['camera_anchor_keyframes']['keyframes']['1'][0], [42, 35])
+                        self.assertFalse(window.session.dirty)
+                        previous = window.camera_review_options()
+                        options = dict(roi='10, 10, 150, 110', sigma='2', limit='2', reference_frame='1')
+                        with patch.object(window, 'scale_review_options', return_value=options):
+                            window.edit_camera_review()
+                        self.assertTrue(window.session.dirty)
+                        self.assertEqual(window.camera_review_options()['observation_sigma_px'], 2)
+                        window.undo()
+                        self.assertEqual(window.camera_review_options(), previous)
+                        self.assertFalse(window.session.dirty)
+                        window.redo()
+                        self.assertEqual(window.camera_review_options()['observation_sigma_px'], 2)
+                        self.assertTrue(window.session.dirty)
+                        updated = save_and_reopen(window.save_current_annotations)
+                        camera = updated.metadata['camera_anchor_keyframes']
+                        self.assertEqual(camera['review']['observation_sigma_px'], 2)
+                        self.assertEqual(camera['review']['roi_px'][2], [150, 110])
+                        self.assertEqual(camera['keyframes']['1'][0], [42, 35])
+                        self.assertFalse(window.session.dirty)
+                    elif kind == 'roi':
+                        self.assertEqual(session.metadata['inference_roi']['shapes'][0]['center'], [80, 60])
+                    elif kind == 'scale':
+                        self.assertEqual(session.scale_calibration, 12.)
+                    elif kind == 'event':
+                        self.assertEqual(session.working_info_events[0]['end'], 4)
+                    else:
+                        self.assertEqual(session.working_capture_frame, 4)
+
     def test_first_change_position_displays_and_replays(self):
         window_support.SettingsRoundtripTests.setUpClass()
         with tempfile.TemporaryDirectory() as folder:

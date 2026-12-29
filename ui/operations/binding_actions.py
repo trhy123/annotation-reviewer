@@ -1184,11 +1184,16 @@ class OperationsBinding_ActionsMixin:
         )
         return answer == QMessageBox.StandardButton.Yes
 
+    @staticmethod
+    def _has_confirmed_binding(segments) -> bool:
+        return any(str(segment.get("review_state", "")).startswith("Confirmed") for segment in segments)
+
     def update_match_position_controls_from_binding_selection(self) -> None:
         if not hasattr(self, "match_position_source_combo"):
             return
         segments = self.selected_binding_segments()
-        enabled = bool(segments)
+        confirmed = self._has_confirmed_binding(segments)
+        enabled = bool(segments) and not confirmed
         for widget in [self.match_position_source_combo, self.match_transition_frames_spin]:
             widget.setEnabled(enabled)
         if not segments:
@@ -1197,16 +1202,18 @@ class OperationsBinding_ActionsMixin:
         transitions: set[int] = set()
         for segment in segments:
             for frame in segment.get("frames", []):
-                override = self.manual_match_overrides.get((str(segment.get("manual_track_name", "")), int(frame)), {})
+                override = {} if confirmed else self.manual_match_overrides.get((str(segment.get("manual_track_name", "")), int(frame)), {})
                 policies.add(str(override.get("position_source_policy", segment.get("position_source_policy", "auto"))).strip().lower() or "auto")
                 transitions.add(max(0, safe_int(override.get("transition_frames", segment.get("transition_frames", 3)), 3) or 0))
         policy = next(iter(policies)) if len(policies) == 1 else "auto"
         self._updating_match_position_controls = True
         try:
             index = self.match_position_source_combo.findData(policy)
-            self.match_position_source_combo.setCurrentIndex(index if index >= 0 else 0)
+            self.match_position_source_combo.setCurrentIndex(-1 if confirmed and len(policies) > 1 else max(0, index))
             if len(transitions) == 1:
                 self.match_transition_frames_spin.setValue(next(iter(transitions)))
+            elif confirmed:
+                self.match_transition_frames_spin.clear()
         finally:
             self._updating_match_position_controls = False
 
@@ -1214,7 +1221,7 @@ class OperationsBinding_ActionsMixin:
         if self._updating_match_position_controls:
             return
         segments = self.selected_binding_segments()
-        if not segments:
+        if not segments or self._has_confirmed_binding(segments):
             return
         policy = str(self.match_position_source_combo.currentData() or "auto").strip().lower()
         transition_frames = max(0, int(self.match_transition_frames_spin.value()))

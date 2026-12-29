@@ -893,6 +893,18 @@ class ReviewerInputStateTests(unittest.TestCase):
             [2, 10, 20],
         )
 
+    def test_information_event_same_frame_end_releases_point(self) -> None:
+        self.window.session.working_info_events = []
+        for frame in (1, 2):
+            self.window.current_frame = frame
+            self.window.set_selected_info_event_boundary("start")
+            self.window.set_selected_info_event_boundary("end")
+            self.assertEqual(self.window.selected_info_event_columns(), [])
+        self.assertEqual(
+            [(e["start"], e["end"]) for e in self.window.normalized_info_events()],
+            [(1, 1), (2, 2)],
+        )
+
     def test_information_event_start_stays_selected_until_end_is_set(self) -> None:
         self.window.session.working_info_events = []
         self.window.current_frame = 1
@@ -1246,6 +1258,26 @@ class ReviewerInputStateTests(unittest.TestCase):
             int(self.window.manual_track_edit_mask(track, [(10, 10)]).sum()),
             1,
         )
+
+    def test_confirmed_binding_displays_committed_policy_and_requires_unbind(self) -> None:
+        w = self.window
+        segment = dict(manual_track_name="hornet", frames=[291], review_state="Confirmed",
+                       position_source_policy="detected", transition_frames=3)
+        w.manual_match_overrides[("hornet", 291)] = dict(position_source_policy="manual", transition_frames=2)
+        with patch.object(w, "selected_binding_segments", return_value=[segment]):
+            w.update_match_position_controls_from_binding_selection()
+            self.assertFalse(w.match_position_source_combo.isEnabled())
+            self.assertFalse(w.match_transition_frames_spin.isEnabled())
+            self.assertEqual(w.match_position_source_combo.currentData(), "auto")
+            self.assertEqual(w.match_transition_frames_spin.value(), 3)
+            with patch.object(w, "push_manual_undo") as undo:
+                w.apply_match_position_policy()
+                undo.assert_not_called()
+            segment["review_state"] = ""
+            w.update_match_position_controls_from_binding_selection()
+            self.assertTrue(w.match_position_source_combo.isEnabled())
+            self.assertEqual(w.match_position_source_combo.currentData(), "manual")
+            self.assertEqual(w.match_transition_frames_spin.value(), 2)
 
     def test_binding_manual_track_comes_from_finalize_combo(self) -> None:
         self.window.match_finalize_track_combo.blockSignals(True)

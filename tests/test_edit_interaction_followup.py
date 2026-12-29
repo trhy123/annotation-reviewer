@@ -903,6 +903,59 @@ class EditInteractionFollowupTests(unittest.TestCase):
         self.assertEqual(w.slider.extra_bands[0][0], [(20, 20)])
 
 
+    def test_over_time_merge_many_ids_keeps_last_source_and_only_fills_bounded_gap(self):
+        w = self.w
+        rows = [dict(frame=f, track_id=10000+f, x=float(f), y=20., w=8., h=6.,
+                     analysis_keep=1, **{'class': 'bee'}) for f in range(1, 604) if f != 601]
+        rows.append(dict(rows[-1], track_id=10001, y=80., frame=605))
+        w.session.base_df = pd.DataFrame(rows)
+        w.session.rebuild()
+        w.all_ids_check.setChecked(True)
+        w.all_frames_check.setChecked(False)
+        w.range_edit.setText('1-603')
+        w.choose_range_over_time_check.setChecked(True)
+        w.choose_range_mode_combo.setCurrentIndex(w.choose_range_mode_combo.findData('center'))
+        with patch.object(w, 'show_frame'), patch.object(w, 'update_slider_marks'):
+            w.start_box_range_select()
+            w.select_boxes_in_video_rect(dict(x=310, y=20, w=620, h=30))
+            w.start_id_pair_select()
+        self.assertEqual(len(w.parse_id_text(w.merge_source_edit.text())), 601)
+        w.id_interpolate_between_check.setChecked(True)
+        with patch.object(w, 'confirm_partial_merge', return_value='apply') as confirm, \
+                patch.object(w, 'prepare_for_annotation_edit', return_value=True), \
+                patch.object(w, 'after_model_changed'):
+            w.command_merge()
+        self.assertEqual(confirm.call_args.args[0].count('1-600, 602-603'), 1)
+        target = w.session.track_rows(10001, kept_only=True).set_index('frame')
+        # Interpolate between also joins the last transferred fragment to
+        # the existing target at 605, even outside the selected source range.
+        self.assertEqual(sorted(target.index), list(range(1, 606)))
+        self.assertEqual(target.loc[604, 'y'], 50.)
+        self.assertEqual(target.loc[[600, 601, 602, 603], 'x'].tolist(), [600., 601., 602., 603.])
+        self.assertEqual(target.loc[605, 'y'], 80.)
+        self.assertEqual(len(w.session.working_df), len(target))
+
+    def test_select_many_merge_sources_preserves_complete_ids_and_ranges(self):
+        w = self.w
+        ids = set(range(10000, 36000, 2))
+        w.selected_track_ids = ids
+        w.active_track_id = min(ids)
+        w.merge_target_edit.clear()
+        # The default QLineEdit limit truncates this selection in the middle of an ID.
+        text = ', '.join(map(str, sorted(ids)))
+        self.assertGreater(len(text), 32767)
+        for field in (w.merge_source_edit, w.id_edit, w.range_edit):
+            field.setText(text)
+            self.assertEqual(len(field.text()), len(text))
+            field.clear()
+        changes = []
+        w.merge_source_edit.textChanged.connect(changes.append)
+        with patch.object(w, 'update_slider_marks'):
+            w.start_id_pair_select()
+        self.assertEqual(int(w.merge_target_edit.text()), min(ids))
+        self.assertEqual(w.parse_id_text(w.merge_source_edit.text()), ids - {min(ids)})
+        self.assertEqual(len(changes), 1)
+
     def test_merge_m_adds_n_removes_and_marks_update_immediately(self):
         w=self.w
         with patch.object(w,'refresh_display'),patch.object(w,'show_frame'):

@@ -13,16 +13,44 @@ import subprocess
 TIME_BASE = Fraction(1, 1_000_000)
 
 
-def _probe(executable, source, selector, entries, *options, timeout=None):
+def run_media(command, *, cancel=None, **options):
+    if cancel is None:
+        return subprocess.run(command, **options)
+    from concurrent.futures import CancelledError
+    if cancel():
+        raise CancelledError()
+    options.pop('capture_output')
+    deadline = options.pop('timeout', None)
+    if deadline is not None:
+        import time
+        deadline += time.monotonic()
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options) as proc:
+        try:
+            while True:
+                if cancel():
+                    raise CancelledError()
+                try:
+                    out, err = proc.communicate(timeout=.15)
+                    return subprocess.CompletedProcess(command, proc.returncode, out, err)
+                except subprocess.TimeoutExpired:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise
+        except BaseException:
+            proc.kill()
+            proc.communicate()
+            raise
+
+
+def _probe(executable, source, selector, entries, *options, timeout=None, cancel=None):
     ffmpeg = Path(executable)
     sibling = ffmpeg.with_name('ffprobe' + ffmpeg.suffix)
     ffprobe = str(sibling) if sibling.is_file() else shutil.which('ffprobe')
     if ffprobe is None:
         raise RuntimeError('Source timing requires ffprobe from FFmpeg.')
     flags = {'creationflags': subprocess.CREATE_NO_WINDOW} if hasattr(subprocess, 'CREATE_NO_WINDOW') else {}
-    result = subprocess.run([ffprobe, '-v', 'error', '-select_streams', selector, *options,
+    result = run_media([ffprobe, '-v', 'error', '-select_streams', selector, *options,
                              '-show_entries', entries, '-of', 'json', str(source)],
-                            capture_output=True, encoding='utf-8', timeout=timeout, **flags)
+                            capture_output=True, encoding='utf-8', timeout=timeout, cancel=cancel, **flags)
     if result.returncode:
         raise RuntimeError(f'Could not read the source timeline: {result.stderr.strip()}')
     return json.loads(result.stdout)
@@ -50,7 +78,7 @@ class ExportClock:
                     frames=[dict(source_frame=fid, source_pts=original, output_pts=pts, duration=duration)
                             for fid, original, pts, duration in self.frames])
 
-    def audio_args(self, source):
+    def audio_args(self, source, loudness=None):
         if self.audio is None:
             return ['-map', '0:v:0', '-an']
         audio_time_base = Fraction(self.audio['time_base'])
@@ -99,6 +127,15 @@ class ExportClock:
             duration = sum(frame[3] for frame in self.frames) * TIME_BASE
             filters.append(f'{mix}apad,atrim=duration={float(duration):.9f}[timed_sound]')
             mix = '[timed_sound]'
+        if loudness is not None:
+            target, spread, peak = (float(loudness[key]) for key in ('target','range','peak'))
+            if not (-70 <= target <= -5 and 1 <= spread <= 50 and -9 <= peak <= 0):
+                raise ValueError('Invalid loudness settings.')
+            # loudnorm may return uneven packet timestamps. Trim decoded samples, not those timestamps.
+            samples = round(sum(frame[3] for frame in self.frames) * TIME_BASE * rate)
+            filters.append(f'{mix}loudnorm=I={target:g}:LRA={spread:g}:TP={peak:g},'
+                           f'aresample={rate},apad,atrim=end_sample={samples},asetpts=N/SR/TB[normalized]')
+            mix = '[normalized]'
         audio_input = ['-i', str(source)] if real_cuts else []
         return [*audio_input, '-filter_complex', ';'.join(filters), '-map', '0:v:0', '-map', mix, '-c:a', 'aac']
 
@@ -139,10 +176,10 @@ def decoded_picture_rate(pts, fallback):
     return fallback if math.isfinite(fallback) and fallback > 0 else 25.
 
 
-def _probe_source_pictures(executable, source):
+def _probe_source_pictures(executable, source, cancel=None):
     data = _probe(executable, source, 'v:0',
                   'stream=time_base:frame=best_effort_timestamp,duration,pkt_duration,interlaced_frame,top_field_first',
-                  '-show_streams', '-show_frames')
+                  '-show_streams', '-show_frames', cancel=cancel)
     records = data.get('frames', [])
     if not records or any('best_effort_timestamp' not in frame for frame in records):
         raise ValueError('The source does not have a complete decoded picture timeline.')
@@ -168,9 +205,9 @@ def _probe_source_pictures(executable, source):
     return base, [*source_pts, source_pts[-1] + last_duration], fields
 
 
-def probe_source_timing(executable, source):
+def probe_source_timing(executable, source, cancel=None):
     """Read exact tick boundaries including the final displayed picture."""
-    base, edges, _ = _probe_source_pictures(executable, source)
+    base, edges, _ = _probe_source_pictures(executable, source, cancel)
     return base, edges
 
 

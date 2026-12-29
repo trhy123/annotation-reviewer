@@ -6,7 +6,7 @@ from PySide6.QtCore import QSettings, QSignalBlocker, Signal, Qt
 from ui.widgets import QCheckBox
 from ui.widgets import QDialog
 from ui.widgets import QDialogButtonBox
-from PySide6.QtWidgets import QFormLayout
+from PySide6.QtWidgets import QDoubleSpinBox, QFormLayout
 from PySide6.QtWidgets import QHBoxLayout
 from ui.widgets import QLabel
 from PySide6.QtWidgets import QMessageBox
@@ -272,7 +272,7 @@ class ExportSettingsDialog(QDialog):
         self.scan_mode.model().item(1).setEnabled(have_video)
         if have_video and settings.value('export/scan_mode', 'progressive') == 'source':
             self.scan_mode.setCurrentIndex(1)
-        self.export_audio = QCheckBox(tr('Keep source audio'))
+        self.export_audio = QCheckBox(tr('Audio'))
         preview_audio = getattr(parent, 'preview_audio_check', None)
         self.export_audio.setEnabled(have_video)
         if preview_audio is not None:
@@ -301,7 +301,34 @@ class ExportSettingsDialog(QDialog):
         form.addRow(QLabel(tr('Output FPS')), self.output_fps)
         form.addRow(self.clock_hint)
         form.addRow(QLabel(tr('Output scan')), self.scan_mode)
-        form.addRow(self.export_audio)
+        audio_row = QHBoxLayout()
+        audio_row.addWidget(self.export_audio)
+        self.normalize_audio = QCheckBox(tr('Normalize loudness'))
+        self.normalize_audio.setChecked(settings.value('export/normalize_audio', False, type=bool))
+        audio_row.addWidget(self.normalize_audio)
+        audio_row.addStretch()
+        form.addRow(audio_row)
+        levels = QHBoxLayout()
+        self.audio_levels = {}
+        for name, title, unit, low, high, default in (
+                ('target','Target:', 'LUFS', -70, -5, -24),
+                ('range','Range:', 'LU', 1, 50, 7),
+                ('peak','True peak:', 'dBTP', -9, 0, -1)):
+            level = QDoubleSpinBox()
+            level.setDecimals(1)
+            level.setRange(low,high)
+            level.setSuffix(' '+unit)
+            level.setValue(settings.value('export/loudness_'+name, default, type=float))
+            self.audio_levels[name] = level
+            levels.addWidget(QLabel(tr(title)))
+            levels.addWidget(level)
+        self.levels = QWidget()
+        levels.setContentsMargins(0,0,0,0)
+        self.levels.setLayout(levels)
+        form.addRow(self.levels)
+        self.export_audio.toggled.connect(self.update_audio_controls)
+        self.normalize_audio.toggled.connect(self.update_audio_controls)
+        self.update_audio_controls()
         self.export_clock_changed()
         layout.addLayout(form)
         self.buttons = QDialogButtonBox()
@@ -401,6 +428,10 @@ class ExportSettingsDialog(QDialog):
         self.preset_combo.setCurrentText(old if old in choices else (choices[0] if choices else ""))
         self.preset_combo.blockSignals(False)
 
+    def update_audio_controls(self):
+        self.normalize_audio.setEnabled(self.export_audio.isEnabled() and self.export_audio.isChecked())
+        self.levels.setEnabled(self.normalize_audio.isEnabled() and self.normalize_audio.isChecked())
+
     def analysis_range_text(self):
         owner = self.parent()
         if owner is not None and hasattr(owner, 'analysis_export_range_text'):
@@ -421,6 +452,8 @@ class ExportSettingsDialog(QDialog):
             "export_speed_fixed": self.speed_fixed,
             "scan_mode": self.scan_mode.currentData(),
             "keep_audio": self.export_audio.isEnabled() and self.export_audio.isChecked(),
+            "normalize_audio": self.normalize_audio.isChecked(),
+            "loudness": {name:field.value() for name,field in self.audio_levels.items()},
             "range_text": self._custom_range_text if self.range_start_end_check.isChecked() else self.range_edit.text().strip(),
             "range_start_end": int(self.range_start_end_check.isChecked()),
             "frame_rect": tuple(field.value() for field in self.crop_fields),

@@ -251,6 +251,13 @@ class PoseGuiTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        ini = Path(directory.name) / "settings.ini"
+        for module in ("app.config", "ui.window"):
+            setting = patch(module + ".SETTINGS_INI_PATH", ini)
+            setting.start()
+            self.addCleanup(setting.stop)
         self.window = MainWindow()
         from tracking_test_support import accept_tracking_setup
         accept_tracking_setup(self)
@@ -269,15 +276,20 @@ class PoseGuiTests(unittest.TestCase):
         self.app.processEvents()
 
     def test_opt_in_ranges_are_not_clamped_to_score_range_and_changes_pause(self):
-        self.assertEqual(self.window.tracking_settings().rotation_range, 90.)
-        self.assertTrue(self.panel.rotation_search.isChecked())
+        self.assertEqual(self.window.tracking_settings().rotation_range, 0.)
+        self.assertFalse(self.panel.rotation_search.isChecked())
+        self.assertFalse(self.panel.scale_search.isChecked())
         self.assertEqual(self.window.tracking_settings().scale_range, 0.)
         self.ctrl.running = True
-        self.panel.rotation_search.setChecked(False)
-        self.assertFalse(self.ctrl.running)
         self.panel.rotation_search.setChecked(True)
+        self.assertFalse(self.ctrl.running)
+        self.assertEqual(self.window.tracking_settings().rotation_range, 90.)
+        self.assertEqual(int(self.window.settings.value("tracking/rotation_search")), 1)
         self.panel.rotation_range.setValue(180)
+        self.ctrl.running = True
         self.panel.scale_search.setChecked(True)
+        self.assertFalse(self.ctrl.running)
+        self.assertEqual(int(self.window.settings.value("tracking/scale_search")), 1)
         self.panel.scale_range.setValue(75)
         settings = self.window.tracking_settings()
         self.assertEqual((settings.rotation_range, settings.scale_range), (180, .75))

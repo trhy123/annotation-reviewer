@@ -10,6 +10,7 @@ from core.reviewer_core import parse_frame_ranges, ranges_to_text
 from core.script_bundle import DEFAULT_OUTPUTS
 from ui.help_text import install_dialog_help
 from ui.script_replay import ReplayPanel, admission_text
+from ui.path_links import FilePath, FileReceipt
 from ui.widgets import QCheckBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton
 
 
@@ -67,9 +68,13 @@ def show_script_dialog(window):
 
 class ScriptDialog(QDialog):
     def __init__(self, window):
-        super().__init__(window)
+        super().__init__(None, Qt.Window | Qt.WindowTitleHint | Qt.WindowSystemMenuHint |
+                         Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
+        if hasattr(window,'windowIcon'):
+            self.setWindowIcon(window.windowIcon())
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(tr('Export reproducible analysis'))
+        self.main = window
         self.worker = None
         session = window.session
         project = session.last_saved_path or session.annotation_path or session.video_path or Path.home() / 'annotations'
@@ -86,9 +91,9 @@ class ScriptDialog(QDialog):
         self.options = QFormLayout()
         layout.addLayout(self.options)
         line = QHBoxLayout()
-        self.destination = QLineEdit(str(suggested_folder(dest.with_name(dest.stem + '_script.zip'))))
+        self.destination = FilePath(str(suggested_folder(dest.with_name(dest.stem + '_script.zip'))))
         line.addWidget(self.destination)
-        browse = QPushButton(tr('Browse'))
+        self.browse_destination = browse = QPushButton(tr('Browse'))
         browse.clicked.connect(self._browse)
         line.addWidget(browse)
         self.options.addRow(QLabel(tr('New ZIP or folder:')), line)
@@ -145,7 +150,7 @@ class ScriptDialog(QDialog):
         self.include_recipe = QCheckBox(tr('Include current inference settings and model fingerprint'))
         layout.addWidget(self.include_recipe)
         layout = outer
-        self.status = QLabel(tr('Current Scale, Camera and timing settings are included. The original video stays here.'))
+        self.status = FileReceipt(tr('Current Scale, Camera and timing settings are included. The original video stays here.'))
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -176,7 +181,7 @@ class ScriptDialog(QDialog):
     def _refresh_export(self):
         if self.worker:
             return
-        session = self.parent().session
+        session = self.main.session
         project = session.last_saved_path or session.annotation_path or session.video_path or Path.home() / 'annotations'
         if session is not self._session or project != self._project:
             self._session, self._project = session, project
@@ -185,7 +190,7 @@ class ScriptDialog(QDialog):
             self.ranges.setText(ranges_to_text(session.analysis_ranges() or [(1, session.max_frame)]))
             self.ids.clear()
             self.classes.clear()
-        self.choose_selected.setEnabled(bool(self.parent().selected_track_ids))
+        self.choose_selected.setEnabled(bool(self.main.selected_track_ids))
         enabled = not session.working_df.empty
         self.form.setEnabled(enabled)
         self.export_btn.setEnabled(enabled)
@@ -221,7 +226,7 @@ class ScriptDialog(QDialog):
     def _start(self):
         if self.worker is not None:
             return
-        if self.parent().session is not self._session or self.parent().session.working_df.empty:
+        if self.main.session is not self._session or self.main.session.working_df.empty:
             self._refresh_export()
             return
         def items(text):
@@ -230,7 +235,7 @@ class ScriptDialog(QDialog):
             path = Path(self.destination.text().strip()).expanduser()
             if not path.is_absolute() or path.exists():
                 raise ValueError(tr('Choose a new ZIP or folder with an absolute path.'))
-            w = self.parent()
+            w = self.main
             text = self.ranges.text().strip()
             if not re.fullmatch(r'\d+(?:\s*-\s*\d+)?(?:\s*[,，]\s*\d+(?:\s*-\s*\d+)?)*', text) or any(
                     not 1 <= int(n) <= w.session.max_frame for n in re.findall(r'\d+', text)):
@@ -258,19 +263,19 @@ class ScriptDialog(QDialog):
         self._busy(True)
         self.status.setText(tr('Preparing the analysis package…'))
         from ui.reviewer_workflows import job_start
-        self.worker.task = job_start(self.parent(), 'script', self.worker.requestInterruption, path)
+        self.worker.task = job_start(self.main, 'script', self.worker.requestInterruption, path)
         self.worker.start()
 
     def _busy(self, busy):
         self.tabs.setEnabled(not busy)
-        self.export_btn.setEnabled(not busy and not self.parent().session.working_df.empty)
+        self.export_btn.setEnabled(not busy and not self.main.session.working_df.empty)
         self.cancel_btn.setText(tr('Cancel') if busy or not self.tabs.currentIndex() else tr('Close'))
 
     def _done(self):
         job, self.worker = self.worker, None
         self._busy(False)
         from ui.reviewer_workflows import job_end
-        job_end(self.parent(), job.task, 'cancelled' if job.cancelled else 'failed' if job.error else 'completed', job.error)
+        job_end(self.main, job.task, 'cancelled' if job.cancelled else 'failed' if job.error else 'completed', job.error)
         job.deleteLater()
         if job.cancelled:
             self.status.setText(tr('Export cancelled.'))
@@ -306,7 +311,7 @@ class ScriptDialog(QDialog):
                         else:
                             message += '\n' + tr('Compared with current annotations: {missing} missing, {extra} extra. See replay_differences.csv.',
                                                  missing=audit['missing'], extra=audit['extra'])
-            self.status.setText(message)
+            self.status.show_paths(message,job.path)
             self.replay.path.setText(str(job.path))
             self.replay.baseline.clear()
             self.destination.setText(str(suggested_folder(job.path)))

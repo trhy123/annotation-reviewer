@@ -256,24 +256,34 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     if getattr(args, "postprocess_config", None):
         overrides = json.loads(Path(args.postprocess_config).read_text(encoding="utf-8-sig"))
     from core.pose import validate_profiles
+    image_group = (overrides or {}).pop('image_group',None)
     expected_model = (overrides or {}).pop('pose_model_id', None)
     profiles = validate_profiles((overrides or {}).pop('pose_profiles', defaults.get('pose_profiles') or {}))
     roi = (overrides or {}).pop('inference_roi', defaults.get('inference_roi'))
     if getattr(args, 'batch_roi', None):
         import cv2
         from media.analysis_clock import source_video_fingerprint
-        from core.inference_roi import fit_arenas
-        cap = cv2.VideoCapture(str(args.video))
+        from core.inference_roi import fit_arenas, find_shapes
+        from media.still import IMAGE_EXTENSIONS, ImageCapture
+        cap = (ImageCapture(args.video) if Path(args.video).suffix.lower() in IMAGE_EXTENSIONS
+               else cv2.VideoCapture(str(args.video)))
         try:
             width, height = (int(cap.get(k)) for k in (cv2.CAP_PROP_FRAME_WIDTH, cv2.CAP_PROP_FRAME_HEIGHT))
         finally:
             cap.release()
         fit = args.batch_roi == 'fit'
+        options = (overrides or {}).pop('roi_search', None)
+        if fit and options:
+            shapes = find_shapes(args.video, **options['search'])
+            apply = options['apply']
+        else:
+            # Preserve legacy command lines that supplied --batch-roi fit alone.
+            shapes = fit_arenas(args.video) if fit else []
+            apply = dict(input='original', filter='thorax', max_per_include=1 if fit else 0)
         roi = dict(schema='annotation-reviewer.roi', version=1, enabled=fit,
                    video=dict(name=Path(args.video).name, width=width, height=height,
                               video_sample_sha256=source_video_fingerprint(args.video)),
-                   shapes=fit_arenas(args.video) if fit else [],
-                   apply=dict(input='original', filter='thorax', max_per_include=1 if fit else 0))
+                   shapes=shapes, apply=apply)
     effective_config = load_config(preset=getattr(args, "preset", None), overrides=overrides)
     settings_names = (
         "decode_backend", "ffmpeg_path", "ffprobe_path", "ffmpeg_hwaccel", "ffmpeg_video_codec",
@@ -300,7 +310,8 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     if torch is not None and not replay:
         try:
             allow_tf32 = str(os.environ.get("ANNOTATION_REVIEWER_ALLOW_TF32", "1")).strip().lower() not in {"0", "false", "no", "off"}
-            torch.backends.cudnn.benchmark = True
+            from media.still import IMAGE_EXTENSIONS
+            torch.backends.cudnn.benchmark = Path(args.video).suffix.lower() not in IMAGE_EXTENSIONS
             torch.backends.cuda.matmul.allow_tf32 = allow_tf32
             torch.backends.cudnn.allow_tf32 = allow_tf32
             if allow_tf32:
@@ -331,6 +342,38 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     stub = output_dir / (run_name or f"{clean_video_stem(args.video)[:60]}_inference_{stamp}")
     out_csv = Path(str(stub) + ".sqlite")
     raw_cache = out_csv
+    if image_group:
+        from inference.inference_engine import process_images_to_projects
+        if mode!='raw-postprocess':
+            raise ValueError('Image groups require raw-postprocess mode.')
+        jobs = [(args.video,out_csv,roi)]
+        for image,folder,region in image_group:
+            dest = Path(folder)/f'{clean_video_stem(image)[:60]}_inference_{uuid.uuid4().hex}.sqlite'
+            jobs.append((image,dest,region))
+        analyzer = BeeBehaviorAnalyzer(str(args.model),{},postprocess_config=effective_config,
+            class_names=json.loads(getattr(args,'class_names','') or 'null'))
+        analyzer.pose_profiles = profiles
+        options = {k:v for k,v in settings.items() if k.startswith('yolo_')}
+        options['yolo_nms'] = {'auto':None,'true':True,'false':False}[str(settings['yolo_nms']).lower()]
+        try:
+            emit('started',video=str(args.video),device=device)
+            outputs = process_images_to_projects(analyzer,jobs,device=device,half=half,
+                scale_value=settings['scale'],show_progress=False,**options)
+            for offset,path in enumerate(outputs):
+                with ResultStore(path) as store,store.db:
+                    store.set_metadata(jsonable(dict(provenance=provenance,worker_settings=settings,
+                        mode=mode,device=device,half=half,pose_profiles=profiles,postprocess_config=effective_config)))
+                emit('image_done',offset=offset,result=str(path))
+                if read_control(args.control_file)=='pause':
+                    emit('paused')
+                    while read_control(args.control_file)=='pause':
+                        time.sleep(.1)
+                if read_control(args.control_file)=='stop':
+                    raise KeyboardInterrupt('Inference stopped by user')
+            emit('done',result=str(out_csv))
+            return out_csv
+        finally:
+            analyzer.close()
     result_store = ResultStore(out_csv, exclusive=True)
     run_metadata = {
         "inference_roi": roi, "pose_profiles": profiles,

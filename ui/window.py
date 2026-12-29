@@ -199,6 +199,12 @@ class MainWindow(
         from app.config import platform_settings_template_path
         from core.type_catalog import load_catalog
         template = QSettings(str(platform_settings_template_path()), QSettings.Format.IniFormat)
+        from ui.class_catalog import class_palette
+        if 'class_colors' not in self.settings.childGroups():
+            for key in template.allKeys():
+                if key.startswith('class_colors/'):
+                    self.settings.setValue(key,template.value(key))
+        self.class_colors = class_palette(self.settings)
         self.class_tips={name:str(self.settings.value('class_tips/'+str(number),
             template.value('class_tips/'+str(number),'') if template.value('classes/'+str(number))==name else ''))
             for number,name in self.model_class_names.items()}
@@ -987,6 +993,11 @@ class MainWindow(
 
     def closeEvent(self, event) -> None:  # noqa: N802
         script = getattr(self, 'script_dialog', None)
+        clip = getattr(self, 'clip_dialog', None)
+        if clip is not None and clip.busy:
+            clip.reject()
+            event.ignore()
+            return
         if script is not None and script.worker is not None:
             script.reject()
             event.ignore()
@@ -1056,6 +1067,9 @@ class MainWindow(
             self.mcp_dialog.bridge.stop()
             self.mcp_dialog.refresh()
             self.mcp_dialog.close()
+        for dialog in (script, clip):
+            if dialog is not None:
+                dialog.close()
         if self.boutlist_dialog is not None:
             self.boutlist_dialog.close()
             self.boutlist_dialog.deleteLater()

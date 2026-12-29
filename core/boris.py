@@ -177,7 +177,7 @@ def matched_events(reference, mapping, existing):
 def new_events(items, existing):
     """Skip existing records while preserving multiplicity."""
     def key(event):
-        return event['type'], event['start'], event['end'], event.get('note',''), event.get('event_kind')
+        return event['type'], event['start'], event['end'], event.get('note',''), event.get('event_kind'), tuple(event.get('ids', ()))
     counts = Counter(key(e) for e in existing)
     new = []
     for item in items:

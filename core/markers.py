@@ -4,6 +4,58 @@ import math
 import re
 
 
+def link_ids(values):
+    """Ordered integer references, independent of free-form notes."""
+    if values is None:
+        return []
+    if not isinstance(values, (list, tuple)) or any(type(v) is not int for v in values):
+        raise ValueError('Enter a valid frame and comma-separated integer IDs.')
+    return list(dict.fromkeys(values))
+
+
+def event_fields(event):
+    result = {}
+    if event.get('note'):
+        result['note'] = str(event['note'])
+    if ids := link_ids(event.get('ids')):
+        result['ids'] = ids
+    if event.get('event_kind') == 'interval':
+        result['event_kind'] = 'interval'
+    if isinstance(event.get('boris'), dict):
+        result['boris'] = event['boris']
+    return result
+
+
+def annotation_links(metadata, *, frame=None, track_id=None):
+    """Yield structured marker/event references in original one-based frame coordinates."""
+    info = metadata.get('info_points') or {}
+    notes = info.get('marker_notes') or {}
+    markers = info.get('markers') or {}
+    kinds = {d['key']: d.get('kind') for d in info.get('marker_types') or []}
+    for key in dict.fromkeys([*notes, *markers, 'captor_id_at_capture', 'victim_id_at_capture']):
+        note = notes.get(key) or {}
+        value = markers.get(key, info.get(key))
+        at = note.get('frame')
+        ids = link_ids(note.get('ids'))
+        if kinds.get(key, default_marker_kind(key)) == 'box_id' and type(value) is int:
+            if value not in ids:
+                ids.append(value)
+            if key in ('captor_id_at_capture','victim_id_at_capture'):
+                at = at or info.get('capture_frame', metadata.get('capture_frame'))
+        if at is None and isinstance(value,dict):
+            at = value.get('frame')
+        if at is None and kinds.get(key) == 'frame' and type(value) is int:
+            at = value
+        if (ids or key in notes) and (track_id is None or track_id in ids) and frame in (None, at):
+            yield dict(source='marker', key=key, start=at, end=at, ids=ids, text=note.get('text',''))
+    for index, event in enumerate(metadata.get('info_events') or []):
+        ids = link_ids(event.get('ids'))
+        start,end = event['start'],event['end']
+        if (track_id is None or track_id in ids) and (frame is None or start <= frame <= end):
+            yield dict(source='event', key=event['type'], index=index, start=start, end=end,
+                       ids=ids, text=event.get('note',''))
+
+
 FRAME_MARKERS = {
     'analysis_start_frame': ('working_analysis_start_frame', 'set_window', 'start_frame'),
     'analysis_end_frame': ('working_analysis_end_frame', 'set_window', 'end_frame'),

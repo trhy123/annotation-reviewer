@@ -16,6 +16,40 @@ import test_edit_interaction_followup as fixtures
 
 
 class ExportCropHudTests(unittest.TestCase):
+    def test_crop_handle_snap_at_different_zoom_levels(self):
+        from PySide6.QtCore import QPointF, QRectF
+        from ui.export_crop import begin_crop, drag_crop
+        bounds = QRectF(0,0,640,360)
+        rect = QRectF(40,50,500,230)
+        for scale in (.5,1.,2.):
+            drag = begin_crop(rect.topLeft(),rect,bounds,scale)
+            near = QPointF(6/scale,4/scale)
+            self.assertEqual(drag_crop(drag,near,bounds,scale),(0,0,540,280))
+            self.assertEqual(drag_crop(drag,near,bounds,scale,False)[:2],(6/scale,4/scale))
+            drag = begin_crop(rect.center(),rect,bounds,scale)
+            end = rect.center()+QPointF(100-5/scale,80-4/scale)
+            self.assertEqual(drag_crop(drag,end,bounds,scale),(140,130,500,230))
+
+    def test_select_area_drags_to_canvas_edge(self):
+        from PySide6.QtTest import QTest
+        from PySide6.QtCore import QPoint
+        w,canvas = self.w,self.w.canvas
+        w.session.width,w.session.height = 800,400
+        canvas.resize(800,400)
+        canvas.set_image(QImage(800,400,QImage.Format.Format_RGB32))
+        w.open_export_settings_dialog()
+        dialog = w.export_settings_dialog
+        try:
+            dialog.set_crop_rect((80,60,240,160))
+            dialog.crop_pick_btn.setChecked(True)
+            start = canvas.video_to_widget_float(80,60,output=True)
+            near = canvas.video_to_widget_float(0,0,output=True)+QPoint(4,4)
+            QTest.mousePress(canvas,Qt.LeftButton,pos=start)
+            QTest.mouseRelease(canvas,Qt.LeftButton,pos=near)
+            self.assertEqual(w.export_selection['frame_rect'],(0,0,320,220))
+        finally:
+            dialog.reject()
+
     def test_cpu_export_prepares_only_selected_frames_and_retains_subpixels(self):
         from rendering.reviewer_render import dataframe_to_frame_details
 
@@ -198,6 +232,14 @@ class ExportCropHudTests(unittest.TestCase):
             self.assertIsNone(w.export_selection['frame_rect'])
             self.assertEqual(w.export_selection['range_text'], '')
             launch.assert_not_called()
+
+    def test_video_export_includes_frames_before_first_annotation(self):
+        w = self.w
+        with patch.object(type(w.session), "min_frame", 6), patch.object(type(w.session), "max_frame", 12):
+            self.assertEqual(w.video_export_ranges("1-3"), [(1, 3)])
+            self.assertEqual(w.video_export_ranges("3-8"), [(3, 8)])
+            self.assertEqual(w.video_export_ranges(""), [(1, 12)])
+            self.assertEqual(w.session.make_ranges("3-8"), [(6, 8)])
 
     def test_accept_keeps_video_ranges_in_memory_only(self):
         w = self.w

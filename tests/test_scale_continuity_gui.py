@@ -891,16 +891,30 @@ class ScaleContinuityTests(unittest.TestCase):
         self.assertTrue(w.canvas.pick_hint)
         with patch.object(w.session, 'hit_test', return_value=[dict(track_id=42)]):
             w.handle_canvas_click(80., 45., False, False)
-        self.assertEqual(w.normalized_info_events()[0]['note'], 'ID 42')
+        self.assertEqual(w.normalized_info_events()[0]['ids'], [42])
         self.assertFalse(w.canvas.pick_hint)
-        with patch('PySide6.QtWidgets.QInputDialog.getText', return_value=('gq 备注', True)):
-            w.info_event_cell_double_clicked(2, 0)
+        from PySide6.QtWidgets import QApplication, QLineEdit, QDialogButtonBox
+        from PySide6.QtCore import QTimer
+        def edit():
+            dialog = QApplication.activeModalWidget()
+            ids, text = dialog.findChildren(QLineEdit)
+            ids.setText('42, 7, 42')
+            text.setText('gq 备注')
+            dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+        QTimer.singleShot(0, edit)
+        w.info_event_cell_double_clicked(2, 0)
         self.assertEqual(w.info_events_table.item(2,0).text(), 'gq 备注')
         path = self.project_folder/'events.sqlite'
         w.session.save_edited_as(path)
-        self.assertEqual(load_annotations(path)[1]['info_events'][0]['note'], 'gq 备注')
+        saved = load_annotations(path)[1]['info_events'][0]
+        self.assertEqual(saved['note'], 'gq 备注')
+        self.assertEqual(saved['ids'], [42,7])
+        from core.markers import annotation_links
+        self.assertEqual(list(annotation_links(dict(info_events=[saved]),frame=2,track_id=7))[0]['key'],'landing')
         w.session.undo()
-        self.assertEqual(w.normalized_info_events()[0]['note'], 'ID 42')
+        self.assertEqual(w.normalized_info_events()[0]['ids'], [42])
+        w.session.redo()
+        self.assertEqual(w.normalized_info_events()[0]['ids'], [42,7])
 
 
 def test_matrix_conversion_is_idempotent_and_does_not_refit():

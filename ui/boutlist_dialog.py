@@ -8,6 +8,9 @@ from PySide6.QtWidgets import QHeaderView, QTableWidget as QtTableWidget
 from ui.widgets import QDialog, QDialogButtonBox, QMenu, QPushButton, QTableWidget
 from pathlib import Path
 import os
+import re
+import subprocess
+import sys
 import pandas as pd
 
 from app.config import PROJECT_DIR, resolve_boutlist_path
@@ -227,15 +230,26 @@ class BoutSelectDialog(QDialog):
         self.undo_button.clicked.connect(lambda: self.step(redo=False))
         self.redo_button.clicked.connect(lambda: self.step(redo=True))
         self.browse_button.clicked.connect(self.browse_file)
+        self.locate_button = QPushButton(tr('Locate'))
+        self.locate_button.setAutoDefault(False)
+        self.locate_button.clicked.connect(self.locate_files)
+        row.addWidget(self.locate_button)
         self.edit_button.toggled.connect(self.toggle_edit)
-        row.addStretch()
+        row.addStretch(1)
+        self.index_button = QPushButton(tr('Build indexes'))
+        self.batch_button = QPushButton(tr('Batch inference'))
+        for button, indexes in ((self.batch_button, False), (self.index_button, True)):
+            button.setEnabled(parent is not None and editor is not None)
+            button.setToolTip(tr('Queue selected bouts, or all if none are selected. Completed paths are saved in the boutlist.'))
+            button.clicked.connect(lambda checked=False, index=indexes: self.queue_bouts(index))
+            row.addWidget(button)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Open)
         self.buttons.setProperty("reviewerChoices", True)
         for button in self.buttons.buttons():
             button.setAutoDefault(False)
             set_help(button, help_message('boutlist.open'))
         self.buttons.accepted.connect(self.accept_current)
-        row.addWidget(self.buttons)
+        row.addWidget(self.buttons, 0, Qt.AlignmentFlag.AlignRight)
         layout.addLayout(row)
         self.update_actions()
         self._file_stamp = self.file_stamp()
@@ -244,6 +258,41 @@ class BoutSelectDialog(QDialog):
         self.refresh_timer.timeout.connect(self.check_external_changes)
         self.refresh_timer.start()
         QApplication.instance().installEventFilter(self)
+
+    def queue_bouts(self, indexes):
+        from app.bout_batch import batch_source
+        if not self.flush_editor():
+            return
+        main = self.main_window
+        mapping = getattr(main, '_boutlist_field_mapping', {})
+        selected = sorted({i.row() for i in self.table.selectedIndexes()})
+        sources = {}
+        try:
+            for row in selected or range(self.table.rowCount()):
+                index = self.source_row(row)
+                source = batch_source(self.editor.path, index, self.boutlist.iloc[index], mapping)
+                video = main.resolve_video_from_boutlist(source['name'], self.editor.path)
+                if not video or not Path(video).is_file():
+                    raise ValueError(source['name'])
+                sources.setdefault(str(video), source)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, tr('Video'), str(exc))
+            return
+        if indexes:
+            main.open_video_indexes()
+            dialog = main.video_index_dialog
+            if not dialog.running:
+                dialog.beside.setChecked(True)
+            dialog.add_paths(list(sources), sources)
+        else:
+            main.open_batch_inference_dialog()
+            dialog = main.batch_dialog
+            if dialog.mode_combo.currentData() == 'replay':
+                if dialog.active_processes:
+                    QMessageBox.warning(self, tr('Batch inference'), tr('Wait for replay to finish.'))
+                    return
+                dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData('raw-postprocess'))
+            dialog.add_video_paths(list(sources), sources)
 
     def file_stamp(self):
         if self.editor is None:
@@ -401,6 +450,32 @@ class BoutSelectDialog(QDialog):
         self.redo_button.setEnabled(bool(enabled and self.editor.redo_stack))
         self.browse_button.setEnabled(enabled)
 
+    def locate_files(self):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        item = self.table.currentItem()
+        text = item.text() if item and item.isSelected() else ''
+        base = self.editor.path if self.editor else self.boutlist.attrs.get('source_path')
+        paths = []
+        try:
+            for raw in re.split(r'[;；\r\n]+', text):
+                if raw.strip():
+                    path = resolve_boutlist_path(raw.strip().strip('"'), base)
+                    if not path or not path.exists():
+                        raise FileNotFoundError(raw)
+                    paths.append(path.resolve())
+            if not paths:
+                raise FileNotFoundError()
+            for path in dict.fromkeys(paths):
+                if path.is_file() and sys.platform == 'win32':
+                    subprocess.Popen(['explorer.exe', '/select,', str(path)])
+                elif path.is_file() and sys.platform == 'darwin':
+                    subprocess.Popen(['open', '-R', str(path)])
+                elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path if path.is_dir() else path.parent))):
+                    raise OSError(str(path))
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, tr('Locate'), tr('Cannot locate path in selected cell.') + '\n' + str(exc))
+
     def browse_file(self):
         if not self.edit_button.isChecked():
             return
@@ -438,7 +513,9 @@ class BoutSelectDialog(QDialog):
             self._updating = True
             item.setText(self.editor.value(source_row, column))
             self._updating = False
-            QMessageBox.warning(self, tr('Boutlist update failed'), tr(str(exc)))
+            # Finish Qt's cell commit before the warning can deactivate the editor.
+            message = tr(str(exc))
+            QTimer.singleShot(0, self, lambda: QMessageBox.warning(self, tr('Boutlist update failed'), message))
             return
         if change is not None:
             self._file_stamp = self.file_stamp()

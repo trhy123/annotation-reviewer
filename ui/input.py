@@ -74,6 +74,13 @@ class PlaybackFocusFilter(QObject):
                     return True
             elif w.cancel_manual_tasks():
                 return True
+            elif (api := getattr(w,'reviewer_api',None)) is not None and not getattr(w,'pending_draw_box',None):
+                for task, callback in reversed(list(api.tasks.values())):
+                    if (callback and task['status']=='running' and task['kind'] in
+                            ('roi_fit','pose_import','pack_sleap','inference','inference_replay','video','csv','save')):
+                        api._cancel_job(task['job_id'])
+                        return True
+                return False
         if kind==QEvent.Type.MouseButtonPress:
             current=obj
             while current is not None:

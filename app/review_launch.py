@@ -51,9 +51,9 @@ def launch_args(argv):
     parser.add_argument('--replay-step', type=int)
     parser.add_argument('--replay-play', action='store_true')
     args,_=parser.parse_known_intermixed_args(argv)
-    from core.reviewer_core import VIDEO_EXTENSIONS
+    from core.reviewer_core import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
     for path in args.files:
-        kind='video' if path.suffix.lower() in VIDEO_EXTENSIONS else 'manual_track' if path.suffix.lower()=='.trk' else 'annotation'
+        kind='video' if path.suffix.lower() in VIDEO_EXTENSIONS | IMAGE_EXTENSIONS else 'manual_track' if path.suffix.lower()=='.trk' else 'annotation'
         if getattr(args,kind) is not None:raise ValueError(f'Specify only one {kind} file.')
         setattr(args,kind,path)
     targeted=args.review or any(value is not None for value in (args.start,args.end,args.ids))

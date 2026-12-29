@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QDialogButtonBox, QPlainTextEdit, QVBoxLayout
 from PySide6.QtWidgets import QFileDialog
 from PySide6.QtWidgets import QGridLayout
 from PySide6.QtWidgets import QInputDialog
+from ui.path_links import FilePath
 from ui.widgets import QLabel
 from ui.widgets import QMessageBox
 from ui.widgets import QPushButton
@@ -29,11 +30,11 @@ from matching.manual_track_matching import DEFAULT_VIDEO_REFERENCE, infer_manual
 from matching.manual_track_matching import ManualAlignment
 from pathlib import Path
 from core.reviewer_core import V5AnnotationSession
-from core.reviewer_core import VIDEO_EXTENSIONS
+from core.reviewer_core import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from core.reviewer_core import bout_identifier
 from core.reviewer_core import read_boutlist
 from core.reviewer_core import safe_float
-from core.reviewer_core import safe_int, ranges_to_text
+from core.reviewer_core import safe_int, ranges_to_text, parse_frame_ranges
 from core.scale_calibration import calibration_mean_scale, declared_uniform_scale
 from core.scale_calibration import calibration_to_json_value
 from core.scale_calibration import compact_json as compact_scale_json
@@ -106,13 +107,15 @@ class OperationsFileMixin:
         self.unit_name_edit.returnPressed.connect(self.apply_unit_name)
 
         def add_file_row(row: int, label: str, callback, close_callback=None) -> tuple[QLineEdit, QLabel]:
-            edit = QLineEdit()
+            edit = FilePath()
             edit.setReadOnly(True)
             edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             info = FileDetailsLabel(QWidget(panel))
             btn = QPushButton(tr("Select"))
             btn.clicked.connect(callback)
             layout.addWidget(QLabel(tr(label)), row, 0)
+            if label == "Video:":
+                self.file_video_select_btn = btn
             if label == "Annotation:":
                 self.file_annotation_select_btn = btn
                 set_help(btn, help_message('operations.file.file_annotation_select_btn'))
@@ -131,7 +134,7 @@ class OperationsFileMixin:
                 close_btn = QPushButton(tr("Close"))
                 close_btn.clicked.connect(close_callback)
                 layout.addWidget(close_btn, row, 3)
-            layout.addWidget(info.parentWidget(), row + 1, 1, 1, 2 if row == 0 else 3)
+            layout.addWidget(info.parentWidget(), row + 1, 1, 1, 2 if row in (0,2) else 3)
             return edit, info
 
         self.file_video_edit, self.file_video_info_label = add_file_row(0, "Video:", self.open_video_dialog, self.close_current_video)
@@ -140,9 +143,13 @@ class OperationsFileMixin:
         self.time_review_btn.clicked.connect(lambda: show_time_review(self))
         layout.addWidget(self.time_review_btn, 1, 3)
         self.file_annotation_edit, self.file_annotation_info_label = add_file_row(2, "Annotation:", self.select_annotation_source, self.close_selected_annotation_source)
+        from ui.clip_dialog import show_clip
+        self.clip_btn = QPushButton(tr('Clip'))
+        self.clip_btn.clicked.connect(lambda: show_clip(self))
+        layout.addWidget(self.clip_btn, 3, 3)
         self.file_annotation_combo.currentIndexChanged.connect(lambda _index: self.update_file_panel())
         self.file_import_edit, self.file_import_info_label = add_file_row(4, "Import:", self.open_import_dialog, self.close_current_import)
-        self.file_demo_edit = QLineEdit()
+        self.file_demo_edit = FilePath()
         self.file_demo_edit.setReadOnly(True)
         self.file_demo_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.export_btn = QPushButton(tr("Export"))
@@ -398,6 +405,7 @@ class OperationsFileMixin:
         self.file_demo_edit.setText(demo_text)
         self.file_video_info_label.setText(tr(self.file_video_info_text()))
         self.file_annotation_info_label.setText(tr(self.file_annotation_info_text()))
+        self.clip_btn.setEnabled(bool(self.session.video_path) and Path(self.session.video_path).suffix.lower() not in IMAGE_EXTENSIONS)
         self.file_import_info_label.setText(tr(self.file_import_info_text()))
         self.file_demo_info_label.setText(tr(self.file_export_info_text()))
 
@@ -435,7 +443,7 @@ class OperationsFileMixin:
                     QMessageBox.information(self, tr("No final result"), tr("This folder has no completed annotation database. Use Choose raw to preview a raw-only cache."))
             elif path.suffix.lower() in {".csv", ".sqlite", ".sqlite3", ".db"}:
                 self.import_annotation_dialog(path)
-            elif path.suffix.lower() in VIDEO_EXTENSIONS:
+            elif path.suffix.lower() in VIDEO_EXTENSIONS | IMAGE_EXTENSIONS:
                 if self.confirm_save_if_dirty("opening another video"):
                     self.load_video(path, replace_bout=True)
             elif path.suffix.lower() in MANUAL_TRACK_EXTENSIONS:
@@ -447,7 +455,7 @@ class OperationsFileMixin:
             return
         current = self.session.video_path
         start = str(current) if current and Path(current).is_file() else self.remembered_dir("paths/last_video_dir", SCRIPT_DIR)
-        path, _ = get_open_file_name(self, tr("Open source video"), start, video_file_filter())
+        path, _ = get_open_file_name(self, tr("Open source video"), start, video_file_filter(images=True))
         if path:
             self.remember_dir("paths/last_video_dir", path)
             if self.confirm_save_if_dirty("opening another video"):
@@ -2541,6 +2549,9 @@ class OperationsFileMixin:
         self.settings.setValue('export/speed', values['export_speed'])
         if self.session.video_path:
             self.settings.setValue('export/audio', int(values['keep_audio']))
+            self.settings.setValue('export/normalize_audio', values['normalize_audio'])
+            for key, value in values['loudness'].items():
+                self.settings.setValue('export/loudness_'+key, value)
         for key in ('cfr_fps', 'export_speed', 'export_speed_fixed'):
             self.export_selection[key] = values[key]
         self._saved_export_selection = self.export_selection.copy()
@@ -2641,8 +2652,12 @@ class OperationsFileMixin:
             return
         if not provisional and self.defer_until_picture_index(action):
             return
-        has_annotation_source = bool(self.session.annotation_path or getattr(self.session, 'last_saved_path', None) or self.session.commands)
-        if self.session.working_df.empty and not has_annotation_source:
+        def has_project_data():
+            session = self.session
+            return bool(not session.working_df.empty or session.annotation_path or session.last_saved_path
+                        or session.commands or (session.video_path and session.dirty))
+
+        if not has_project_data():
             controller = self.inference_ui
             if controller.result_path is not None and controller.result_video and self.session.video_path is not None and Path(controller.result_video).resolve() == Path(self.session.video_path).resolve():
                 if not controller.load_result():
@@ -2650,8 +2665,7 @@ class OperationsFileMixin:
             elif self.inference_process is not None:
                 QMessageBox.information(self, tr("Inference preview"), tr("Inference is still running. Pause or stop to load its partial result, or wait for the final result before saving annotations."))
                 return
-        has_annotation_source = bool(self.session.annotation_path or getattr(self.session, 'last_saved_path', None) or self.session.commands)
-        if self.session.working_df.empty and not has_annotation_source:
+        if not has_project_data():
             QMessageBox.warning(self, tr("Nothing to save"), tr("Open or create annotations first."))
             return
         if (getattr(self, 'annotation_save_snapshot_pending', False)
@@ -3116,6 +3130,10 @@ class OperationsFileMixin:
         # without changing the immutable snapshot or file contents.
         thread.start(QThread.Priority.LowPriority)
 
+    def video_export_ranges(self, text):
+        # The export dialog covers the entire video, including the lead-in before any boxes.
+        return parse_frame_ranges(text, min_frame=1, max_frame=self.session.max_frame)
+
     def _start_video_export(self, *, destination=None) -> None:
         if self.defer_until_picture_index("_start_video_export"):
             return
@@ -3193,11 +3211,7 @@ class OperationsFileMixin:
             return
         export_range_text = options['range_text']
         try:
-            frame_ranges = self.session.make_ranges(
-                export_range_text,
-                current_frame=self.current_frame,
-                default_all=True,
-            )
+            frame_ranges = self.video_export_ranges(export_range_text)
         except Exception as exc:
             QMessageBox.warning(self, tr("Invalid export range"), tr(str(exc)))
             return
@@ -3246,6 +3260,7 @@ class OperationsFileMixin:
             "cfr_resample": time_policy == 'cfr' and fixed_fps is not None,
             "scan_mode": options['scan_mode'],
             "keep_audio": options['keep_audio'],
+            "loudness": options['loudness'] if options.get('normalize_audio') and options['keep_audio'] else None,
             "_run_in_process": True,
             "_trail_alpha_bucket_step": int(self.trail_alpha_bucket_spin.value()) if hasattr(self, "trail_alpha_bucket_spin") else 16,
             "_trail_color_bucket_step": int(self.trail_color_bucket_spin.value()) if hasattr(self, "trail_color_bucket_spin") else 16,

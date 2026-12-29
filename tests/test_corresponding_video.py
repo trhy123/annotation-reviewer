@@ -31,6 +31,27 @@ class CorrespondingVideoUiTests(unittest.TestCase):
     setUpClass=classmethod(test_settings_roundtrip.SettingsRoundtripTests.setUpClass.__func__)
     window=test_settings_roundtrip.SettingsRoundtripTests.window
 
+    def test_still_image_is_one_frame_and_never_needs_video_indexing(self):
+        import cv2
+        import numpy as np
+        from app.config import video_file_filter
+        self.assertIn('*.mxf', video_file_filter())
+        self.assertIn('*.png', video_file_filter(images=True))
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:
+            source = Path(folder)/'练习图片.png'
+            frame = np.full((60,80,3), 110, dtype=np.uint8)
+            cv2.imencode('.png', frame)[1].tofile(source)
+            w.load_video(source, auto_open_csv=False, replace_bout=True)
+            self.assertFalse(w.video_index_pending())
+            self.assertEqual(w.session.total_frames,1)
+            self.assertEqual(w.frame_elapsed_seconds(1),0)
+            np.testing.assert_array_equal(w.read_video_frame(1),frame)
+            self.assertEqual(corresponding_videos(source.with_suffix('.sqlite')), [source.resolve()])
+            w.build_indexes_btn.click()
+            self.assertTrue(w.video_index_dialog.isVisible())
+            w.video_index_dialog.close()
+            w.close_current_video()
+
     def test_switch_is_opt_in_does_not_recurse_and_asks_on_multiple_matches(self):
         with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:
             root=Path(folder);video=root/'sample.MTS';video.touch();ann=root/'sample.csv'

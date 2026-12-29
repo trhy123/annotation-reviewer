@@ -53,7 +53,7 @@ def _metadata(meta, config):
     result['info_video'] = {k: video[k] for k in ('size', 'width', 'height', 'fps', 'frames', 'total_frames',
                             'geometry_timeline', 'frame_numbering') if k in video}
     points = meta.get('info_points') or {}
-    result['info_points'] = {k: points[k] for k in ('markers', 'marker_types', 'hive_x_px', 'hive_y_px',
+    result['info_points'] = {k: points[k] for k in ('markers', 'marker_types', 'marker_notes', 'hive_x_px', 'hive_y_px',
                              'axis_origin', 'hive_reference_frame', 'scale_px_per_cm', 'geometry_reference_frame') if k in points}
     # Keep the same disjoint intervals when the snapshot is opened again.
     info = result['info_points']
@@ -78,7 +78,12 @@ def _metadata(meta, config):
             for a, b in config['ranges']:
                 start, end = max(int(event['start']), a), min(int(event['end']), b)
                 if start <= end:
-                    result['info_events'].append(dict(start=start, end=end, type=event['type']))
+                    item = dict(start=start, end=end, type=event['type'])
+                    if event.get('ids'):
+                        item['ids'] = list(event['ids'])
+                    if event.get('event_kind') == 'interval':
+                        item['event_kind'] = 'interval'
+                    result['info_events'].append(item)
     result.update(has_reviewed=True, state='complete', raw_storage='omitted',
                   frame_numbering='decoded_order_1_based', coordinate_format='xywh_center_pixels')
     return result

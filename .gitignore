@@ -17,5 +17,6 @@ runtime/
 cache/
 inference_results/
 settings.ini
+roi-history.ini
 annotation_reviewer_startup_error.log
 tests/.real-regression/

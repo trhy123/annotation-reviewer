@@ -82,12 +82,16 @@ class Replay:
         self.frames = sorted(set(map(int, rows.frame)))
         if not self.frames:
             raise ValueError('Empty package.')
+        if not isinstance(self.video, dict) or not isinstance(self.quality, dict):
+            raise ValueError('Invalid video or quality metadata.')
+        timeline = meta.get('geometry_timeline') or self.video.get('geometry_timeline') or {}
+        roi = meta.get('inference_roi') or {}
+        self.fingerprint = (timeline.get('video_sample_sha256') or
+                            (roi.get('video') or {}).get('video_sample_sha256'))
         audit = data('inputs/history.json') if self.mode != 'reviewed' else {}
         self.steps = audit.get('steps', [])
         if baseline and not self.steps:
             raise ValueError('The package has no starting history.')
-        if not isinstance(self.video, dict) or not isinstance(self.quality, dict):
-            raise ValueError('Invalid video or quality metadata.')
         self.prior = int(audit.get('prior_history', 0))
         self.skips = {}
         self.changes = []

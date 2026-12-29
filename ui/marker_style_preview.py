@@ -44,6 +44,7 @@ class MarkerStylePreviewDelegate(ClipNoEllipsisDelegate):
             path.addText(QPointF(bounds.left(), bounds.top() + opt.fontMetrics.ascent()), opt.font, opt.text)
         opt.text = ''
         painter.save()
+        painter.setRenderHint(painter.RenderHint.Antialiasing)
         painter.setClipRect(option.rect.adjusted(1, 0, -1, 0))
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
         painter.setPen(QPen(outline, 0.8) if outline is not None else Qt.PenStyle.NoPen)
@@ -113,4 +114,4 @@ def show_marker_symbol(item, key, kind, style):
     item.setText(symbol)
     item.setData(_SYMBOL_OUTLINE_COLOR, outline)
     item.setData(Qt.ItemDataRole.ForegroundRole, QBrush(color) if color is not None else None)
-    item.setToolTip(item.text())
+    item.setToolTip(tr('Direction') if kind == 'direction' else item.text())

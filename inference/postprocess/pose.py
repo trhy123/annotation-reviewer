@@ -9,13 +9,24 @@ def delta(a,b):
     return abs((a-b+180)%360-180) if a is not None and b is not None else math.inf
 
 
+def pose_group(region, track, x, y, pose, height=None, center=None, frame=None):
+    # Jobs started before inclusion counts were recorded keep their original grouping.
+    if getattr(region, 'include_count', 0) and x is not None:
+        group = region.moving_group(frame,(x,y),pose) if region.dynamic else region.group((x,y),pose)
+        if group:
+            return ('roi',group)
+    elif height:
+        return ('half',(center[1] if center else y)>=height/2)
+    return ('track',track)
+
+
 def finalize_poses(engine, frames):
     cfg, flags = engine.parameters, engine.modules
-    region = engine.region
     groups = defaultdict(lambda: defaultdict(list))
     screened = flags['pose_checks']
     threshold = cfg['POSE_MIN_SCORE']
     for f, frame in frames.items():
+        region = engine.region.at(f) if engine.region else None
         rows = frame['data']
         if region:
             rows[:] = [r for r in rows if region.group((r['x'],r['y']), r.get('pose_json'))]
@@ -26,7 +37,8 @@ def finalize_poses(engine, frames):
             if not pose:
                 continue
             if screened and any(point(pose,k,threshold) is None for k in pose['nodes']):
-                row['pose_review'] = 'missing_point'
+                row['pose_review'] = ('missing_point' if any(point(pose,k) is None for k in pose['nodes'])
+                                      else 'low_score')
             roles = node_roles(pose, getattr(engine, 'pose_profiles', None))
             if not {'head','thorax'} <= roles.keys():
                 continue
@@ -34,10 +46,11 @@ def finalize_poses(engine, frames):
             center, head = (point(pose, k, threshold) for k in axis)
             length = math.dist(center,head) if center and head else 0.
             theta = front(pose, threshold, axis)
-            if screened and length < cfg['POSE_MIN_FRONT_PX'] and row.get('pose_review') != 'missing_point':
+            if screened and center and head and length < cfg['POSE_MIN_FRONT_PX']:
                 row['pose_review'] = 'short_axis'
-            arena = int((center[1] if center else row['y']) >= engine.pose_height/2)
-            key = arena if flags['pose_two_arenas'] else row['track_id']
+            key = pose_group(region if flags['pose_two_arenas'] else None, row['track_id'],
+                             row.get('x'),row['y'],row['pose_json'],
+                             engine.pose_height if flags['pose_two_arenas'] else None,center)
             groups[row['class'],key,axis][f].append((row,pose,center,length,theta))
 
     for (_, _, axis), candidates in groups.items():
@@ -49,7 +62,7 @@ def finalize_poses(engine, frames):
                 for item in options:
                     # A competing instance can itself have weak or missing keypoints.
                     previous = item[0].get('pose_review')
-                    item[0]['pose_review'] = ('multiple,'+previous if previous in ('missing_point','short_axis')
+                    item[0]['pose_review'] = ('multiple,'+previous if previous in ('missing_point','low_score','short_axis')
                                               else 'multiple')
             if not flags['pose_reselect']:
                 continue
@@ -138,13 +151,13 @@ def finalize_poses(engine, frames):
                     if max(delta(front(filled, axis=axis),v[4]) for v in (a,b))>cfg['POSE_GAP_ANGLE']:
                         break
                     pose = encode(filled)
-                    if region and not region.group((observed['x'],observed['y']),pose):
+                    if engine.region and not engine.region.at(i).group((observed['x'],observed['y']),pose):
                         break
                     pending.append(dict(observed,pose_json=pose,pose_review='interpolated'))
                     continue
                 pose = encode(dict(nodes=pts,edges=a[1]['edges'],anchors=[start,end]))
                 x,y,bw,bh = [mix(l[k],r[k]) for k in ('x','y','w','h')]
-                if region and not region.group((x,y),pose):
+                if engine.region and not engine.region.at(i).group((x,y),pose):
                     break
                 if any(row['track_id']==l['track_id'] and row['detected'] for row in frames[i]['data']):
                     break

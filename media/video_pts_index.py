@@ -79,14 +79,20 @@ def _run_probe(command, **kwargs):
 
 
 def request_video_pts_index(video_path, *, ffprobe_path, nominal_fps, expected_frames=0, stream_index=0,
-                            ffmpeg_path=None, hwaccel="auto", threads=4, workers=0, background=False):
+                            ffmpeg_path=None, hwaccel="auto", threads=4, workers=0, background=False, index_path=None):
     """Share one background scan per source revision, including across readers.
 
     Daemon workers do not hold application shutdown hostage to a long scan.
     Readers must explicitly choose whether to wait for the returned Future.
     """
     signature = _source_signature(Path(video_path), stream_index)
+    if index_path is None and stream_index == 0:
+        sidecar = sidecar_index_path(video_path)
+        if sidecar.is_file():
+            index_path = sidecar
     key = json.dumps(signature, sort_keys=True)
+    if index_path:
+        key += str(Path(index_path).resolve())
     with _index_jobs_lock:
         future = _index_jobs.get(key)
         cancel = getattr(future, "cancel_requested", None)
@@ -126,7 +132,7 @@ def request_video_pts_index(video_path, *, ffprobe_path, nominal_fps, expected_f
                 result = _load_or_build_video_pts_index(video_path, ffprobe_path=ffprobe_path,
                     nominal_fps=nominal_fps, expected_frames=expected_frames, stream_index=stream_index,
                     ffmpeg_path=ffmpeg_path, hwaccel=hwaccel, threads=threads, workers=workers,
-                    progress=progress, job=future)
+                    progress=progress, job=future, index_path=index_path)
             if result.raw_pts:
                 future.first_pts = result.raw_pts[0]
             future.partial_raw_pts = result.raw_pts
@@ -211,6 +217,10 @@ def _source_signature(video_path: Path, stream_index: int) -> dict[str, object]:
         "mtime_ns": int(stat.st_mtime_ns),
         "stream_index": int(stream_index),
     }
+
+
+def sidecar_index_path(video_path):
+    return Path(str(video_path) + '.pts.json')
 
 
 def _cache_path(signature: dict[str, object]) -> Path:
@@ -391,10 +401,13 @@ def _load_or_build_video_pts_index(
     workers=0,
     progress=None,
     job=None,
+    index_path=None,
 ) -> VideoPtsIndex:
     path = Path(video_path)
     signature = _source_signature(path, stream_index)
-    cache_path = _cache_path(signature)
+    cache_path = Path(index_path) if index_path else _cache_path(signature)
+    if index_path:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         cached = json.loads(cache_path.read_text(encoding="utf-8"))
         # Older MP4-family caches may count packets rather than decoded pictures.
@@ -445,6 +458,8 @@ def _load_or_build_video_pts_index(
         os.replace(temporary, cache_path)
     except OSError:
         temporary.unlink(missing_ok=True)
+        if index_path:
+            raise
     return VideoPtsIndex(str(path), pts, float(nominal_fps), True, tuple(raw), tuple(keyframes),
                          stream_clock=stream_clock)
 

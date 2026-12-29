@@ -139,10 +139,26 @@ class PoseGeometryTests(unittest.TestCase):
     def test_missing_point_survives_multiple_candidate_check(self):
         engine=BeeBehaviorAnalyzer('',{},load_model=False,postprocess_config=load_config('Circular bumblebee'))
         engine.pose_height=200
+        from core.inference_roi import Region
+        engine.region=Region(dict(schema='annotation-reviewer.roi',version=1,video=dict(width=200,height=200),
+                                 shapes=[dict(type='circle',op='include',center=[x,30],radius=28)
+                                         for x in (40,145)]),200,200)
         pose=make_pose([[1,1,.35],[40,30,.98]],['head','thorax'])
-        rows=[dict(detected=1,pose_json=encode(pose),track_id=i,y=25,**{'class':'bee'}) for i in (1,2)]
+        rows=[dict(detected=1,pose_json=encode(pose),track_id=i,x=40,y=25,**{'class':'bee'}) for i in (1,2)]
+        finalize_poses(engine,{1:dict(data=rows)})
+        self.assertEqual(set(rows[0]['pose_review'].split(',')),{'multiple','low_score'})
+        pose['nodes']['head']['state']='missing'
+        for row in rows:
+            row['pose_json']=encode(pose)
         finalize_poses(engine,{1:dict(data=rows)})
         self.assertEqual(set(rows[0]['pose_review'].split(',')),{'multiple','missing_point'})
+
+    def test_in_flight_region_without_include_count_keeps_legacy_grouping(self):
+        from inference.postprocess.pose import pose_group
+        previous_region = object()
+        self.assertEqual(pose_group(previous_region, 7, 40, 30, None, 200), ('half', False))
+        self.assertEqual(pose_group(previous_region, 7, 40, 170, None, 200), ('half', True))
+        self.assertEqual(pose_group(None, 7, 40, 170, None), ('track', 7))
 
     def test_time_limit_is_independent_of_frame_count(self):
         cfg=load_config('Circular bumblebee')

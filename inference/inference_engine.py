@@ -572,6 +572,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         replay_source=None,
         replay_start=1,
         diagnostic_callback=None,
+        image_predictions=None,
     ):
         if self.model is None and replay_cache is None and replay_source is None:
             raise RuntimeError("Model not loaded; cannot run process_video.")
@@ -604,7 +605,11 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                 scale = 1.0
                 has_scale = False
 
-        cap = cv2.VideoCapture(video_path)
+        from media.still import IMAGE_EXTENSIONS, ImageCapture
+        still = Path(video_path).suffix.lower() in IMAGE_EXTENSIONS
+        if still:
+            yolo_pipeline,yolo_predict_workers,decode_backend = 'predict',1,'opencv'
+        cap = ImageCapture(video_path) if still else cv2.VideoCapture(video_path)
         if not cap.isOpened():
             raise RuntimeError(f"Cannot open video: {video_path}")
 
@@ -757,7 +762,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
             ffmpeg_threads_use = max(0, int(ffmpeg_threads or 0))
             ffmpeg_hwaccel_use = str(ffmpeg_hwaccel or "none").strip().lower()
             requested_ffmpeg_video_codec = str(ffmpeg_video_codec or "auto").strip().lower()
-            ffmpeg_video_codec_use, source_video_codec = _auto_ffmpeg_codec(
+            ffmpeg_video_codec_use, source_video_codec = ('','') if still else _auto_ffmpeg_codec(
                 video_path, requested_ffmpeg_video_codec, ffmpeg_hwaccel_use, ffmpeg_exe, ffprobe_path
             )
             effective_ffmpeg_hwaccel = _auto_ffmpeg_hwaccel(ffmpeg_hwaccel_use, source_video_codec)
@@ -914,7 +919,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                     + " | ".join(attempt_errors)
                 )
 
-            def run_yolo_batch(frames, model_obj=None):
+            def run_yolo_batch(frames, entries, model_obj=None):
                 raise_if_stopped()
                 model_for_call = model_obj if model_obj is not None else self.model
                 from inference.resources import predict_batches
@@ -925,7 +930,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                         diagnostic_callback(dict(event="batch_reduced", batch=size))
                 predict = pipeline_mode in {"predict", "predict_integrator", "pure_predict", "process_integrator", "process_predict"}
                 if self.region and self.region.mask_input:
-                    frames = [self.region.masked(image) for image in frames]
+                    frames = [self.region.at(fid).masked(image) for fid,image in entries]
                 results = predict_batches(model_for_call, "predict" if predict else "track", frames,
                     predict_kwargs if predict else track_kwargs, limit=batch_size, resized=resized)
                 raise_if_stopped()
@@ -997,7 +1002,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                     current_batch = batch
                     batch = []
                     batch_started_at = 0.0
-                    results_batch = run_yolo_batch(frames)
+                    results_batch = run_yolo_batch(frames,current_batch)
                     raise_if_stopped()
                     if len(results_batch) != len(current_batch):
                         raise RuntimeError(f"YOLO returned {len(results_batch)} result(s) for {len(current_batch)} frame(s)")
@@ -1027,7 +1032,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                                     frames = [entry[1] for entry in task_batch]
                                     if should_stop_processing():
                                         break
-                                    results_batch = run_yolo_batch(frames, model_obj=local_model)
+                                    results_batch = run_yolo_batch(frames, task_batch, model_obj=local_model)
                                     if len(results_batch) != len(task_batch):
                                         raise RuntimeError(
                                             f"YOLO returned {len(results_batch)} result(s) for {len(task_batch)} frame(s)"
@@ -1198,7 +1203,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                         batch_idx = int(next_submit_idx)
                         submitted_batches[batch_idx] = current_batch
                         if self.region and self.region.mask_input:
-                            current_batch = [(fid,self.region.masked(src)) for fid,src in current_batch]
+                            current_batch = [(fid,self.region.at(fid).masked(src)) for fid,src in current_batch]
                         while True:
                             raise_if_stopped()
                             try:
@@ -1348,7 +1353,15 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                     source_frames.close()
 
             processed_frame_count = 0
-            frame_stream = replay_frames() if replay_reader is not None else tracked_frame_batches()
+            def single_image():
+                image = cap.image
+                if image_predictions is not None:
+                    result = image_predictions(image,predict_kwargs)
+                else:
+                    result = run_yolo_batch([image],[(1,image)])[0]
+                yield 1,image,result
+            frame_stream = (replay_frames() if replay_reader is not None else
+                            single_image() if still else tracked_frame_batches())
             for frame_id, frame, yolo_result in frame_stream:
                 raise_if_stopped()
                 self._processing_frame = int(frame_id)
@@ -1374,7 +1387,11 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                     continue
 
                 ctx = FrameContext(frame_id, frame, yolo_result, all_data, frame_details, video_name, scale, width, height, reid_enabled, diagnostic_callback, profile_mark)
-                run_frame(self, ctx)
+                if still:
+                    from inference.postprocess.pipeline import run_image
+                    run_image(self,ctx)
+                else:
+                    run_frame(self, ctx)
                 current_frame_data = ctx.current_frame_data
                 frame_camera_motion = ctx.frame_camera_motion
                 if frame_id % 250 == 0:
@@ -1442,7 +1459,8 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
 
         profile_mark("post_counts_done")
 
-        run_finalize(self, all_data, frame_details, video_name, scale, profile_mark)
+        if not still:
+            run_finalize(self, all_data, frame_details, video_name, scale, profile_mark)
         for frame_num, details in frame_details.items():
             bee_count = sum(1 for row in details.get('data', []) if str(row.get('class', '')) == 'bee')
             hornet_count = sum(1 for row in details.get('data', []) if str(row.get('class', '')) == 'hornet')
@@ -1551,6 +1569,43 @@ def _csv_dataframe(all_data, include_diagnostics=False):
         )
     return df if include_diagnostics else df[CSV_COLUMN_ORDER + [
         key for key in ('pose_json','pose_review','raw_det_index') if 'pose_json' in df and key in df and key not in CSV_COLUMN_ORDER]]
+
+
+def process_images_to_projects(analyzer, jobs, **options):
+    """Predict independent (image, output SQLite, ROI) jobs in bounded batches."""
+    from media.still import IMAGE_EXTENSIONS, ImageCapture
+    from core.inference_roi import Region
+    from inference.resources import predict_batches
+    from itertools import islice
+    size = min(max(1,int(options.get('yolo_batch_size',8))),getattr(analyzer.model,'max_batch',None) or 64)
+    jobs = iter(jobs)
+    original = analyzer.inference_roi
+    try:
+        while group := list(islice(jobs,size)):
+            inputs = []
+            for path,_,roi in group:
+                if Path(path).suffix.lower() not in IMAGE_EXTENSIONS:
+                    raise ValueError('Expected a still image.')
+                image = ImageCapture(path).image
+                if image is None:
+                    raise ValueError(f'Cannot open image: {path}')
+                if roi and roi.get('enabled'):
+                    region = Region(roi,image.shape[1],image.shape[0],analyzer.pose_profiles)
+                    if region.mask_input:
+                        image = region.at(1).masked(image)
+                inputs.append(image)
+            results = None
+            def predict(image,kwargs):
+                nonlocal results
+                if results is None:
+                    results = iter(predict_batches(analyzer.model,'predict',inputs,kwargs,limit=size))
+                return next(results)
+            for path,out,roi in group:
+                analyzer.inference_roi = roi
+                process_video_to_project(analyzer,str(path),out,image_predictions=predict,**options)
+                yield out
+    finally:
+        analyzer.inference_roi = original
 
 
 def process_video_to_project(analyzer, video_path, output_path, **options):

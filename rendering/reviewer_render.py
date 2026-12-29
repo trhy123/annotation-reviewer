@@ -40,6 +40,7 @@ from rendering.overlay_data_store import (
     OverlayStyle,
     TextInstance,
     deterministic_track_rgb,
+    corner_segments, is_interpolated,
 )
 from rendering.trail_overlay_store import TrailOverlayStore, TrailRenderConfig
 from rendering.trail_ribbon import ribbons_from_trails
@@ -383,6 +384,8 @@ def dataframe_to_frame_details(df: pd.DataFrame, frame_id: int | None = None, *,
             "manual_track_role": _text_value(row.get("manual_track_role")),
             "manual_match_status": _text_value(row.get("manual_match_status")),
             "position_source": _text_value(row.get("position_source")),
+            "pose_review": _text_value(row.get("pose_review")),
+            "is_interpolated": int(is_interpolated(row)),
             "analysis_keep": analysis_keep,
             "x": safe_float(row.get("x"), 0.0),
             "y": safe_float(row.get("y"), 0.0),
@@ -491,15 +494,9 @@ def render_annotated_frame(
                 if safe_int(key, None) == stable_id and isinstance(value, (tuple, list)) and len(value) >= 3:
                     color = (int(value[2]), int(value[1]), int(value[0]))
                     break
-        if str(item.get("class", "")) == "hornet":
-            box_color = (0, 255, 255)
-            thickness = 1
-        elif is_manual_merge_row:
-            box_color = (0, 255, 0)
-            thickness = 1
-        else:
-            box_color = (255, 0, 0) if detected_value == 0 else (0, 255, 0)
-            thickness = 1
+        box_color = _display_class_color_bgr(item,video_info.get('class_colors',{}))
+        thickness = 1
+        if not is_manual_merge_row and item.get('class')!='hornet':
             is_large_alert = red_thresh > 0 and detected_value == 1 and float(item.get("area", 0.0)) > red_thresh
             if is_large_alert:
                 cv2.rectangle(annotated_frame, top_left, bottom_right, (255, 0, 255), 3, cv2.LINE_AA)
@@ -511,6 +508,8 @@ def render_annotated_frame(
         if row_uid in selected_uid_set:
             cv2.rectangle(annotated_frame, top_left, bottom_right, (0, 255, 255), 3, cv2.LINE_AA)
         cv2.rectangle(annotated_frame, top_left, bottom_right, box_color, thickness, cv2.LINE_AA)
+        if is_interpolated(item):
+            _corner_lines(annotated_frame,*top_left,*bottom_right,thickness)
 
         if show_confidence and detected_value == 1 and confidence == confidence:
             cv2.putText(
@@ -2164,30 +2163,18 @@ def draw_configured_trajectory_trails(
     return (out, []) if return_dynamic_trails else out
 
 
-def _display_class_color_bgr(item: dict[str, Any]) -> tuple[int, int, int]:
-    cls = str(item.get("class", "")).strip().lower()
-    manual_status = str(item.get("manual_match_status", "")).strip().lower()
-    binding_state = str(item.get("manual_binding_state", "")).strip().lower()
-    if bool(
-        (safe_int(item.get("merge_final_preview"), 0) == 1)
-        or (safe_int(item.get("_bind_derived"), 0) == 1)
-        or binding_state == "final"
-        or manual_status == "matched_final"
-    ):
-        return (0, 220, 255) if cls == "hornet" else (80, 210, 35)
-    detected = safe_int(item.get("detected"), 0) or 0
-    source_text = str(item.get("source", "")).strip().lower()
-    position_source = str(item.get("position_source", "")).strip().lower()
-    manual_identity = str(item.get("manual_identity", "")).strip()
-    if cls == "hornet":
-        return (0, 220, 255)
-    if "interp" in source_text or "interp" in position_source:
-        return (255, 130, 70)
-    if source_text == "manual_merge" and manual_identity and position_source not in {"auto", "auto_interp"}:
-        return (255, 130, 70)
-    if detected == 0:
-        return (255, 130, 60)
-    return (80, 210, 35)
+def _display_class_color_bgr(item, palette):
+    return _rgb_to_bgr(palette.get(str(item.get("class","")).strip().casefold(),(255,255,255)))
+
+
+def _corner_lines(image,left,top,right,bottom,width,primitives=None):
+    vertices = np.array([(left,top),(right,top),(right,bottom),(left,bottom)])
+    for a,b in corner_segments(vertices):
+        start,end = tuple(map(int,a)),tuple(map(round,b))
+        if primitives is not None:
+            _append_line_primitive(primitives,start,end,(255,130,70),width)
+        else:
+            cv2.line(image,start,end,(255,130,70),width,cv2.LINE_AA)
 
 
 def _display_id_color_bgr(track_id: Any, id_colors: dict[Any, Any] | None = None) -> tuple[int, int, int]:
@@ -2699,7 +2686,7 @@ def render_display_configured_frame(
         top = int(round(y - bh / 2.0))
         right = int(round(x + bw / 2.0))
         bottom = int(round(y + bh / 2.0))
-        color = _display_class_color_bgr(item)
+        color = _display_class_color_bgr(item,display_options.get("class_colors",{}))
         id_color = _display_id_color_bgr(item.get("track_id"), id_colors)
         manual_matched = _manual_match_for_display(item)
         merge_original = bool((safe_int(item.get("merge_original_preview"), 0) == 1))
@@ -2715,6 +2702,7 @@ def render_display_configured_frame(
         box_width = width if marker_mode == 'box' and width is not None else box_thickness_f
         item_box_thickness = max(1, int(round(box_width * (2.0 if manual_matched else 1.0)))) if box_width > 0 else 0
         item_point_radius = max(1, int(round(point_radius * (2.0 if merge_final else 1.0))))
+        interpolated = display_options.get('show_track_ends',True) and is_interpolated(item)
         if marker_mode == "box":
             if merge_original:
                 if use_gpu_primitives:
@@ -2748,6 +2736,8 @@ def render_display_configured_frame(
                     _append_rect_primitive(primitive_items, left, top, right, bottom, box_color, item_box_thickness)
                 else:
                     cv2.rectangle(out, (left, top), (right, bottom), box_color, item_box_thickness, cv2.LINE_AA)
+                if interpolated:
+                    _corner_lines(out,left,top,right,bottom,item_box_thickness,primitive_items if use_gpu_primitives else None)
                 if manual_matched:
                     diagonal_color = color if merge_final else _manual_id_color_bgr(item.get("manual_identity"), display_options)
                     diagonal_thickness = (
@@ -2762,6 +2752,7 @@ def render_display_configured_frame(
                         cv2.line(out, (left, top), (right, bottom), diagonal_color, diagonal_thickness, cv2.LINE_AA)
                         cv2.line(out, (left, bottom), (right, top), diagonal_color, diagonal_thickness, cv2.LINE_AA)
         elif marker_mode == "point":
+            cross = not interpolated and str(item.get('class','')).strip().lower()=='hornet'
             cx = int(round(x))
             cy = int(round(y))
             outline_thickness = max(0, box_thickness)
@@ -2791,19 +2782,19 @@ def render_display_configured_frame(
             if point_fill:
                 fill_bgr = id_color if point_fill_use_id else point_fill_color
                 if use_gpu_primitives:
-                    if str(item.get("class", "")).strip().lower() == "hornet":
+                    if cross:
                         _append_marker_primitive(primitive_items, (cx, cy), fill_bgr, marker="tilted_cross", size=item_point_radius * 2, thickness=max(1, item_point_radius // 2), alpha=point_alpha)
                     else:
                         _append_circle_primitive(primitive_items, (cx, cy), item_point_radius, fill_bgr, -1, alpha=point_alpha)
                 else:
                     overlay = out.copy()
-                    if str(item.get("class", "")).strip().lower() == "hornet":
+                    if cross:
                         cv2.drawMarker(overlay, (cx, cy), fill_bgr, markerType=cv2.MARKER_TILTED_CROSS, markerSize=item_point_radius * 2, thickness=max(1, item_point_radius // 2), line_type=cv2.LINE_AA)
                     else:
                         cv2.circle(overlay, (cx, cy), item_point_radius, fill_bgr, -1, cv2.LINE_AA)
                     cv2.addWeighted(overlay, point_alpha, out, 1.0 - point_alpha, 0.0, out)
             if outline_thickness > 0:
-                if str(item.get("class", "")).strip().lower() == "hornet":
+                if cross:
                     if use_gpu_primitives:
                         _append_marker_primitive(primitive_items, (cx, cy), color, marker="tilted_cross", size=item_point_radius * 2, thickness=max(1, item_box_thickness))
                     else:
@@ -2813,6 +2804,15 @@ def render_display_configured_frame(
                         _append_circle_primitive(primitive_items, (cx, cy), item_point_radius, color, max(1, item_box_thickness))
                     else:
                         cv2.circle(out, (cx, cy), item_point_radius, color, max(1, item_box_thickness), cv2.LINE_AA)
+                    if interpolated:
+                        for angle in (90,270):
+                            if use_gpu_primitives:
+                                arc = cv2.ellipse2Poly((cx,cy),(item_point_radius,)*2,0,angle,angle+90,10)
+                                for a,b in zip(arc,arc[1:]):
+                                    _append_line_primitive(primitive_items,tuple(a),tuple(b),(255,130,70),item_box_thickness)
+                            else:
+                                cv2.ellipse(out,(cx,cy),(item_point_radius,)*2,0,angle,angle+90,
+                                            (255,130,70),item_box_thickness,cv2.LINE_AA)
         if show_confidence:
             conf = safe_float(item.get("confidence"))
             if math.isfinite(conf) and (safe_int(item.get("detected"), 0) or 0) == 1:
@@ -3096,6 +3096,7 @@ def export_annotated_video(
     cfr_resample: bool = False,
     scan_mode: str = 'progressive',
     keep_audio: bool = False,
+    loudness: dict | None = None,
 ) -> Path:
     playback_speed = safe_float(playback_speed)
     if not math.isfinite(playback_speed) or playback_speed <= 0:
@@ -3280,6 +3281,7 @@ def export_annotated_video(
                     ),
                     id_colors=dict(options.get("id_colors", {})),
                     box_styles=options.get("marker_box_styles", {}),
+                    class_colors=options.get("class_colors", {}),
                     show_track_ends=bool(options.get('show_track_ends', True)),
                     track_labels=options.get('track_labels', {}),
                     text_placements=options.get('text_placements', {}),
@@ -3380,7 +3382,7 @@ def export_annotated_video(
     rate = str(clock.rate) if clock is not None else str(export_fps)
     feed = (['-f', 'nut'] if timestamped_feed else [
         '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{bounds[2]}x{bounds[3]}', '-framerate', rate])
-    streams = clock.audio_args(video_path) if clock is not None else ['-an']
+    streams = clock.audio_args(video_path, loudness) if clock is not None else ['-an']
     timing = (['-fps_mode', 'passthrough', '-enc_time_base', '1:1000000', '-bf', '0'] if timestamped_feed else [])
     if clock is not None:
         timing += ['-video_track_timescale', '1000000']
@@ -3573,9 +3575,13 @@ def export_annotated_video(
 
     camera_trails_on_canvas = bool(expanded_canvas and (prepared_trail_options or {}).get('camera_motion') is not None)
 
+    roi_overlay = export_roi_overlay((display_options or {}).get('roi_preview'))
+
     def render_export_frame(fid: int, frame_bgr: np.ndarray) -> np.ndarray:
         if camera_trails_on_canvas:
             return render_export_batch([(fid, frame_bgr)])[0][1]
+        if roi_overlay:
+            frame_bgr = roi_overlay(fid,frame_bgr)
         trail_frame = draw_configured_trajectory_trails(frame_bgr, df, fid, prepared_trail_options)
         if isinstance(trail_frame, tuple):
             trail_frame = trail_frame[0]
@@ -3584,6 +3590,8 @@ def export_annotated_video(
     def render_export_batch(batch: list[tuple[int, np.ndarray]]) -> list[tuple[int, np.ndarray]]:
         if not batch:
             return []
+        if roi_overlay:
+            batch = [(fid,roi_overlay(fid,frame)) for fid,frame in batch]
         if gl_compositor is not None:
             if retained_packet_executor is None:
                 requests = [
@@ -3884,6 +3892,8 @@ def export_annotated_video(
             digest = csv_sha256(staged_video)
             staged_metadata = staged_video.with_suffix('.timing.json')
             details = dict(clock.metadata(), video_sha256=digest)
+            if loudness is not None and clock.audio:
+                details['audio_normalization'] = loudness
             staged_metadata.write_text(json.dumps(details, indent=2), encoding='utf-8')
             publish_csv_pair(output_path, output_path.with_suffix('.timing.json'), staged_video, staged_metadata, digest)
     finally:
@@ -3911,3 +3921,42 @@ def export_annotated_video(
                 pass
         staging.cleanup()
     return output_path
+
+def export_roi_overlay(options):
+    """Snapshot saved ROI geometry in video pixels before the camera/crop transforms."""
+    if not options:
+        return None
+    import cv2
+    from core.inference_roi import Region, outline
+    from core.roi_motion import shape_at
+    config = options['config']
+    w,h = (config['video'][key] for key in ('width','height'))
+    region = Region(config,w,h)
+    alpha = options['opacity']/100
+
+    def render(fid, image):
+        r = region.at(fid)
+        out = image.copy()
+        if options['shade']:
+            if options['mask']:
+                out = r.masked(image)
+            else:
+                shade = cv2.addWeighted(image,1-alpha,image,0,55*alpha)
+                cv2.copyTo(shade,(~r.allowed).view(np.uint8),out)
+        for number, shape in enumerate(config['shapes'],1):
+            if not shape.get('enabled',True):
+                continue
+            if shape.get('motion'):
+                shape = shape_at(shape,fid)
+            color = (86,86,255) if shape['op']=='exclude' else (172,226,19)
+            paths = [outline(shape)]
+            if shape['type']=='ring':
+                paths.append(outline(dict(shape,type='circle',radius=shape['inner_radius'])))
+            contours = [np.rint(path).astype(np.int32) for path in paths]
+            cv2.polylines(out,contours,True,color,2,cv2.LINE_AA)
+            x,y = contours[0][0]
+            x,y = max(0,min(w-24,int(x)-9)), max(0,min(h-20,int(y)-10))
+            cv2.rectangle(out,(x,y),(x+21,y+19),(12,12,12),-1)
+            cv2.putText(out,str(number),(x+2,y+15),cv2.FONT_HERSHEY_SIMPLEX,.51,color,1,cv2.LINE_AA)
+        return out
+    return render

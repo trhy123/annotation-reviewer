@@ -3,6 +3,7 @@ from collections import Counter, defaultdict, deque
 from copy import deepcopy
 from dataclasses import dataclass
 from itertools import zip_longest
+import json
 
 from app.config import boutlist_field_text
 from app.i18n import tr
@@ -24,7 +25,7 @@ COMMAND_FIELDS = {
 }
 CAMERA_FIELDS = {
     "camera_motion", "camera_anchor_count", "camera_threshold", "camera_hud_scale", "camera_anchor_keyframes",
-    "camera_anchor_names", "camera_motion_model",
+    "camera_anchor_names", "camera_motion_model", "camera_review",
 }
 MATCH_FIELDS = set(MATCH_ALIGNMENT_FIELDS)
 BINDING_EVENTS = {"manual_bind", "manual_unbind", "manual_reject", "manual_ignore", "manual_restore"}
@@ -74,7 +75,8 @@ class RestoreItem:
         def text(value):
             if self.field == "info_events" and value is not None:
                 note = f" · {value['note']}" if value.get("note") else ""
-                return f"{value['type']} · {value['start']}–{value['end']}" + note
+                ids = ' · ID=' + ','.join(map(str,value['ids'])) if value.get('ids') else ''
+                return f"{value['type']} · {value['start']}–{value['end']}" + ids + note
             if self.field == "camera_anchor_keyframes":
                 if isinstance(value, bool):
                     return tr("Present") if value else "—"
@@ -95,7 +97,8 @@ def marker_values(metadata):
 
 
 def event_identity(event):
-    return (event["type"], event["start"], event["end"]) + ((event["note"],) if event.get("note") else ())
+    return (event["type"], event["start"], event["end"], event.get('note',''), tuple(event.get('ids', ())),
+            event.get('event_kind'), json.dumps(event.get('boris'), sort_keys=True, ensure_ascii=False))
 
 
 def event_differences(before, after, operations):
@@ -131,7 +134,12 @@ def event_differences(before, after, operations):
             origins[target].append(origin)
 
     def record(identity):
-        return dict(zip(("type", "start", "end", "note"), identity)) if identity is not None else None
+        if identity is None:
+            return None
+        from core.markers import event_fields
+        kind,start,end,note,ids,event_kind,boris = identity
+        return dict(type=kind, start=start, end=end,
+                    **event_fields(dict(note=note, ids=ids, event_kind=event_kind, boris=json.loads(boris))))
 
     # Only trust a pairing if both endpoints still exist on its corresponding
     # side of the saved/current comparison.
@@ -167,12 +175,18 @@ class PendingChangesMixin:
         session = self.session
         metadata = dict(session.working_info_points)
         camera = self.compact_camera_state()
+        # Compare editable settings only. The full camera timeline may contain millions of timestamps.
+        if (review := getattr(self, "_camera_review_settings", None)):
+            metadata["camera_review"] = {k: review.get(k) for k in (
+                "policy", "roi_px", "observation_sigma_px", "max_disagreement_px")}
+            metadata["camera_review"]["reference_frame"] = camera.get("geometry_reference_frame")
         metadata.update(
             analysis_start_frame=session.working_analysis_start_frame,
             analysis_end_frame=session.working_analysis_end_frame,
             capture_frame=session.working_capture_frame,
             nest_x_px=session.working_hive_x_px, nest_y_px=session.working_hive_y_px,
             scale_calibration=self.compact_scale_calibration(), info_events=self.compact_session_events(),
+            inference_roi=session.metadata.get("inference_roi"),
             camera_motion=int(camera["enabled"]), camera_anchor_count=camera["anchor_count"],
             camera_threshold=camera["threshold"], camera_hud_scale=camera["hud_scale"],
             camera_anchor_keyframes=camera["keyframes"], camera_anchor_names=camera["anchor_names"],
@@ -230,6 +244,11 @@ class PendingChangesMixin:
             if scope is None or fields.keys() & scope:
                 pending_history[key] = action
         reason = "Continuous position edit in progress" if getattr(self, "_continuous_steps", ()) else ""
+        # These settings are not individually restorable Boutlist fields.
+        if fields.pop("camera_review", None) and not reason:
+            reason = "Camera model review changed"
+        if fields.pop("inference_roi", None) and not reason:
+            reason = "ROI changed"
         if (not reason and before.get(PROJECT_DISPLAY_STYLE_KEY) != after.get(PROJECT_DISPLAY_STYLE_KEY)
                 and display_edits(before.get(PROJECT_DISPLAY_STYLE_KEY)) != display_edits(after.get(PROJECT_DISPLAY_STYLE_KEY))):
             reason = "Display styles changed"

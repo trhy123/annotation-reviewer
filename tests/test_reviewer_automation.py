@@ -189,7 +189,7 @@ class AutomationTests(unittest.TestCase):
         d = w.mcp_dialog
         d.show_tools.click()
         self.assertTrue(d.catalogue.isVisible())
-        self.assertEqual(len(w.reviewer_api.tools(True)), 35)
+        self.assertIn('roi', {t['name'] for t in w.reviewer_api.tools(True)})
         for spec in w.reviewer_api.tools(True):
             self.assertIn(spec['name'] + '(', d.catalogue.toPlainText())
         d.readonly.click()
@@ -531,6 +531,80 @@ else:
         self.assertIn('API request failed', d.status.text())
         self.assertTrue(d.progress.isHidden())
 
+    def test_roi_geometry_action(self):
+        w = self.w
+        api = w.reviewer_api
+        w.region_panel.commit(dict(schema='annotation-reviewer.roi', version=1, video=dict(width=200, height=100),
+                                   enabled=True, shapes=[dict(id='a', op='include', type='circle',
+                                                              center=[40, 45], radius=30)], apply={}))
+        revision = api.revision()
+        with self.assertRaises(PermissionError):
+            api.call('roi', region=1, geometry=dict(radius=26))
+        for geom in (dict(center=[10]), dict(radius=-1), dict(radius=float('nan')), dict(op='exclude')):
+            with self.assertRaises(ValueError):
+                api.call('roi', region=1, geometry=geom, revision=revision, allow_actions=True)
+        result = api.call('roi', region=1, geometry=dict(center=[50, 49]), revision=revision, allow_actions=True)
+        self.assertEqual(result['before']['radius'], 30)
+        self.assertTrue(result['changed'])
+        self.assertEqual(api.call('project', section='roi')['roi']['shapes'][0]['center'], [50, 49])
+        self.assertFalse(result['annotations_changed'])
+
+    def test_assistant_connection_shortcut_and_tool_retry(self):
+        from PySide6.QtTest import QTest
+        calls = []
+        broken = '{"tool":"project","arguments":{}} sos'
+        replies = ['OK', None, broken, '{"tool":"project","arguments":{"section":"roi"}}',
+                   '### Checked\n\n**Done**', broken, broken]
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                calls.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                answer = replies.pop(0)
+                data = json.dumps({'choices': [{'message': {'content': answer}}]}).encode()
+                self.send_response(200 if answer else 401)
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.w.show()
+        self.w.ai_btn.click()
+        d = self.w.ai_dialog
+        d.provider.setCurrentText('Codex')
+        self.assertFalse(d.test_button.isEnabled())
+        d.provider.setCurrentText('OpenAI compatible')
+        d.address.setText('http://127.0.0.1:%d/v1' % server.server_port)
+        d.model.setText('fixture')
+        d.prompt.setPlainText('Read the current ROI')
+        d.test_button.click()
+        self.wait(d.send.isEnabled)
+        self.assertIn('Connection successful', d.log.toPlainText())
+        self.assertEqual([m['content'] for m in calls[0]['messages']], ['Connection test.', 'Reply only with OK.'])
+        self.assertEqual(d.prompt.toPlainText(), 'Read the current ROI')
+        d.test_button.click()
+        self.wait(d.send.isEnabled)
+        self.assertIn('401', d.log.toPlainText())
+        self.w.activateWindow()
+        d.prompt.setFocus()
+        self.app.processEvents()
+        QTest.keyClick(d.prompt, Qt.Key_Return, Qt.ControlModifier)
+        self.wait(lambda: len(calls) >= 5 and d.send.isEnabled())
+        text = d.log.toPlainText()
+        self.assertNotIn('sos', text)
+        self.assertNotIn('**', text)
+        self.assertRegex(text, r'(?s)Checked.*Done.*project.*\d\d:\d\d:\d\d$')
+        d.prompt.setPlainText('Try again')
+        d.send.click()
+        self.wait(d.send.isEnabled)
+        self.assertIn('This step did not run', d.log.toPlainText())
+        self.assertFalse(replies)
+
     def test_local_api_approval_and_image(self):
         requests = []
         rev = self.w.reviewer_api.revision()
@@ -653,7 +727,7 @@ else:
             self.assertNotIn(temporary['env']['AR_REVIEWER_SESSION'], text)
             old = json.loads(file.read_bytes())
             self.assertEqual(old['session'], temporary['env']['AR_REVIEWER_SESSION'])
-            self.assertEqual(len(old['tools']), 35)
+            self.assertEqual(len(old['tools']), len(w.reviewer_api.tools(True)))
             other = ReviewerBridge(w.reviewer_api)
             other.profile = file
             other.start()

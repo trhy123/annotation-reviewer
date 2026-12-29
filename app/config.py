@@ -847,8 +847,14 @@ def ensure_settings_ini() -> None:
     order_settings_ini(SETTINGS_INI_PATH)
 
 
-def video_file_filter() -> str:
-    return "Video files (*.avi *.mp4 *.mov *.mkv *.wmv *.m4v *.mts *.m2ts *.ts *.mpg *.mpeg *.webm *.flv *.asf *.3gp *.vob);;All files (*.*)"
+def video_file_filter(*, images=False) -> str:
+    from core.reviewer_core import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
+    patterns = ' '.join('*' + ext for ext in sorted(VIDEO_EXTENSIONS))
+    if images:
+        patterns += ' ' + ' '.join('*' + ext for ext in sorted(IMAGE_EXTENSIONS))
+    from app.i18n import tr
+    label = tr('Media files') if images else tr('Video files')
+    return label + ' (' + patterns + ');;' + tr('All files (*.*)')
 
 
 MANUAL_TRACK_EXTENSIONS = {".trk", ".txt", ".tsv"}

@@ -1,7 +1,8 @@
 """Editable model-number/class mapping shared by settings and annotation loading."""
 from app.i18n import tr
 from PySide6.QtCore import Qt, QSignalBlocker
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QTableWidgetItem, QAbstractItemView, QMessageBox, QSizePolicy, QApplication
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QColorDialog, QWidget, QHBoxLayout, QVBoxLayout, QTableWidgetItem, QAbstractItemView, QMessageBox, QSizePolicy, QApplication
 from ui.widgets import QPushButton
 from ui.widgets import QTableWidget
 from core.class_catalog import load_class_catalog, validate_classes
@@ -12,7 +13,18 @@ def set_class_choice_tips(window,combo):
         combo.setItemData(index,window.class_tips.get(combo.itemText(index),''),Qt.ItemDataRole.ToolTipRole)
 
 
-def apply_classes(window, classes, tips=None):
+def class_palette(settings):
+    from urllib.parse import unquote
+    palette = {}
+    for key in settings.allKeys():
+        if key.startswith('class_colors/'):
+            color = QColor(str(settings.value(key)))
+            if color.isValid():
+                palette[unquote(key.split('/',1)[1]).casefold()] = color.getRgb()[:3]
+    return palette
+
+
+def apply_classes(window, classes, tips=None, colors=None):
     classes = validate_classes(classes.items())
     if tips is None:
         tips={number:window.class_tips.get(name,'') for number,name in window.model_class_names.items()}
@@ -30,7 +42,12 @@ def apply_classes(window, classes, tips=None):
     for number in classes:
         if str(tips.get(number,'')).strip():window.settings.setValue(f'class_tips/{number}',str(tips[number]).strip())
     for number,group in enumerate(groups,1):window.settings.setValue(f'id_groups/{number}',','.join(group))
+    if colors is not None:
+        from urllib.parse import quote
+        for number,name in classes.items():
+            window.settings.setValue('class_colors/'+quote(name.casefold(),safe=''),colors[number])
     window.settings.sync()
+    window.class_colors = class_palette(window.settings)
     window.model_class_names,window.id_class_groups = load_class_catalog(window.settings.fileName())
     window.class_names = tuple(window.model_class_names.values())
     window.class_tips={name:str(tips.get(number,'')) for number,name in window.model_class_names.items()}
@@ -52,9 +69,9 @@ class ClassCatalogEditor(QWidget):
     def __init__(self, window):
         super().__init__(window);self.host=window
         layout=QHBoxLayout(self);layout.setContentsMargins(0,0,0,0);layout.setSpacing(4)
-        self.table=QTableWidget(3,0)
+        self.table=QTableWidget(4,0)
         self.table.horizontalHeader().hide()
-        self.table.setVerticalHeaderLabels([tr('Model ID'),tr('Class'),tr('Tip')])
+        self.table.setVerticalHeaderLabels([tr('Model ID'),tr('Class'),tr('Tip'),tr('Color')])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectColumns)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
@@ -62,7 +79,7 @@ class ClassCatalogEditor(QWidget):
         self.table.setMinimumWidth(0);self.table.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
         height=self.table.fontMetrics().height()+10
         self.table.verticalHeader().setDefaultSectionSize(height)
-        self.table.setFixedHeight(3*height+self.table.horizontalScrollBar().sizeHint().height()+4)
+        self.table.setFixedHeight(4*height+self.table.horizontalScrollBar().sizeHint().height()+4)
         layout.addWidget(self.table,1)
         controls=QVBoxLayout();controls.setSpacing(2);layout.addLayout(controls)
         self.edit=QPushButton(tr('Edit'));self.edit.setCheckable(True);self.edit.clicked.connect(self.edit_clicked)
@@ -70,6 +87,20 @@ class ClassCatalogEditor(QWidget):
         self.remove=QPushButton(tr('Remove'));self.remove.clicked.connect(self.remove_columns)
         controls.addWidget(self.edit);controls.addWidget(self.add);controls.addWidget(self.remove)
         self.reload()
+
+    def color_cell(self, column, name):
+        button = QPushButton()
+        def show_color(color):
+            button.setProperty('classColor',color.name())
+            button.setToolTip(color.name())
+            button.setStyleSheet('QPushButton { background-color: '+color.name()+'; border: 1px solid #888; }')
+        def choose():
+            color = QColorDialog.getColor(QColor(button.property('classColor')),self,tr('Color'))
+            if color.isValid():
+                show_color(color)
+        show_color(QColor(*self.host.class_colors.get(name.casefold(),(255,255,255))))
+        button.clicked.connect(choose)
+        self.table.setCellWidget(3,column,button)
 
     def reload(self):
         self.table.setColumnCount(len(self.host.model_class_names))
@@ -79,11 +110,14 @@ class ClassCatalogEditor(QWidget):
             tip=self.host.class_tips.get(name,'')
             self.table.setItem(2,column,QTableWidgetItem(tip))
             for row in (1,2):self.table.item(row,column).setToolTip(tip or name)
+            self.color_cell(column,name)
             self.table.setColumnWidth(column,90)
         self.edit.setChecked(False);self.set_editing(False)
 
     def set_editing(self, active):
         self.edit.setText(tr('Apply' if active else 'Edit'))
+        for column in range(self.table.columnCount()):
+            self.table.cellWidget(3,column).setEnabled(active)
         self.add.setEnabled(active);self.remove.setEnabled(active)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked|QAbstractItemView.EditTrigger.EditKeyPressed
                                   if active else QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -96,7 +130,9 @@ class ClassCatalogEditor(QWidget):
         try:
             items=[(self.table.item(0,i).text(),self.table.item(1,i).text()) for i in range(self.table.columnCount())]
             tips={int(self.table.item(0,i).text()):self.table.item(2,i).text() for i in range(self.table.columnCount())}
-            apply_classes(self.host,validate_classes(items),tips)
+            colors = {int(self.table.item(0,i).text()):self.table.cellWidget(3,i).property('classColor')
+                      for i in range(self.table.columnCount())}
+            apply_classes(self.host,validate_classes(items),tips,colors)
         except ValueError as exc:
             self.edit.setChecked(True);QMessageBox.warning(self,tr('Classes'),tr(str(exc)))
 
@@ -107,6 +143,7 @@ class ClassCatalogEditor(QWidget):
         self.table.setItem(0,column,QTableWidgetItem(str(number)))
         self.table.setItem(1,column,QTableWidgetItem(f'class{number}'))
         self.table.setItem(2,column,QTableWidgetItem(''))
+        self.color_cell(column,f'class{number}')
         self.table.setCurrentCell(1,column)
 
     def remove_columns(self):

@@ -16,6 +16,20 @@ from media.video_pts_index import VideoPtsIndex
 
 
 class VideoPtsIndexTests(unittest.TestCase):
+    def test_explicit_sidecar_shared_with_player(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'clip.mp4'
+            path.write_bytes(b'video')
+            target = video_pts_index.sidecar_index_path(path)
+            with patch.object(video_pts_index,'_scan_probe_index',return_value=([0.,.04],[1],{})) as scan:
+                args = dict(ffprobe_path=str(Path(tmp)/'probe'),nominal_fps=25.,expected_frames=2)
+                future = video_pts_index.request_video_pts_index(path,index_path=target,background=True,**args)
+                self.assertEqual(future.result(5).frame_count,2)
+                video_pts_index.release_background_index(future)
+                self.assertTrue(json.loads(target.read_text())['verified_decoded'])
+                self.assertEqual(video_pts_index.request_video_pts_index(path,**args).result(5).frame_count,2)
+                self.assertEqual(scan.call_count,1)
+
     def test_frame_and_pts_mapping_supports_variable_frame_intervals(self) -> None:
         index = VideoPtsIndex(
             "video.mp4",

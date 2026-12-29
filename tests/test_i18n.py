@@ -300,7 +300,8 @@ class LanguageTests(unittest.TestCase):
             for language, expected in [('zh_CN', '方向尺'), ('en', 'Direction'), ('zh_CN', '方向尺')]:
                 install(self.app, language)
                 self.assertEqual(combo.displayText(combo.itemText(1)), expected)
-            self.assertEqual(w.marker_table.rowCount(), 2)
+            self.assertEqual(w.marker_table.rowCount(), 3)
+            self.assertEqual(tr(w.marker_table.verticalHeaderItem(2).text()), '备注')
             self.assertEqual(tr('Direction'), '方向')
             self.assertIn('x_positive', w._marker_columns)
             self.assertIn('y_positive', w._marker_columns)

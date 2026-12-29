@@ -37,7 +37,9 @@ class MarkerTests(unittest.TestCase):
         w = self.select_marker('origin')
         origin = next(row for row in w.visible_markers() if row['key'] == 'origin')
         w.apply_marker_value(origin, dict(x=40, y=50, frame=1))
-        self.assertEqual(w.marker_table.rowCount(), 2)
+        self.assertEqual(w.marker_table.rowCount(), 3)
+        self.assertEqual(w.marker_table.verticalHeaderItem(2).text(), 'Note')
+        self.assertEqual(w.marker_table.item(2,w._marker_columns.index('origin')).text(),'Frame=1')
         col = w._marker_columns.index('x_positive')
         w.marker_table.setCurrentCell(0, col)
         w.marker_cell_clicked(0, col)
@@ -111,6 +113,86 @@ class MarkerTests(unittest.TestCase):
         item=w.marker_table.item(0,w._marker_columns.index('road'))
         self.assertIn('10.00 px', item.text())
         self.assertIn('5.00 cm', item.toolTip())
+
+    def test_geometry_drag_preserves_other_vertices_and_allows_cancel(self):
+        w = self.w
+        for kind in ('polyline', 'polygon', 'angle', 'oriented_angle'):
+            key = 'shape_' + kind
+            w.marker_types.append(dict(key=key, kind=kind, enabled=True, name=key, style={}))
+            w.update_marker_table()
+            self.select_marker(key)
+            w.marker_set_btn.click()
+            for xy in [(10,10),(60,50),(70,10)]:
+                w.accept_canvas_pick(*xy)
+            if w.canvas_pick:
+                w.marker_set_btn.click()
+            w.marker_set_btn.click()
+            self.assertEqual(len(w._vertices),3)
+            with patch.object(w, 'marker_widget_point', side_effect=lambda p:QPointF(*p)), \
+                 patch.object(w.canvas,'widget_to_video',return_value=(41,40)):
+                for event, pos in [(QEvent.MouseButtonPress,(60,50)), (QEvent.MouseMove,(41,40)),
+                                   (QEvent.MouseButtonRelease,(41,40))]:
+                    mouse=QMouseEvent(event,QPointF(*pos),QPointF(*pos),Qt.LeftButton,Qt.LeftButton,Qt.NoModifier)
+                    self.assertTrue(w.marker_arrow_event(mouse))
+            self.assertEqual(w._vertices,[[10,10],[41,40],[70,10]])
+            self.assertEqual(marker_value(w.session,key)['points'][1],[60,50])
+            w.marker_set_btn.click()
+            self.assertEqual(marker_value(w.session,key)['points'][1],[41,40])
+            w.marker_set_btn.click()
+            w._vertices[1][0] = 1
+            w.end_canvas_pick()
+            self.assertEqual(marker_value(w.session,key)['points'][1],[41,40])
+
+    def test_id_link_checks_respect_ranges_and_keep_unstructured_notes(self):
+        w = self.w
+        w.session.working_info_points['marker_notes'] = {'nest':dict(frame=5,ids=[4])}
+        w.session.working_info_events = [dict(type='flight',start=8,end=12,ids=[7],note='ID 4')]
+        for op,p,expected in [('swap_range',dict(id_a=4,id_b=7,ranges=[(6,9)]),['flight']),
+                              ('set_id',dict(track_id=4,new_id=2,ranges=[(4,8)]),['nest']),
+                              ('batch_edit',dict(commands=[dict(op='merge',params=dict(
+                                  source_id=4,target_id=7,ranges=[(1,10)]))]),['nest','flight'])]:
+            self.assertEqual([r['key'] for r in w.linked_id_changes(EditCommand(op,p))],expected)
+        self.assertEqual(w.session.working_info_events[0]['note'],'ID 4')
+
+    def test_marker_note_and_timestamp_roundtrip(self):
+        w = self.w
+        w.session.base_df['detected'] = True
+        w.session.base_df['confidence'] = 90.
+        w.session.rebuild()
+        w.marker_types.append(dict(key='clock', kind='timestamp', enabled=True, name='Clock', style={}))
+        w.update_marker_table()
+        self.select_marker('clock')
+        from datetime import datetime
+        start = datetime.now().astimezone().replace(microsecond=0)
+        with patch.object(w, 'frame_elapsed_seconds',return_value=61.25):
+            w.marker_set_btn.click()
+            w.update_marker_table()
+        stamp = datetime.fromisoformat(marker_value(w.session,'clock'))
+        self.assertLessEqual(start, stamp)
+        self.assertLessEqual(stamp, datetime.now().astimezone())
+        col = w._marker_columns.index('clock')
+        self.assertIn('01:01.250', w.marker_table.item(2,col).toolTip())
+        def edit():
+            dialog = QApplication.activeModalWidget()
+            for field, value in zip(dialog.findChildren(QLineEdit), ('2','4,7','example')):
+                field.setText(value)
+            from PySide6.QtWidgets import QDialogButtonBox
+            dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+        QTimer.singleShot(0,edit)
+        w.marker_cell_double_clicked(2,col)
+        self.assertIn('ID=4,7',w.marker_table.item(2,col).text())
+        with patch.object(w, 'sync_video_to_frame') as jump:
+            w.marker_cell_clicked(2,col)
+            jump.assert_called_once_with(2,update_panels=True)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        with patch.object(w.session, 'last_saved_path', None):
+            path = Path(folder.name)/'notes.sqlite'
+            w.session.save_edited_as(path)
+            reopened=type(w.session)()
+            reopened.load_annotation(path)
+            self.assertEqual(reopened.working_info_points['marker_notes']['clock'],
+                             dict(frame=2,ids=[4,7],text='example'))
 
     def test_custom_direction_style_and_pick(self):
         from core.markers import parse_marker_value, marker_text

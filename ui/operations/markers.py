@@ -15,7 +15,7 @@ from app.i18n import tr
 from core.markers import (
     AXIS_KEYS, DEFAULT_TYPES, FRAME_MARKERS, analysis_boundary, analysis_boundary_key, default_marker_kind,
     clean_marker_style, marker_coordinate, GEOMETRY_KINDS, measure_geometry,
-    marker_text, marker_value, parse_marker_value, reference_key,
+    marker_text, marker_value, parse_marker_value, reference_key, link_ids,
     validate_marker_reference, with_origin,
 )
 from core.reviewer_core import EditCommand, display_track_id, safe_float, safe_int
@@ -95,7 +95,7 @@ class OperationsMarkersMixin:
         types.clicked.connect(self.open_marker_types)
         controls.addWidget(types)
         layout.addWidget(group)
-        table = self.marker_table = ToggleSelectionTable(2, 0, panel)
+        table = self.marker_table = ToggleSelectionTable(3, 0, panel)
         table.setSortingEnabled(False)
         table.setItemDelegate(MarkerStylePreviewDelegate(table))
         table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
@@ -109,14 +109,14 @@ class OperationsMarkersMixin:
         header.setSectionsClickable(True)
         header.setSortIndicatorShown(False)
         header.sectionHandleDoubleClicked.connect(lambda _section: table.resizeColumnsToContents())
-        table.setVerticalHeaderLabels([tr('Value'), tr('Symbol')])
+        table.setVerticalHeaderLabels([tr('Value'), tr('Symbol'), tr('Note')])
         row_height = max(header.fontMetrics().height(), table.fontMetrics().height()) + 5
         table.verticalHeader().setMinimumSectionSize(row_height)
         header.setFixedHeight(row_height)
-        for row in range(2):
+        for row in range(3):
             table.verticalHeaderItem(row).setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             table.setRowHeight(row, row_height)
-        table.setMinimumHeight(3 * row_height + table.horizontalScrollBar().sizeHint().height() + 2 * table.frameWidth())
+        table.setMinimumHeight(4 * row_height + table.horizontalScrollBar().sizeHint().height() + 2 * table.frameWidth())
         header.sectionClicked.connect(self.goto_marker)
         table.cellClicked.connect(self.marker_cell_clicked)
         table.cellDoubleClicked.connect(self.marker_cell_double_clicked)
@@ -148,6 +148,7 @@ class OperationsMarkersMixin:
                     table.setHorizontalHeaderItem(col, QTableWidgetItem())
                     table.setItem(0, col, QTableWidgetItem())
                     table.setItem(1, col, QTableWidgetItem())
+                    table.setItem(2, col, QTableWidgetItem())
                 if saved in columns:
                     table.setCurrentCell(max(0, selected_row), columns.index(saved))
                 else:
@@ -161,6 +162,21 @@ class OperationsMarkersMixin:
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 set_help(header, row.get('tip') or tr(DEFAULT_TYPES.get(key, ('', '', ''))[2]))
                 value = self._marker_draft if self.picking_marker_key == key else marker_value(self.session, key)
+                note = self.marker_note(key, row['kind'], value)
+                cell = table.item(2, col)
+                text = f"Frame={note['frame']}" if note.get('frame') else ''
+                if note.get('ids'):
+                    text += ' ID=' + ','.join(map(str,note['ids']))
+                cell.setText((text + ' ' + note.get('text','')).strip())
+                tip = cell.text()
+                if note.get('frame'):
+                    tip += ' · ' + self.marker_elapsed_time(note['frame'])
+                cell.setToolTip(tip)
+                cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if cell.text() and not columns_changed:
+                    width = min(190,table.fontMetrics().horizontalAdvance(cell.text())+12)
+                    if table.columnWidth(col)<width:
+                        table.setColumnWidth(col,width)
                 if row['kind'] == 'direction':
                     text = ''
                     if value:
@@ -184,7 +200,10 @@ class OperationsMarkersMixin:
                     show_marker_symbol(table.item(1,col),key,row['kind'],row.get('style'))
                     continue
                 item.setText(marker_text(value))
-                item.setToolTip(marker_text(marker_coordinate(self.session, key)) if row['kind'] == 'coordinate' and reference_key(value)
+                if row['kind'] == 'frame' and value:
+                    item.setToolTip(self.reference_time_tip(value))
+                else:
+                    item.setToolTip(marker_text(marker_coordinate(self.session, key)) if row['kind'] == 'coordinate' and reference_key(value)
                                 else item.text())
                 show_marker_symbol(table.item(1, col), key, row['kind'], row.get('style'))
             if columns_changed:
@@ -211,8 +230,82 @@ class OperationsMarkersMixin:
         self.marker_set_btn.setEnabled(col >= 0)
 
 
+    def marker_elapsed_time(self, frame):
+        from media.video_timeline import format_video_time
+        return format_video_time(self.frame_elapsed_seconds(frame), show_hours=True)
+
+    def marker_note(self, key, kind, value):
+        note = dict(self.session.working_info_points.get('marker_notes', {}).get(key, {}))
+        if 'frame' not in note:
+            if kind == 'frame':
+                note['frame'] = value
+            elif isinstance(value, dict):
+                note['frame'] = value.get('frame')
+        return note
+
+    def reference_time_tip(self, start, end=None):
+        def label(frame):
+            return tr('Frame {frame}', frame=frame) + ' · ' + self.marker_elapsed_time(frame)
+        return label(start) if end in (None, start) else label(start) + ' — ' + label(end)
+
+    def jump_reference(self, start, end=None):
+        if start:
+            self.sync_video_to_frame(max(start, min(self.current_frame, end or start)), update_panels=True)
+
+    def edit_marker_note(self, column):
+        key = self._marker_columns[column]
+        kind = self.visible_markers()[column]['kind']
+        note = self.marker_note(key, kind, marker_value(self.session,key))
+        result = self.edit_reference_note(note)
+        if result is None:
+            return
+        notes = dict(self.session.working_info_points.get('marker_notes', {}))
+        if any(result.values()):
+            notes[key] = result
+        else:
+            notes.pop(key,None)
+        self.commit_info_points({'marker_notes':notes or None}, note=f'Edit marker note {key}', sync=False)
+
+    def edit_reference_note(self, note, interval=None):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tr('Note'))
+        layout = QFormLayout(dialog)
+        if interval:
+            layout.addRow(tr('Frame:'), QLabel(self.reference_time_tip(*interval)))
+        else:
+            frame = QLineEdit(str(note.get('frame') or self.current_frame))
+            layout.addRow(tr('Frame:'),frame)
+        ids = QLineEdit(', '.join(map(str,note.get('ids',[]))))
+        text = QLineEdit(note.get('text',''))
+        layout.addRow(tr('IDs:'),ids)
+        layout.addRow(tr('Note:'),text)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        layout.addRow(buttons)
+        buttons.rejected.connect(dialog.reject)
+        result = {}
+        def save():
+            try:
+                f = None if interval or not frame.text().strip() else int(frame.text())
+                if f is not None and (f < 1 or self.session.total_frames and f > self.session.total_frames):
+                    raise ValueError
+                tracks = link_ids([int(x) for x in ids.text().replace('，',',').split(',') if x.strip()])
+            except ValueError:
+                QMessageBox.warning(dialog,tr('Note'),tr('Enter a valid frame and comma-separated integer IDs.'))
+                return
+            result.update(frame=f, ids=tracks, text=text.text().strip())
+            dialog.accept()
+        buttons.accepted.connect(save)
+        accepted = dialog.exec()
+        dialog.deleteLater()
+        return result if accepted else None
+
     def marker_cell_clicked(self, row, column):
         self.end_canvas_pick()
+        if row == 2:
+            key = self._marker_columns[column]
+            note = self.marker_note(key, self.visible_markers()[column]['kind'], marker_value(self.session,key))
+            self.jump_reference(note.get('frame'))
+            return
         if row == 1 and self.marker_table.item(row, column).isSelected():
             self.goto_marker(column, select_value=False)
 
@@ -220,6 +313,8 @@ class OperationsMarkersMixin:
         self.end_canvas_pick()
         if row == 0:
             self.edit_marker_text(self._marker_columns[column])
+        elif row == 2:
+            self.edit_marker_note(column)
 
     def open_marker_types(self):
         from ui.marker_types import MarkerTypesDialog
@@ -299,14 +394,23 @@ class OperationsMarkersMixin:
             return
         if kind in GEOMETRY_KINDS:
             if self.prepare_for_annotation_edit():
-                self.start_canvas_pick(('geometry', key), tr('Click vertices or drag a segment. Apply or right-click to finish. Esc cancels.'))
-                self._vertices = []
-                self._geometry_frame = self.current_frame
+                value = marker_value(self.session, key)
+                if value and value['frame'] != self.current_frame:
+                    self.sync_video_to_frame(value['frame'], update_panels=True)
+                self.start_canvas_pick(('geometry', key), tr('Drag vertices or click to add. Apply or right-click to finish. Esc cancels.'))
+                self._vertices = [list(p) for p in value['points']] if value else []
+                self._geometry_frame = value['frame'] if value else self.current_frame
+                self._vertex_drag = None
                 self.marker_set_btn.setText(tr('Apply'))
             else:
                 self.marker_set_btn.setChecked(False)
             return
-        if kind in ('text','number','choice','timestamp'):
+        if kind == 'timestamp':
+            self.marker_set_btn.setChecked(False)
+            from datetime import datetime
+            stamp = datetime.now().astimezone().isoformat(timespec='milliseconds')
+            self.apply_marker_value(row, stamp)
+        elif kind in ('text','number','choice'):
             self.edit_marker_text(key)
         elif kind == 'frame':
             if self.prepare_for_annotation_edit():
@@ -411,6 +515,7 @@ class OperationsMarkersMixin:
             self.marker_set_btn.setText(tr('Set'))
             self._line_press = None
             self._vertices = []
+            self._vertex_drag = None
         self.canvas_pick = None
         self._direction_drag = None
         self._drag_start = False
@@ -431,6 +536,8 @@ class OperationsMarkersMixin:
                 self.end_canvas_pick()
                 return True
             vertex = [round(x),round(y)]
+            if len(self._vertices) == 3 and self.visible_markers()[self._marker_columns.index(target[1])]['kind'] in ('angle','oriented_angle'):
+                return True
             if not self._vertices or vertex != self._vertices[-1]:
                 self._vertices.append(vertex)
             self.canvas.update()
@@ -474,9 +581,11 @@ class OperationsMarkersMixin:
             hits = self.session.hit_test(self.current_frame, x, y)
             if not hits:
                 return True
-            text = f"ID {hits[0]['track_id']}"
+            event['ids'] = link_ids([*event.get('ids', []), int(hits[0]['track_id'])])
+            text = None
         self.end_canvas_pick()
-        event['note'] = ' '.join(filter(None, [event.get('note'), text]))
+        if text:
+            event['note'] = ' '.join(filter(None, [event.get('note'), text]))
         events[col] = event
         self.commit_info_events(events, note='Edit event note', edited_indices=(col,))
         return True
@@ -566,6 +675,8 @@ class OperationsMarkersMixin:
             return
         self.end_canvas_pick()
         self.apply_marker_value(row,value)
+        if key in self._marker_columns:
+            self.marker_table.setCurrentCell(0,self._marker_columns.index(key))
         self.canvas.update()
 
     def geometry_measurement(self,value):
@@ -609,8 +720,10 @@ class OperationsMarkersMixin:
             pts = [QPointF(self.marker_widget_point(p)) for p in points]
             painter.save()
             painter.setPen(QPen(QColor('#ffe600'),2))
-            for p in pts:
-                painter.drawEllipse(p,3.,3.)
+            for i,p in enumerate(pts):
+                selected = self.canvas_pick == ('geometry',row['key']) and i == self._vertex_drag
+                radius = 6. if selected else 3.
+                painter.drawEllipse(p,radius,radius)
             if row['kind']=='polygon' and len(pts)>=3:
                 pts.append(pts[0])
             for a,b in zip(pts,pts[1:]):
@@ -642,14 +755,33 @@ class OperationsMarkersMixin:
             painter.drawText(end+QPointF(5., -6.), str(self.marker_name(row)))
             painter.restore()
 
+    def nearby_vertex(self, points, pos):
+        distances = [(QPointF(self.marker_widget_point(p))-pos).manhattanLength() for p in points]
+        if distances and min(distances) <= 10:
+            return distances.index(min(distances))
+
     def marker_arrow_event(self, event):
         kind = event.type()
+        if self.canvas_pick and self.canvas_pick[0] == 'geometry' and self._vertex_drag is not None:
+            if kind in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonRelease):
+                point = self.canvas.widget_to_video(event.position().toPoint(), allow_outside=True)
+                if point is not None:
+                    self._vertices[self._vertex_drag] = [round(v) for v in point]
+                    self.canvas.update()
+                if kind == QEvent.Type.MouseButtonRelease:
+                    self._vertex_drag = None
+                return True
         if self.canvas_pick and self.canvas_pick[0] in ('geometry','direction') and self._direction_drag is None:
             if kind == QEvent.Type.MouseButtonPress:
                 if event.button() == Qt.RightButton and self.canvas_pick[0]=='geometry':
                     self.finish_geometry()
                     return True
                 if event.button() == Qt.LeftButton:
+                    if self.canvas_pick[0] == 'geometry' and self._vertices:
+                        self._vertex_drag = self.nearby_vertex(self._vertices,event.position())
+                        if self._vertex_drag is not None:
+                            self.canvas.update()
+                            return True
                     self._line_press = event.position().toPoint()
                     return True
             if kind == QEvent.Type.MouseButtonRelease and event.button()==Qt.LeftButton and self._line_press is not None:
@@ -664,6 +796,19 @@ class OperationsMarkersMixin:
         if (kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton
                 and not self.canvas.marker_pick_active and self.command_mode_tabs.currentWidget() is self.edit_tab_widget
                 and self.edit_tabs.currentWidget() is self.markers_tab_widget):
+            for col,row in enumerate(self.visible_markers()):
+                if row['kind'] not in GEOMETRY_KINDS:
+                    continue
+                value = marker_value(self.session,row['key'])
+                if not value or value['frame'] != self.current_frame:
+                    continue
+                vertex = self.nearby_vertex(value['points'],event.position())
+                if vertex is not None:
+                    self.marker_table.setCurrentCell(0,col)
+                    self.set_selected_marker()
+                    if self.canvas_pick == ('geometry',row['key']):
+                        self._vertex_drag = vertex
+                    return True
             for row, start, end in self.marker_arrows():
                 key = row['key']
                 distances = [(QPointF(p)-event.position()).manhattanLength() for p in (start, end)]
@@ -810,11 +955,20 @@ class OperationsMarkersMixin:
                 other = marker_value(self.session, paired_key)
                 if other is not None and ((side == 'start' and value > other) or (side == 'end' and value < other)):
                     raise ValueError('Start must not be after End.')
+        changes = {}
+        if kind in ('text','number','choice','timestamp','box_id'):
+            notes = dict(self.session.working_info_points.get('marker_notes', {}))
+            if not set(notes.get(key, {})).difference({'frame'}):
+                if value is not None:
+                    notes[key] = {'frame':int(self.current_frame)}
+                else:
+                    notes.pop(key, None)
+                changes['marker_notes'] = notes or None
         if kind == 'frame' and key in FRAME_MARKERS:
             _, operation, parameter = FRAME_MARKERS[key]
             self.confirm_and_apply(EditCommand(operation, {parameter: value}, note=f"Set {key}"), confirm=False)
         elif key in DEFAULT_TYPES and kind not in ('coordinate', 'direction') and kind == default_marker_kind(key):
-            if self.commit_info_points({key: value}, note=f"Set {key}") and key == 'review_notes':
+            if self.commit_info_points({key: value, **changes}, note=f"Set {key}") and key == 'review_notes':
                 if hasattr(self, 'operation_input_history'):
                     self.operation_input_history.queue('notes')
         else:
@@ -834,7 +988,7 @@ class OperationsMarkersMixin:
             if kind == 'coordinate':
                 keys = {item['key'] for item in self.marker_definitions() if item['kind'] == 'coordinate'}
                 validate_marker_reference(key, reference_key(value), keys, values)
-            self.commit_info_points({'markers': values}, note=f"Set {key}")
+            self.commit_info_points({'markers': values, **changes}, note=f"Set {key}")
             if key in AXIS_KEYS or key == 'origin':
                 self.refresh_display()
                 self.refresh_metric_grid_overlay()

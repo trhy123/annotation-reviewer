@@ -91,7 +91,7 @@ class Frame_PresenterMixin:
         self.current_frame = frame_id
         if hasattr(self,'pose_panel'):
             self.pose_panel.refresh()
-            if self.region_panel.active():
+            if self.region_panel.active() or self.region_panel.display.isChecked():
                 self.region_panel.refresh()
         pending_index = self.video_index_pending()
         book = get_video_timeline(self.session.video_path) if pending_index else None

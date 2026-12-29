@@ -22,6 +22,56 @@ class OverlayTextReuseTests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_interpolation_keeps_class_color_between_blue_corners(self):
+        import numpy as np
+        from rendering.reviewer_render import render_display_configured_frame
+        from rendering.overlay_data_store import colors_for_annotations, FLAG_INTERPOLATED
+        palette={'wasp':(233,150,11),'bee':(0,255,0)}
+        for cls in ('wasp','bee','other'):
+            item=dict(x=100,y=100,w=100,h=100,source='interp',track_id=1)
+            item['class']=cls
+            output=render_display_configured_frame(np.zeros((200,200,3),np.uint8),1,
+                {'data':[item]}, {},dict(class_colors=palette,show_ids=False,box_thickness=3,show_hud=False))
+            rgb=palette.get(cls,(255,255,255))
+            for x,y in ((60,50),(140,150),(50,140),(150,60)):
+                self.assertEqual(tuple(output[y,x,::-1]),(70,130,255))
+            self.assertEqual(tuple(output[50,100,::-1]),rgb)
+            arrays=records_to_arrays([item])
+            self.assertTrue(arrays['flags'][0]&FLAG_INTERPOLATED)
+            colors=colors_for_annotations(arrays['class_codes'],arrays['flags'],OverlayStyle(class_colors=palette),np.array([cls]))
+            self.assertEqual(tuple(colors[0,:3]),rgb)
+
+    def test_ends_controls_interpolated_boxes_and_point_quadrants(self):
+        import numpy as np
+        from rendering.reviewer_render import render_display_configured_frame
+        from rendering.overlay_data_store import FLAG_INTERPOLATED
+        from rendering.gl_overlay_renderer import build_geometry_instances
+        for cls in ('bee','hornet','other'):
+            row = dict(frame=1,x=100,y=100,w=100,h=100,track_id=1,source='interp')
+            row['class'] = cls
+            palette = {cls:(15,210,80)}
+            for ends in (True,False):
+                options = dict(class_colors=palette,show_ids=False,box_thickness=3,show_hud=False,
+                               point_size=40,point_fill=False,show_track_ends=ends)
+                def raster(mode):
+                    return render_display_configured_frame(np.zeros((200,200,3),np.uint8),1,
+                        {'data':[row]}, {},dict(options,marker_mode=mode))
+                blue = (70,130,255)
+                color = palette[cls]
+                self.assertEqual(tuple(raster('box')[50,60,::-1]),blue if ends else color)
+                out = raster('point')
+                if ends:
+                    for x,y in [(114,86),(86,114)]:
+                        self.assertEqual(tuple(out[y,x,::-1]),blue)
+                    self.assertEqual(tuple(out[86,86,::-1]),color)
+                else:
+                    self.assertFalse(np.any(out[:,:,0]==255))
+                packet = OverlayDataStore().build_packet(1,generation=1,image_size=(200,200),
+                     style=OverlayStyle(marker_mode='point',class_colors=palette,show_track_ends=ends),
+                     dynamic_items=[row],use_snapshot=False)
+                self.assertEqual(bool(packet.flags[0]&FLAG_INTERPOLATED),ends)
+                self.assertEqual(build_geometry_instances(packet)[0,18],5 if cls=='hornet' and not ends else 2)
+
     def test_gl_text_reuses_layout_but_moves_and_recolors_current_labels(self):
         import numpy as np
         from dataclasses import replace

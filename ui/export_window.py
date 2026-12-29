@@ -1,13 +1,12 @@
 from __future__ import annotations
 from app.i18n import tr
 
-import os
-import subprocess
 import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QProgressBar, QVBoxLayout, QWidget
+from ui.path_links import FileReceipt, reveal
 from ui.widgets import QDialog, QLabel, QPushButton
 
 
@@ -37,7 +36,7 @@ class ExportProgressWindow(QDialog):
 
         layout = QVBoxLayout(self)
         self.title_label = QLabel(tr("Exporting annotated video..."))
-        self.file_label = QLabel(str(self.output_path))
+        self.file_label = FileReceipt(str(self.output_path))
         self.file_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.elapsed_label = QLabel(tr("Elapsed: 0:00.0"))
         self.progress = QProgressBar()
@@ -84,7 +83,7 @@ class ExportProgressWindow(QDialog):
         self.timer.stop()
         self.update_elapsed()
         self.title_label.setText(tr('Export complete: {v0}', v0=(self.finished_path.name)))
-        self.file_label.setText(tr(str(self.finished_path)))
+        self.file_label.show_paths(str(self.finished_path),self.finished_path)
         self.progress.setValue(self.progress.maximum())
         self.cancel_btn.setEnabled(False)
         self.close_btn.setEnabled(True)
@@ -110,12 +109,11 @@ class ExportProgressWindow(QDialog):
         self.cancel_btn.setEnabled(False)
         self.close_btn.setEnabled(True)
 
+    def keyPressEvent(self, event):
+        if event.key()==Qt.Key_Escape and self.cancel_btn.isEnabled():
+            self.cancelRequested.emit()
+            return
+        super().keyPressEvent(event)
+
     def open_in_explorer(self) -> None:
-        path = self.finished_path or self.output_path
-        try:
-            if os.name == "nt":
-                subprocess.Popen(["explorer", "/select,", str(path)])
-            else:
-                subprocess.Popen(["xdg-open", str(path.parent)])
-        except Exception:
-            pass
+        reveal(self.finished_path or self.output_path)

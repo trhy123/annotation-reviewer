@@ -19,7 +19,7 @@ class FrameMarkerHudTests(unittest.TestCase):
                     merge_original_preview=float('nan'),merge_final_preview=float('nan'),
                     _bind_derived=float('nan'),_binding_candidate_preview=float('nan'))
         final=dict(normal,x=200,track_id=2,merge_original_preview=False,merge_final_preview=False,_bind_derived=True)
-        canvas.set_overlay([normal,final],show_ids=False)
+        canvas.set_overlay([normal,final],show_ids=False,text_style=OverlayStyle(class_colors={'hornet':(255,220,0)}))
         image=QImage(canvas.size(),QImage.Format_RGB32);image.fill(0)
         painter=QPainter(image)
         try:canvas.draw_vector_annotations(painter)

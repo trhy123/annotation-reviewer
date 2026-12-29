@@ -1,5 +1,5 @@
 from __future__ import annotations
-from core.reviewer_core import safe_int
+from core.reviewer_core import AnnotationSession, safe_int
 from rendering.track_text import TEXT_ANCHORS, TEXT_PLACEMENTS, label_lines
 
 import hashlib
@@ -97,8 +97,7 @@ class OverlayStyle:
     id_font_weight: int = 500
     id_outline_width: float = 1.0
     id_outline_rgba: tuple[int, int, int, int] = (0, 0, 0, 255)
-    bee_rgba: tuple[int, int, int, int] = (35, 210, 80, 255)
-    hornet_rgba: tuple[int, int, int, int] = (255, 220, 0, 255)
+    class_colors: Mapping[str, tuple[int,int,int]] = field(default_factory=dict)
     interpolated_rgba: tuple[int, int, int, int] = (70, 130, 255, 255)
     other_rgba: tuple[int, int, int, int] = (255, 255, 255, 255)
     selected_alpha: int = 72
@@ -122,8 +121,7 @@ class OverlayStyle:
             int(self.id_font_weight),
             round(float(self.id_outline_width), 3),
             tuple(self.id_outline_rgba),
-            tuple(self.bee_rgba),
-            tuple(self.hornet_rgba),
+            tuple(sorted((key,tuple(value)) for key,value in self.class_colors.items())),
             tuple(self.interpolated_rgba),
             tuple(self.other_rgba),
             int(self.selected_alpha),
@@ -657,7 +655,13 @@ class OverlayDataStore:
             class_codes[legacy_bind_class & ~is_hornet] = CLASS_BEE
         flags = np.zeros(len(data), dtype=np.uint16)
         flags[detected != 0] |= FLAG_DETECTED
-        flags[source_interp | position_interp] |= FLAG_INTERPOLATED
+        pose_interp, = text_flags('pose_review',lambda name: 'interpolated' in name)
+        state_interp, = text_flags('state',lambda name: 'interp' in name)
+        interpolated = source_interp | position_interp | pose_interp | state_interp
+        for name in ('interpolated','is_interpolated'):
+            if name in data:
+                interpolated |= _numeric_array(data,name,dtype=np.int16)[order]!=0
+        flags[interpolated] |= FLAG_INTERPOLATED
         flags[first != 0] |= FLAG_FIRST
         flags[last != 0] |= FLAG_LAST
         # ``matched`` and ``source=manual_merge`` are historical provenance,
@@ -804,6 +808,7 @@ class OverlayDataStore:
                     generation=int(generation),
                 )
 
+        names = np.empty(0,dtype=object)
         auto_layer: AutoOverlayLayer | None = None
         if snapshot is None or not use_snapshot:
             base_xywh = np.empty((0, 4), dtype=np.float32)
@@ -846,6 +851,7 @@ class OverlayDataStore:
             base_xywh = snapshot.xywh[start:end]
             track_ids = snapshot.track_ids[start:end]
             classes = snapshot.class_codes[start:end]
+            names = np.asarray(snapshot.class_names,dtype=object)[snapshot.class_ids[start:end]]
             confidences = snapshot.confidences[start:end]
             flags = snapshot.flags[start:end].copy()
             hashes = snapshot.uid_hashes[start:end]
@@ -878,6 +884,7 @@ class OverlayDataStore:
             base_xywh = base_xywh[order]
             track_ids = track_ids[order]
             classes = classes[order]
+            names = np.concatenate((names,[str(item.get("class","")).strip().casefold() for item in dynamic_items]))[order]
             confidences = confidences[order]
             flags = flags[order]
             hashes = hashes[order]
@@ -885,6 +892,7 @@ class OverlayDataStore:
         if hidden_tracks and track_ids.size:
             keep = ~np.isin(track_ids, list(hidden_tracks))
             base_xywh, track_ids, classes = base_xywh[keep], track_ids[keep], classes[keep]
+            names = names[keep]
             confidences, flags, hashes = confidences[keep], flags[keep], hashes[keep]
 
         if authoritative_final_hashes is not None and hashes.size:
@@ -905,6 +913,7 @@ class OverlayDataStore:
                 base_xywh = base_xywh[keep]
                 track_ids = track_ids[keep]
                 classes = classes[keep]
+                names = names[keep]
                 confidences = confidences[keep]
                 flags = flags[keep]
                 hashes = hashes[keep]
@@ -925,7 +934,7 @@ class OverlayDataStore:
                 rects[:, 1] = base_xywh[:, 1] - base_xywh[:, 3] * 0.5
                 rects[:, 2] = base_xywh[:, 0] + base_xywh[:, 2] * 0.5
                 rects[:, 3] = base_xywh[:, 1] + base_xywh[:, 3] * 0.5
-            colors = colors_for_annotations(classes, flags, style)
+            colors = colors_for_annotations(classes, flags, style, names)
             widths = np.full(len(rects), max(0.0, float(style.box_width)), dtype=np.float32)
             apply_marker_box_styles(track_ids, flags, style, colors, widths)
             widths[(flags & FLAG_MERGE_FINAL) != 0] *= 2.0
@@ -937,6 +946,8 @@ class OverlayDataStore:
                 colors,
                 style,
             )
+        if not style.show_track_ends:
+            flags &= np.uint16(~FLAG_INTERPOLATED)
         candidate_outline = (
             ((flags & FLAG_MATCHED) != 0)
             & ((flags & FLAG_MERGE_FINAL) == 0)
@@ -1168,7 +1179,8 @@ def build_auto_overlay_layer(
         rects[:, 1] = xywh[:, 1] - xywh[:, 3] * 0.5
         rects[:, 2] = xywh[:, 0] + xywh[:, 2] * 0.5
         rects[:, 3] = xywh[:, 1] + xywh[:, 3] * 0.5
-    colors = colors_for_annotations(classes, flags, style)
+    names = np.asarray(snapshot.class_names,dtype=object)[snapshot.class_ids[start:end][order]]
+    colors = colors_for_annotations(classes, flags, style, names)
     widths = np.full(len(rects), max(0.0, float(style.box_width)), dtype=np.float32)
     apply_marker_box_styles(track_ids, flags, style, colors, widths)
     widths[(flags & FLAG_MERGE_ORIGINAL) != 0] = np.minimum(
@@ -1227,9 +1239,15 @@ def merge_original_first_order(flags: np.ndarray) -> np.ndarray:
 
 @lru_cache(maxsize=8192)
 def deterministic_track_rgb(track_id: int) -> tuple[int, int, int]:
-    rng = np.random.default_rng(abs(int(track_id) * 9973 + 17))
-    bgr = tuple(int(value) for value in rng.integers(70, 255, size=3))
-    return bgr[2], bgr[1], bgr[0]
+    import colorsys
+    first = ((255,240,0), (41,226,74), (64,194,255), (255,72,78), (255,144,20),
+             (227,83,248), (8,224,192), (255,82,160))
+    i = int(track_id) - 1
+    if 0 <= i < len(first):
+        return first[i]
+    hue = ((i-len(first))*0.61803398875 + 0.62) % 1.0
+    rgb = colorsys.hsv_to_rgb(hue, (0.87,0.65,0.78)[i%3], (0.91,1.)[i%2])
+    return tuple(round(255*v) for v in rgb)
 
 
 def apply_marker_box_styles(track_ids, flags, style, colors, widths):
@@ -1244,19 +1262,27 @@ def apply_marker_box_styles(track_ids, flags, style, colors, widths):
             widths[mask] = width
 
 
-def colors_for_annotations(classes: np.ndarray, flags: np.ndarray, style: OverlayStyle) -> np.ndarray:
+def is_interpolated(item):
+    return AnnotationSession._row_is_interpolated(item) or 'interpolated' in str(item.get('pose_review',''))
+
+
+def corner_segments(vertices):
+    for i,start in enumerate(vertices):
+        for end in (vertices[i-1],vertices[(i+1)%4]):
+            yield start,start+(end-start)*.2
+
+
+def colors_for_annotations(classes: np.ndarray, flags: np.ndarray, style: OverlayStyle, names=None) -> np.ndarray:
     colors = np.tile(_rgba(style.other_rgba, (255, 255, 255, 255)), (len(classes), 1))
-    colors[classes == CLASS_BEE] = _rgba(style.bee_rgba, (35, 210, 80, 255))
-    colors[classes == CLASS_HORNET] = _rgba(style.hornet_rgba, (255, 220, 0, 255))
-    interpolated = (flags & FLAG_INTERPOLATED) != 0
-    colors[interpolated & (classes != CLASS_HORNET)] = _rgba(style.interpolated_rgba, (70, 130, 255, 255))
-    merge_final = (flags & FLAG_MERGE_FINAL) != 0
-    colors[merge_final & (classes == CLASS_BEE)] = _rgba(style.bee_rgba, (35, 210, 80, 255))
-    colors[merge_final & (classes == CLASS_HORNET)] = _rgba(style.hornet_rgba, (255, 220, 0, 255))
+    if names is None:
+        names = np.asarray(['','bee','hornet'],dtype=object)[classes]
+    for name,rgb in style.class_colors.items():
+        colors[names==name] = _rgba(rgb,style.other_rgba)
     original = (flags & FLAG_MERGE_ORIGINAL) != 0
     colors[original] = np.asarray((0, 0, 0, 255), dtype=np.uint8)
     colors[(flags & FLAG_RAW_DISCARDED) != 0] = np.asarray((0,0,0,255),dtype=np.uint8)
-    colors[(flags & FLAG_PREVIEW_ESTIMATE) != 0] = _rgba(style.interpolated_rgba, (70,130,255,255))
+    estimated = ((flags & FLAG_PREVIEW_ESTIMATE)!=0) & ((flags & FLAG_INTERPOLATED)==0)
+    colors[estimated] = _rgba(style.interpolated_rgba, (70,130,255,255))
     colors[(flags & FLAG_PREVIEW_DIM) != 0,3] = (colors[(flags & FLAG_PREVIEW_DIM) != 0,3] * 0.3).astype(np.uint8)
     return np.ascontiguousarray(colors, dtype=np.uint8)
 
@@ -1296,9 +1322,8 @@ def records_to_arrays(items: Sequence[Mapping[str, Any]]) -> dict[str, np.ndarra
         if str(item.get('_lab_marker','')).strip() == 'R':
             flags[index] |= FLAG_PREVIEW_RECOVERED
         if item.get('Source') and not item.get('detected', 1):
-            flags[index] |= FLAG_INTERPOLATED | FLAG_PREVIEW_ESTIMATE
-        source = f"{item.get('source', '')} {item.get('position_source', '')}".lower()
-        if "interp" in source:
+            flags[index] |= FLAG_PREVIEW_ESTIMATE
+        if is_interpolated(item):
             flags[index] |= FLAG_INTERPOLATED
         if bool(item.get("is_first_frame", False)):
             flags[index] |= FLAG_FIRST

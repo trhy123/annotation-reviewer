@@ -29,6 +29,7 @@ from PySide6.QtOpenGL import (
 from rendering.overlay_data_store import (
     CLASS_HORNET,
     FLAG_FIRST,
+    FLAG_INTERPOLATED,
     FLAG_LAST,
     FLAG_MATCHED,
     FLAG_MERGE_FINAL,
@@ -206,7 +207,10 @@ void main() {
         highp float edge = abs(max(q.x, q.y));
         highp float coverage = clamp(width * 0.5 + 0.5 - edge, 0.0, 1.0);
         if (marker > 0.5 && coverage > 0.0) {
-            output_color = vec4(v_color.rgb, max(output_color.a, v_color.a * coverage));
+            highp vec2 ends = min(p, size_px-p);
+            bool corner = flag(flags, 2.0) > 0.5 && all(lessThanEqual(ends, size_px*0.2));
+            output_color = vec4(corner ? vec3(70.0,130.0,255.0)/255.0 : v_color.rgb,
+                                max(output_color.a, v_color.a * coverage));
         }
         if (matched > 0.5) {
             highp float diagonal = min(
@@ -226,11 +230,12 @@ void main() {
                 output_color = v_fill_color;
             }
             highp float circle_edge = abs(length(p - center) - radius);
-            if (circle_edge <= width * 0.5) {
-                output_color = v_color;
-            }
             if (selected > 0.5 && center_distance <= radius) {
                 output_color = vec4(v_color.rgb, selected_alpha);
+            }
+            if (circle_edge <= width * 0.5) {
+                bool quarter = flag(flags, 2.0) > 0.5 && (p.x-center.x)*(p.y-center.y) < 0.0;
+                output_color = quarter ? vec4(vec3(70.0,130.0,255.0)/255.0, v_color.a) : v_color;
             }
         }
         if (marker > 2.5 && selected > 0.5) {
@@ -1310,7 +1315,7 @@ def build_geometry_instances(packet: FrameOverlayPacket) -> np.ndarray:
         markers = np.full((auto_count,), marker, dtype=np.float32)
         if marker == 2.0 and len(packet.class_codes) == auto_count:
             class_codes = np.ascontiguousarray(packet.class_codes, dtype=np.uint8)
-            markers[class_codes == np.uint8(CLASS_HORNET)] = 5.0
+            markers[(class_codes == CLASS_HORNET) & ((packet_flags & FLAG_INTERPOLATED) == 0)] = 5.0
         result[:auto_count, 18] = markers
         result[:auto_count, 19] = max(0, min(255, int(packet.selected_alpha))) / 255.0
     if manual_count:

@@ -29,7 +29,9 @@ def review_question(window, title, text):
 
 def _detached_dialogs(window):
     # These Reviewer dialogs intentionally have no Qt parent on Windows.
-    dialogs = (('postprocess', getattr(getattr(window, 'inference_ui', None), 'dialog', None)),
+    dialogs = (('clip', getattr(window,'clip_dialog',None)),
+               ('script', getattr(window,'script_dialog',None)),
+               ('postprocess', getattr(getattr(window, 'inference_ui', None), 'dialog', None)),
                ('export_progress', getattr(window, 'export_progress_dialog', None)))
     return {d: name for name, d in dialogs if d is not None and isValid(d)
             and d.isVisible() and not d.property('reviewerPrivate')}
@@ -187,6 +189,8 @@ def discover(window):
     for prefix, obj in (('tracking', window.tracking_controller.panel),
                         ('inference.details', getattr(window, 'inference_details', None)),
                         ('roi', getattr(window, 'region_panel', None)),
+                        ('roi.search', getattr(getattr(window, 'region_panel', None), 'search_dialog', None)),
+                        ('roi.mask_settings', getattr(getattr(window,'region_panel',None),'mask_dialog',None)),
                         ('roi.shape', getattr(getattr(window, 'region_panel', None), 'shape_dialog', None)),
                         ('events.types', getattr(window,'event_types_dialog',None)),
                         ('events.boris', getattr(window,'boris_match_dialog',None)),
@@ -199,6 +203,8 @@ def discover(window):
                         ('pose.arrow_style', getattr(getattr(window,'pose_panel',None),'arrow_dialog',None)),
                         ('trajectory', window.trajectory_panel),
                         ('filter.rows', window.filter_rows_editor), ('filter.ids', window.filter_ids_editor),
+                        ('clip', getattr(window,'clip_dialog',None)),
+                        ('indexes',getattr(window,'video_index_dialog',None)),
                         ('script', window.script_dialog),
                         ('script.replay', getattr(window.script_dialog, 'replay', None)),
                         ('batch', getattr(window, 'batch_dialog', None)),

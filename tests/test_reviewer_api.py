@@ -342,6 +342,11 @@ os.environ['AR_REVIEWER_DISCOVERY'] = %r
             before = json.loads(self.run_client(init + """
 s = request('state')
 assert s['mcp_access'] == 'read_only'
+from scripts.reviewer_mcp import _profile
+for tool in _profile()['tools']:
+    schema = tool['inputSchema']['properties'].get('revision')
+    if schema is not None:
+        assert schema['minItems'] == schema['maxItems'] == len(s['revision']) == 4
 print(json.dumps(s['revision']))
 """, ''))
             dialog.off.click()
@@ -388,7 +393,8 @@ async def check():
         assert actions == {'control', 'open_file', 'save_as', 'canvas', 'edit', 'edit_range',
                            'seek', 'select', 'update_box', 'undo', 'redo', 'playback',
                            'tracking', 'trajectory', 'shortcut', 'batch', 'camera', 'events',
-                           'scale', 'inference', 'cancel_job', 'export_video', 'dialog_choice'}
+                           'scale', 'inference', 'cancel_job', 'export_video', 'dialog_choice',
+                           'source_edit', 'build_indexes', 'roi'}
         assert names - actions == {'jobs', 'scene', 'state', 'annotations', 'history', 'trajectory_state',
                                    'project', 'controls', 'table', 'items', 'image', 'window_info'}
         assert {'state', 'annotations', 'project', 'controls', 'canvas', 'edit', 'image'} <= names

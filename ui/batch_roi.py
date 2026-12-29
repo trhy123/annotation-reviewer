@@ -11,12 +11,14 @@ from media.analysis_clock import source_video_fingerprint
 from ui.widgets import QComboBox, QLabel, QLineEdit, QPushButton
 
 
-def install(dialog):
-    row = QHBoxLayout()
+def install(dialog, row=None):
+    separate = row is None
+    if separate:
+        row = QHBoxLayout()
     row.addWidget(QLabel(tr('ROI')))
     dialog.roi_mode = QComboBox()
     for label, key in [('Auto per video', 'auto'), ('ROI file or manifest', 'file'),
-                       ('Use current template', 'template'), ('Fit two arenas', 'fit'), ('No ROI', 'off')]:
+                       ('Use current template', 'template'), ('Find per video', 'fit'), ('No ROI', 'off')]:
         dialog.roi_mode.add_translated_item(tr(label), key)
     dialog.roi_path = QLineEdit()
     dialog.roi_path.setPlaceholderText('*.roi.json / *.roi-batch.json / *.sqlite')
@@ -40,7 +42,8 @@ def install(dialog):
     dialog.roi_mode.currentIndexChanged.connect(controls)
     dialog.roi_choose.clicked.connect(choose)
     dialog.roi_apply.clicked.connect(lambda: apply_selected(dialog))
-    dialog.layout().insertLayout(1, row)
+    if separate:
+        dialog.layout().insertLayout(1, row)
     controls()
 
 
@@ -61,8 +64,11 @@ def resolve(dialog, job):
     mode = job.get('roi_mode', 'auto')
     job.update(roi=None, roi_error='', roi_source='No ROI')
     try:
-        if mode in ('fit', 'off'):
-            job['roi_source'] = 'Fit two arenas' if mode == 'fit' else 'No ROI'
+        if mode == 'fit':
+            job['roi_source'] = 'Find per video'
+            job['roi_search'] = dict(search=panel.search_options(), apply=panel.apply_options())
+            return
+        if mode == 'off':
             return
         if mode == 'file':
             roi = load_roi(job['roi_path'], video)
@@ -74,6 +80,9 @@ def resolve(dialog, job):
                 raise ValueError('Enable a template in Calibrate → ROI first.')
             roi['video'].update(name=video.name, video_sample_sha256=source_video_fingerprint(video))
             origin = 'Template'
+        elif (job.get('bout') or {}).get('roi'):
+            roi = load_roi(job['bout']['roi'], video)
+            origin = 'Boutlist'
         elif job.get('raw_cache'):
             from ui.inference_controller import cache_metadata, replay_roi
             metadata = cache_metadata(job['raw_cache'])
@@ -88,15 +97,26 @@ def resolve(dialog, job):
         job['roi_error'] = str(exc)
 
 
+def tooltip(job, value):
+    path = (job.get('bout') or {}).get('roi') if job.get('roi_source') == 'Boutlist' else job.get('roi_path')
+    return tr(job.get('roi_error') or path or value)
+
+
 def summary(job):
     if job.get('roi_error'):
         return tr('Check ROI')
     roi = job.get('roi')
     source = tr(job.get('roi_source', 'Auto'))
+    if job.get('roi_mode') == 'fit' and job.get('roi_search'):
+        opts = job['roi_search']['search']
+        label = tr('{kind} × {count}', kind=tr(opts['kind'].replace('_',' ').title()), count=opts['count'])
+        if opts.get('scale_percent', 100) != 100:
+            return f"{label} · {opts['scale_percent']}%"
+        return label
     if not roi:
         return source
     if not roi.get('enabled'):
         return tr('No ROI')
     shapes = [s for s in roi['shapes'] if s.get('enabled', True)]
     count = sum(s['op'] == 'include' for s in shapes)
-    return tr('{origin}  +{positive}  −{negative}', origin=source, positive=count, negative=len(shapes)-count)
+    return tr('{origin} · {positive} in / {negative} out', origin=source, positive=count, negative=len(shapes)-count)

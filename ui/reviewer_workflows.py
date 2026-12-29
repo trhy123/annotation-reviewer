@@ -117,7 +117,7 @@ class WorkflowActions:
         return self._jobs(job_id)
 
     def _events(self, kind: str, index: int = None, event_type: str = None, start: int = None,
-                end: int = None, note: str = None, event_kind: str = None):
+                end: int = None, note: str = None, event_kind: str = None, ids: list[int] = None):
         """Add, update or delete a project event. Zero-based index, inclusive frames. Optional event_kind: auto, interval or point."""
         w = self.parent()
         rows = w.normalized_info_events()
@@ -138,6 +138,9 @@ class WorkflowActions:
             if (any(type(row.get(k)) is not int for k in ('start', 'end'))
                     or not 1 <= row['start'] <= row['end'] <= w.session.max_frame):
                 raise ValueError('Invalid event interval.')
+            if ids is not None:
+                from core.markers import link_ids
+                row['ids'] = link_ids(ids)
             if event_kind is not None:
                 if event_kind not in ('auto','point','interval') or (event_kind=='point' and row['start']!=row['end']):
                     raise ValueError('Use auto, interval or a single-frame point.')
@@ -230,6 +233,72 @@ class WorkflowActions:
         start = self.job_serial
         w.accept_export_settings(destination=dest)
         return self._jobs(self.job_serial) if self.job_serial > start else dict(status='not_started')
+
+    def _source_edit(self, kind: str, target: str = None, output: str = None,
+                     source_frame: int = None, target_frame: int = None, search_frames: int = 0,
+                     offset: int = None):
+        """Open Clip or run match, align (SQLite only) or clip (current Trim/Crop rules). Absolute local paths only. Poll jobs and cancel_job."""
+        from ui.clip_dialog import show_clip
+        w = self.parent()
+        if kind not in ('open','match','align','clip') or not w.session.video_path:
+            raise ValueError('Open a video and choose open, match, align or clip.')
+        dialog = show_clip(w)
+        if dialog.busy or dialog.source!=Path(w.session.video_path):
+            raise ValueError('Finish the current task or reopen Clip.')
+        if kind=='open':
+            return dict(open=True)
+        paired = kind!='clip'
+        dialog.tabs.setCurrentIndex(int(paired))
+        if paired:
+            video = Path(target) if target else dialog.other
+            if not video or not video.is_absolute() or video.drive.startswith(chr(92)*2) or not video.is_file():
+                raise ValueError('Choose a local target video.')
+            if video!=dialog.other:
+                dialog.set_other(video)
+                if dialog.other!=video:
+                    raise ValueError(dialog.status.text())
+            dialog.sync.setChecked(False)
+            for i,value in enumerate((source_frame,target_frame)):
+                field = dialog.ranges[i][2]
+                if value is not None:
+                    if not 1<=value<=field.maximum():
+                        raise ValueError('Frame outside video.')
+                    field.setValue(value)
+            if not 0<=search_frames<=dialog.radius.maximum():
+                raise ValueError('Invalid number of search frames.')
+            dialog.radius.setValue(search_frames)
+        if kind=='match':
+            dialog.find()
+        else:
+            if kind=='align':
+                if offset is None or not dialog.shift.minimum()<=offset<=dialog.shift.maximum():
+                    raise ValueError('Confirm a valid frame offset.')
+                dialog.sync.setChecked(True)
+                dialog.shift.setValue(offset)
+            path = Path(output or '')
+            if not path.is_absolute() or path.drive.startswith(chr(92)*2) or path.exists():
+                raise ValueError('Choose a new local output.')
+            dialog.output.setText(str(path))
+            dialog.output.setModified(True)
+            dialog.export()
+        if not dialog.busy:
+            raise ValueError(dialog.status.text())
+        return dict(dialog.busy[2])
+
+    def _build_indexes(self, videos: list):
+        """Build PTS indexes beside a list of local videos through the index queue."""
+        w = self.parent()
+        paths = [Path(p) for p in videos]
+        if not paths or any(not p.is_absolute() or p.drive.startswith(chr(92)*2) or not p.is_file() for p in paths):
+            raise ValueError('Choose local video files.')
+        w.open_video_indexes()
+        d = w.video_index_dialog
+        if d.running or any(row['status'] in ('pending','cancelled','error') for row in d.jobs):
+            raise ValueError('Finish or clear the current index queue first.')
+        d.beside.setChecked(True)
+        d.add_paths(paths)
+        d.start()
+        return dict(d.task)
 
     def _inference(self, kind: str, videos: list = None):
         """single with current settings, queue(videos) in Batch, start/stop selected (all if no selection), pause or stop_single."""

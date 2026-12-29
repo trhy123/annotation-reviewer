@@ -1,5 +1,6 @@
 from __future__ import annotations
 from PySide6.QtCore import QSettings
+from media.still import IMAGE_EXTENSIONS, ImageCapture
 from pathlib import Path
 from typing import Any
 from media.video_frame_reader import OrdinalVideoCapture
@@ -58,7 +59,9 @@ def apply_preview_decoder(capture, options=None):
     capture.prefer_ffmpeg = True
 
 
-def open_video_capture(path: Path | str, *, preview=True) -> cv2.VideoCapture:
+def open_video_capture(path: Path | str, *, preview=True) -> cv2.VideoCapture | ImageCapture:
+    if Path(path).suffix.lower() in IMAGE_EXTENSIONS:
+        return ImageCapture(path)
     path_text = str(path)
     cap = None
     settings=QSettings(str(SETTINGS_INI_PATH),QSettings.Format.IniFormat)

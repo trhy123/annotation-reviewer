@@ -50,8 +50,8 @@ class DataManualMixin:
         jump_row = QHBoxLayout()
         self.manual_seg_first_btn = PlaybackButton(tr("|◁"))
         self.manual_seg_last_btn = PlaybackButton(tr("▷|"))
-        self.manual_prev_segment_select_btn = QPushButton(tr("<<"))
-        self.manual_next_segment_select_btn = QPushButton(tr(">>"))
+        self.manual_prev_segment_select_btn = PlaybackButton(tr("<<"))
+        self.manual_next_segment_select_btn = PlaybackButton(tr(">>"))
         self.manual_seg_first_btn.setFixedWidth(32)
         self.manual_seg_last_btn.setFixedWidth(32)
         self.manual_prev_segment_select_btn.setFixedWidth(32)
@@ -62,7 +62,7 @@ class DataManualMixin:
         self.manual_next_segment_select_btn.clicked.connect(lambda: self.select_adjacent_manual_segment(1))
         for btn in [self.manual_prev_segment_select_btn, self.manual_seg_first_btn, self.manual_seg_last_btn, self.manual_next_segment_select_btn]:
             jump_row.addWidget(btn)
-        self.manual_binding_refresh_btn = QPushButton(tr("↻"))
+        self.manual_binding_refresh_btn = PlaybackButton(tr("↻"))
         self.manual_binding_refresh_btn.setFixedWidth(28)
         set_help(self.manual_binding_refresh_btn, help_message('data.manual.manual_binding_refresh_btn'))
         self.manual_binding_refresh_btn.clicked.connect(

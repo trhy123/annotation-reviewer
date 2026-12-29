@@ -134,6 +134,26 @@ class BrowseWindowTests(unittest.TestCase):
         self.assertEqual(window.exact_paused_return_state, PlaybackState.PLAYING)
         self.assertEqual([e.frame for e in window.browse_history.positions.entries], [1, 30])
 
+    def test_canvas_clicks_restore_previous_and_next_selection(self):
+        window, history = self.window, self.window.browse_history
+        window.session.working_df.loc[2, 'track_id'] = 2
+        window.session.rebuild_indexes()
+        with patch.object(window, 'require_video_index', return_value=True):
+            window.seek_frame(1)
+            window.handle_canvas_click(11, 20, False, False)
+            self.assertEqual(window.active_track_id, 1)
+            window.seek_frame(2)
+            # Displaying another frame follows ID 1 without selecting another box.
+            self.assertEqual(window.current_active_row()['_review_uid'], 'orig:2')
+            window.seek_frame(3)
+            window.handle_canvas_click(13, 20, False, False)
+            self.assertEqual(window.active_track_id, 2)
+        history.browse(-1, selection=True)
+        self.assertEqual((window.current_frame, window.active_track_id), (1, 1))
+        history.browse(1, selection=True)
+        self.assertEqual((window.current_frame, window.active_track_id), (3, 2))
+        self.assertFalse(window.session.commands)
+
     def test_selection_restore_and_deleted_uid(self):
         window, history = self.window, self.window.browse_history
         window.select_uid('orig:1')

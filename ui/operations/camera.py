@@ -390,7 +390,7 @@ class OperationsCameraMixin:
                 if points != self._camera_timeline_last.get(frame):
                     self._camera_picture_refs[frame] = book.reference(frame)
             self._camera_timeline_last = copy.deepcopy(self.camera_motion_keyframes)
-        if not self.session.annotation_path and (self.session.working_df is None or self.session.working_df.empty):
+        if not (self.session.video_path or self.session.annotation_path) and self.session.working_df.empty:
             return
         if geometry:
             self.session.invalidate_incremental_save()
@@ -590,6 +590,7 @@ class OperationsCameraMixin:
         self._camera_geometry_version = FLOAT_CAMERA
         self._camera_review_settings = revised
         self._camera_geometry_reference_frame = reference
+        self.add_history_event("camera_review", "Camera review settings", frames=str(reference or ""), kind="camera")
         self.recompute_camera_motion_from_keyframes(refresh=True)
         self.mark_camera_motion_modified('Camera model review changed')
         self.sync_camera_motion_controls()
@@ -2634,7 +2635,7 @@ class OperationsCameraMixin:
             self.camera_motion_keyframes = keyframes
             self.recompute_camera_motion_from_keyframes(refresh=True)
             self.mark_camera_motion_modified("Estimated camera keyframes")
-            self.statusBar().showMessage(tr('Estimated {v0} camera keyframe(s). Save the CSV to persist them.', v0=(len(keyframes))))
+            self.statusBar().showMessage(tr('Estimated {v0} camera keyframe(s). Save annotations to keep them.', v0=(len(keyframes))))
         finally:
             cap.release()
             self.end_loading()

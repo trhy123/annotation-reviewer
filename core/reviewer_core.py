@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from core.markers import event_fields
 import copy
 import json
 import math
@@ -10,6 +11,7 @@ import weakref
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from media.still import IMAGE_EXTENSIONS
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -93,6 +95,9 @@ VIDEO_EXTENSIONS = {
     ".asf",
     ".3gp",
     ".vob",
+    ".3g2", ".divx", ".dv", ".f4v", ".h264", ".h265", ".hevc", ".m1v", ".m2v",
+    ".mjpeg", ".mjpg", ".mpv", ".mxf", ".ogv", ".qt", ".rm", ".rmvb",
+    ".mod", ".tod", ".m2t", ".mpe", ".ivf", ".y4m", ".gif",
 }
 
 
@@ -1002,7 +1007,7 @@ class AnnotationSession:
             number = safe_int(meta.get(key), None)
             if number is not None:
                 self.info_points[key] = number
-        for key, kind in (('axis_origin', dict), ('markers', dict), ('marker_types', list)):
+        for key, kind in (('axis_origin', dict), ('markers', dict), ('marker_types', list), ('marker_notes', dict)):
             if isinstance(meta.get(key), kind):
                 self.info_points[key] = meta[key].copy()
         self.working_info_points = dict(self.info_points)
@@ -1012,9 +1017,7 @@ class AnnotationSession:
                 "type": str(event.get("type", "")).strip(),
                 "start": int(safe_int(event.get("start"), 1) or 1),
                 "end": int(safe_int(event.get("end"), 1) or 1),
-                **({"note": str(event["note"])} if event.get("note") else {}),
-                **({"event_kind": "interval"} if event.get("event_kind") == "interval" else {}),
-                **({"boris": event["boris"]} if isinstance(event.get("boris"), dict) else {}),
+                **event_fields(event),
             }
             for event in list(raw_events or [])
             if isinstance(event, dict) and str(event.get("type", "")).strip()
@@ -1710,9 +1713,7 @@ class AnnotationSession:
                 if start > end:
                     start, end = end, start
                 events.append({"type": event_type, "start": int(start), "end": int(end),
-                               **({"note": str(event["note"])} if event.get("note") else {}),
-                               **({"event_kind": "interval"} if event.get("event_kind") == "interval" else {}),
-                               **({"boris": event["boris"]} if isinstance(event.get("boris"), dict) else {})})
+                               **event_fields(event)})
             self.working_info_events = events
             return out
         return out
@@ -2185,7 +2186,7 @@ class AnnotationSession:
                 continue
             left_box = points[left]
             right_box = points[right]
-            first = left if include_anchor_frames else left + 1
+            first = left if include_anchor_frames and left == ordered_frames[0] else left + 1
             stop = right + 1 if include_anchor_frames else right
             for n, frame in enumerate(requested_frames(first, stop)):
                 if n % 64 == 0:
@@ -2485,9 +2486,9 @@ class AnnotationSession:
         points = values['info_points']
         # Legacy readers can still use their existing top-level field names.
         for key in REVIEWER_METADATA_KEYS:
-            if key in values and key not in ('markers', 'marker_types'):
+            if key in values and key not in ('markers', 'marker_types', 'marker_notes'):
                 values[key] = points.get(key)
-        for key in ('markers', 'marker_types'):
+        for key in ('markers', 'marker_types', 'marker_notes'):
             values.pop(key, None)
         values.update({key: points[key] for key in ('bout_id', 'trial_id') if key in points})
         values.update(nest_x_px=points.get('hive_x_px'), nest_y_px=points.get('hive_y_px'))
@@ -2645,7 +2646,7 @@ class AnnotationSession:
         # The open/save path is authoritative even when a project was copied.
         for field in ANNOTATION_FILE_COLUMNS:
             values.pop(field, None)
-        remove_metadata = verification_fields | {'verify_types', 'markers', 'marker_types', 'track_labels', *ANNOTATION_FILE_COLUMNS}
+        remove_metadata = verification_fields | {'verify_types', 'markers', 'marker_types', 'marker_notes', 'track_labels', *ANNOTATION_FILE_COLUMNS}
         points = values['info_points']
         values.update(hive_x_px=points.get('hive_x_px'), hive_y_px=points.get('hive_y_px'))
         values.update(video=video['video_path'], origin_video_file=video['video_path'],

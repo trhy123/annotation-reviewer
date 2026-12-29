@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QWidget
 from rendering.gl_overlay_renderer import GlOverlayRenderer, axis_label_offset
 from rendering.gl_video_renderer import GlVideoFrameRenderer
-from rendering.overlay_data_store import FrameOverlayPacket
+from rendering.overlay_data_store import FrameOverlayPacket, is_interpolated, corner_segments
 from rendering.overlay_data_store import (FLAG_DETECTED, FLAG_MERGE_ORIGINAL, FLAG_RAW_DISCARDED,
                                          FLAG_RAW_ID, OverlayStyle, TextInstance, track_text_instances)
 from rendering.hud_renderer import positioned_text_runs
@@ -1520,31 +1520,10 @@ class _VideoCanvasMixin:
     def class_qcolor(self, item: dict[str, Any]) -> QColor:
         if item.get('_preview_discarded'):
             return QColor(0, 0, 0)
-        if item.get('_preview_key') and not item.get('detected', 1):
+        if item.get('_preview_key') and not item.get('detected', 1) and not is_interpolated(item):
             return QColor(70, 130, 255)
-        cls = str(item.get("class", "")).strip().lower()
-        manual_status = str(item.get("manual_match_status", "")).strip().lower()
-        binding_state = str(item.get("manual_binding_state", "")).strip().lower()
-        if bool(
-            (safe_int(item.get("merge_final_preview"), 0) == 1)
-            or (safe_int(item.get("_bind_derived"), 0) == 1)
-            or binding_state == "final"
-            or manual_status == "matched_final"
-        ):
-            return QColor(255, 220, 0) if cls == "hornet" else QColor(35, 210, 80)
-        detected = safe_int(item.get("detected"), 0) or 0
-        source_text = str(item.get("source", "")).strip().lower()
-        position_source_text = str(item.get("position_source", "")).strip().lower()
-        manual_identity_text = str(item.get("manual_identity", "")).strip()
-        if cls == "hornet":
-            return QColor(255, 220, 0)
-        if "interp" in source_text or "interp" in position_source_text:
-            return QColor(70, 130, 255)
-        if source_text == "manual_merge" and manual_identity_text and position_source_text not in {"auto", "auto_interp"}:
-            return QColor(70, 130, 255)
-        if detected == 0:
-            return QColor(60, 130, 255)
-        return QColor(35, 210, 80)
+        cls = str(item.get("class", "")).strip().casefold()
+        return QColor(*self.overlay_text_style.class_colors.get(cls,(255,255,255)))
 
     def draw_outlined_text(self, painter: QPainter, pos: QPoint, text: str, fill: QColor, *, size: float, weight: int, outline: QColor | None = None, outline_width: float = 2, italic: bool = False) -> None:
         font = QFont()
@@ -1658,12 +1637,21 @@ class _VideoCanvasMixin:
             painter.setPen(no_pen)
         else:
             painter.setPen(QPen(outline, self.overlay_box_thickness * (2.0 if merge_final else 1.0)))
-        if cls == "hornet":
+        quarters = self.overlay_text_style.show_track_ends and is_interpolated(item)
+        if cls == "hornet" and not quarters:
             if self.overlay_box_thickness > 0:
                 painter.drawLine(QPointF(center.x() - radius, center.y() - radius), QPointF(center.x() + radius, center.y() + radius))
                 painter.drawLine(QPointF(center.x() - radius, center.y() + radius), QPointF(center.x() + radius, center.y() - radius))
         else:
-            painter.drawEllipse(QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2))
+            circle = QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2)
+            painter.drawEllipse(circle)
+            if quarters and self.overlay_box_thickness > 0:
+                pen = painter.pen()
+                pen.setColor(QColor(70,130,255))
+                pen.setCapStyle(Qt.FlatCap)
+                painter.setPen(pen)
+                for angle in (0,180):
+                    painter.drawArc(circle,angle*16,90*16)
 
     def draw_vector_trails(self, painter: QPainter) -> None:
         if self.picture_size is None or not (self.overlay_ribbons or self.overlay_trails):
@@ -2002,7 +1990,7 @@ class _VideoCanvasMixin:
             color = self.class_qcolor(item)
             if item.get('_preview_discarded'):
                 color = QColor(0,0,0)
-            elif item.get('Source') and not item.get('detected',1):
+            elif item.get('Source') and not item.get('detected',1) and not is_interpolated(item):
                 color = QColor(70,130,255)
             painter.setOpacity(0.3 if item.get('_preview_dim') else 1.0)
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -2066,6 +2054,14 @@ class _VideoCanvasMixin:
                 # The export packet adds half a pixel to each nonzero box outline.
                 painter.setPen(QPen(box_color, display_thickness + (.5 if self._export_clip is not None else 0.)))
                 self.paint_box_outline(painter, rect, quad)
+                if self.overlay_text_style.show_track_ends and is_interpolated(item):
+                    corners = list(quad)[:4] if quad is not None else (
+                        rect.topLeft(),rect.topRight(),rect.bottomRight(),rect.bottomLeft())
+                    pen = painter.pen()
+                    pen.setColor(QColor(70,130,255))
+                    painter.setPen(pen)
+                    for a,b in corner_segments(corners):
+                        painter.drawLine(a,b)
                 if manual_matched:
                     diagonal_color = color if merge_final else self.manual_identity_color(item, color)
                     diagonal_thickness = (
@@ -2721,6 +2717,9 @@ class _VideoCanvasMixin:
                     text, QColor(255,255,255), size=14, weight=600,
                     outline=QColor(0,0,0), outline_width=2)
                 return
+            panel = getattr(self,'region_panel',None)
+            if panel is not None and not self.file_preview_active():
+                panel.paint_mask(painter)
             gl_overlay_drawn = self.render_gl_overlay(painter)
             if self.file_preview_active():
                 self.draw_export_preview(painter, gl_overlay_drawn)

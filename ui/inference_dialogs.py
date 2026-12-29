@@ -35,7 +35,7 @@ from ui.inference_controller import install_batch_controls
 from ui.inference_controller import prepare_batch
 from ui.inference_controller import protect_inputs
 from pathlib import Path
-from core.reviewer_core import VIDEO_EXTENSIONS
+from core.reviewer_core import VIDEO_EXTENSIONS, IMAGE_EXTENSIONS
 from core.reviewer_core import safe_int
 from typing import Any
 from media.video_frame_reader import OrdinalVideoCapture
@@ -90,8 +90,8 @@ class BatchInferenceDialog(QDialog):
         self.table.horizontalHeader().setStretchLastSection(False)
         self.table.setColumnWidth(0, 75)
         self.table.setColumnWidth(1, 75)
-        self.table.setColumnWidth(2, 750)
-        self.table.setColumnWidth(3, 750)
+        self.table.setColumnWidth(2, 388)
+        self.table.setColumnWidth(3, 388)
         self.table.setColumnWidth(4, 55)
         self.table.setColumnWidth(5, 147)
         self.table.horizontalHeader().moveSection(5, 2)
@@ -108,7 +108,7 @@ class BatchInferenceDialog(QDialog):
         self.table.addAction(copy_action)
         layout.addWidget(self.table, 1)
         row = QHBoxLayout()
-        self.add_btn = QPushButton(tr("Add videos"))
+        self.add_btn = QPushButton(tr("Add media"))
         self.clear_btn = QPushButton(tr("Remove"))
         self.out_dir_edit = QLineEdit(self.main.display_file_path(resolve_config_path(self.main.settings.value("inference/output_dir", DEFAULT_INFERENCE_OUTPUT_CONFIG), INFERENCE_RESULTS_DIR)))
         self.browse_btn = QPushButton(tr("Choose"))
@@ -148,12 +148,19 @@ class BatchInferenceDialog(QDialog):
         self.parallel_spin.valueChanged.connect(lambda v: self.main.settings.setValue("inference/parallel_jobs", int(v)))
         self.auto_parallel_check.toggled.connect(self.handle_auto_parallel_changed)
         self.same_folder_check.toggled.connect(lambda checked: self.main.settings.setValue("inference/output_same_video_folder", int(checked)))
+        self.list_btn = QPushButton(tr("Path list"))
+        self.list_btn.clicked.connect(self.import_paths)
+        self.list_btn.setToolTip(tr("UTF-8 text file, one video path per line."))
         row.addWidget(self.add_btn)
+        row.addWidget(self.list_btn)
         row.addWidget(self.clear_btn)
-        row.addWidget(QLabel(tr("Results folder")))
-        row.addWidget(self.out_dir_edit, 1)
-        row.addWidget(self.browse_btn)
-        row.addWidget(self.same_folder_check)
+        row.addStretch()
+        folder = QHBoxLayout()
+        folder.addWidget(QLabel(tr("Results folder")))
+        folder.addWidget(self.out_dir_edit, 1)
+        folder.addWidget(self.browse_btn)
+        folder.addWidget(self.same_folder_check)
+        layout.addLayout(folder)
         row.addWidget(QLabel(tr("Jobs")))
         row.addWidget(self.parallel_spin)
         row.addWidget(self.auto_parallel_check)
@@ -169,6 +176,8 @@ class BatchInferenceDialog(QDialog):
         self.handle_auto_parallel_changed(self.auto_parallel_check.isChecked())
         self.refresh_table()
         install_batch_controls(self)
+        self.mode_combo.currentIndexChanged.connect(self.sync_list_button)
+        self.sync_list_button()
         self.update_queue_controls()
         from ui.help_text import install_dialog_help
         install_dialog_help(self)
@@ -177,16 +186,34 @@ class BatchInferenceDialog(QDialog):
         if self.mode_combo.currentData() == "replay":
             add_batch_caches(self)
             return
-        paths, _ = QFileDialog.getOpenFileNames(self, tr("Add videos"), self.main.remembered_dir("paths/last_video_dir", SCRIPT_DIR), tr(video_file_filter()))
+        paths, _ = QFileDialog.getOpenFileNames(self, tr("Add videos or images"), self.main.remembered_dir("paths/last_video_dir", SCRIPT_DIR), tr(video_file_filter(images=True)))
         self.add_video_paths(paths)
 
-    def add_video_paths(self, paths: list[str]) -> None:
+    def sync_list_button(self):
+        self.list_btn.setEnabled(self.mode_combo.currentData() != 'replay')
+
+    def import_paths(self):
+        path, _ = QFileDialog.getOpenFileName(self, tr("Path list"), "", "Text (*.txt *.lst);;All files (*)")
+        if not path:
+            return
+        try:
+            file = Path(path)
+            entries = [line.strip().strip('"') for line in file.read_text(encoding='utf-8-sig').splitlines() if line.strip()]
+            paths = [(file.parent / entry).resolve() for entry in entries]
+            valid = [p for p in paths if p.suffix.lower() in VIDEO_EXTENSIONS | IMAGE_EXTENSIONS and p.is_file()]
+            self.add_video_paths([str(p) for p in valid])
+            if len(valid) != len(paths):
+                QMessageBox.warning(self, tr('Path list'), tr('Skipped invalid paths: {n}', n=len(paths)-len(valid)))
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, tr('Path list'), str(exc))
+
+    def add_video_paths(self, paths: list[str], sources=None) -> None:
         if self.mode_combo.currentData() == "replay":
             add_batch_caches(self, paths)
             return
         existing = {str(Path(job.get("video", "")).resolve()).lower() for job in self.jobs if job.get("video") and not job.get("removed")}
         for path in paths:
-            if Path(path).suffix.lower() in VIDEO_EXTENSIONS:
+            if Path(path).suffix.lower() in VIDEO_EXTENSIONS | IMAGE_EXTENSIONS:
                 key = str(Path(path).resolve()).lower()
                 if key in existing:
                     continue
@@ -194,6 +221,7 @@ class BatchInferenceDialog(QDialog):
                 self.main.remember_dir("paths/last_video_dir", path)
                 self.jobs.append({
                     "video": str(path),
+                    "bout": (sources or {}).get(str(path)),
                     "status": "pending",
                     "frame": 0,
                     "total": self.probe_total_frames(path),
@@ -218,6 +246,8 @@ class BatchInferenceDialog(QDialog):
         QApplication.clipboard().setText("\n".join(lines))
 
     def probe_total_frames(self, path: str | Path) -> int:
+        if Path(path).suffix.lower() in IMAGE_EXTENSIONS:
+            return 1
         try:
             cap = OrdinalVideoCapture(str(path))
             if cap.isOpened():
@@ -289,6 +319,9 @@ class BatchInferenceDialog(QDialog):
     def clear_jobs(self) -> None:
         selected = self.selected_job_indices()
         for index in selected:
+            if 'group_owner' in self.jobs[index]:
+                self.jobs[index]['remove_requested'] = True
+                continue
             proc = next((p for p, i in self.active_processes.items() if i == index), None)
             if proc is not None:
                 self.request_stop(proc, index, remove=True)
@@ -309,7 +342,7 @@ class BatchInferenceDialog(QDialog):
         if not selected:
             self.stop_requested = True
         for proc, index in list(self.active_processes.items()):
-            if index in targets and self.jobs[index].get("status") not in {"stopping", "removing", "done"}:
+            if (index in targets or targets.intersection(self.jobs[index].get('image_group',[]))) and self.jobs[index].get("status") not in {"stopping", "removing", "done"}:
                 if self.send_control(proc, "pause"):
                     self.jobs[index]["status"] = "pausing"
         for index in targets - set(self.active_processes.values()):
@@ -344,7 +377,7 @@ class BatchInferenceDialog(QDialog):
             values = [self.job_progress_text(job), self.job_frames_text(job), str(job.get("video", "")), str(job.get("output", "")), self.order_text(index), batch_roi.summary(job)]
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
-                item.setToolTip(tr(job.get('roi_error') or job.get('roi_path') or value) if column == 5 else tr(value))
+                item.setToolTip(batch_roi.tooltip(job, value) if column == 5 else tr(value))
                 if column == 5 and job.get('roi_error'):
                     item.setForeground(QColor('#b34523'))
                 item.setData(TABLE_SOURCE_ROW_ROLE, index)
@@ -381,7 +414,7 @@ class BatchInferenceDialog(QDialog):
                 item = QTableWidgetItem()
                 self.table.setItem(visual_row, col, item)
             item.setText(value)
-            item.setToolTip(tr(value))
+            item.setToolTip(batch_roi.tooltip(job, value) if col == 5 else tr(value))
             item.setData(TABLE_SOURCE_ROW_ROLE, int(idx))
             apply_table_item_alignment(item, self.table.horizontalHeaderItem(col).text() if self.table.horizontalHeaderItem(col) else "")
         schedule_configured_table_sort(self.table)
@@ -415,6 +448,7 @@ class BatchInferenceDialog(QDialog):
             targets = [i for i, j in enumerate(self.jobs) if not j.get("removed")]
         if not targets:
             return
+        targets = {self.jobs[i].get('group_owner',i) for i in targets}
         launches = [i for i in targets if i not in self.active_processes.values()]
         if not prepare_batch(self, launches):
             return
@@ -467,6 +501,27 @@ class BatchInferenceDialog(QDialog):
             return Path(video_path).parent
         return resolve_config_path(self.out_dir_edit.text(), INFERENCE_RESULTS_DIR)
 
+    def image_group(self,index):
+        first = self.jobs[index]
+        if (self.run_mode!='raw-postprocess' or Path(first['video']).suffix.lower() not in IMAGE_EXTENSIONS
+                or first.get('roi_mode')=='fit'):
+            return []
+        limit = min(self.main.inference_batch_size_spin.value(),self.adaptive_batch_limit or 64,64)
+        group = []
+        for i in self.queue_order:
+            if len(group)+1>=limit:
+                break
+            job = self.jobs[i]
+            if job.get('status')!='pending':
+                continue
+            if Path(job['video']).suffix.lower() not in IMAGE_EXTENSIONS or job.get('roi_mode')=='fit':
+                break
+            if job.get('roi_mode','auto')=='auto':
+                batch_roi.resolve(self,job)
+            if not job.get('roi_error'):
+                group.append(i)
+        return group
+
     def start_more(self) -> None:
         if self.stop_requested or self._dispatching:
             return
@@ -488,12 +543,16 @@ class BatchInferenceDialog(QDialog):
                 if job.get('roi_error'):
                     job.update(status='error', output=tr(job['roi_error']))
                     continue
+                job['image_group'] = self.image_group(index)
                 job["status"] = "starting"
                 job["warmed"] = False
                 proc = self.main.start_inference_process(Path(job["video"]), self.output_dir_for_job(job["video"]), batch_dialog=self)
                 if proc is not None:
                     proc.setProperty("batch_index", index)
                     self.active_processes[proc] = index
+                    for i in job['image_group']:
+                        self.jobs[i].update(status='running',group_owner=index)
+                        self.queue_order.remove(i)
                     job["resource_profile"] = self.resource_profile()
                 else:
                     job.update(status="error", output="Inference was not started.")
@@ -514,6 +573,12 @@ class BatchInferenceDialog(QDialog):
             return
         job = self.jobs[idx]
         event = str(payload.get("event", ""))
+        if event=='image_done':
+            offset = int(payload['offset'])
+            row = [idx,*job['image_group']][offset]
+            self.jobs[row].update(status='done',frame=1,total=1,output=payload['result'],raw_cache=payload['result'])
+            self.update_job_row(row)
+            return
         if self.auto_parallel_check.isChecked():
             if payload.get("resources"):
                 resources = dict(payload["resources"])
@@ -595,17 +660,36 @@ class BatchInferenceDialog(QDialog):
         index = self.active_processes.pop(proc, None)
         if index is None:
             return
-        job = self.jobs[index]
-        if job.get("remove_requested"):
-            job["removed"] = True
-        elif worker_done or job.get("status") == "done":
-            job["status"] = "done"
-        elif job.get("status") != "error":
-            job["status"] = "stopped"
-        self.completed_indices.add(index)
+        group = self.jobs[index].pop('image_group',[])
+        for i in [index,*group]:
+            job = self.jobs[i]
+            job.pop('group_owner',None)
+            if job.get("remove_requested"):
+                job["removed"] = True
+            elif job.get("status") == "done" or worker_done and not group:
+                job["status"] = "done"
+                if job.get("bout") and job.get("output") and self.run_mode != "raw-only":
+                    from app.bout_batch import record_result
+                    try:
+                        record_result(job["bout"], 'annotation_file', job["output"])
+                    except (OSError, ValueError, IndexError, KeyError) as exc:
+                        job.update(status="error", output=f"{job['output']} · {exc}")
+            elif job.get("status") != "error":
+                failure = proc.property("worker_error")
+                if failure and self.jobs[index].get("status") not in {"stopping", "stopped", "removing"}:
+                    job.update(status="error", output=str(failure))
+                else:
+                    job["status"] = "error" if self.jobs[index].get("status")=="error" else "stopped"
+            self.completed_indices.add(i)
         self.refresh_table()
         self.start_more()
         self.update_batch_summary()
+
+    def keyPressEvent(self, event):
+        if event.key()==Qt.Key_Escape and self.active_processes:
+            self.stop_current()
+            return
+        super().keyPressEvent(event)
 
     def stop_current(self) -> None:
         selected = self.selected_job_indices()
@@ -613,7 +697,7 @@ class BatchInferenceDialog(QDialog):
         if not selected:
             self.stop_requested = True
         for proc, index in list(self.active_processes.items()):
-            if index in targets:
+            if index in targets or targets.intersection(self.jobs[index].get('image_group',[])):
                 self.request_stop(proc, index)
         for index in targets - set(self.active_processes.values()):
             if self.jobs[index].get("status", "pending") in {"pending", "paused"}:
@@ -984,8 +1068,10 @@ class InferenceSettingsDialog(QDialog):
                 label.sort_key = (actual is None, actual or 0)
             else:
                 label.sort_key = self.table.item(row, column).text().casefold()
+        self.table.showRow(self.editors['modules', 'pose_two_arenas'][2])
         self.table.sortItems(0, order)
         self.bind_rows()
+        self.update_arena_row()
 
     def effective_config(self):
         from inference.inference_config import load_config
@@ -1014,7 +1100,16 @@ class InferenceSettingsDialog(QDialog):
             self.render_scheme()
             self.info.setText(tr("Invalid draft: ") + tr(str(exc)))
 
+    def update_arena_row(self):
+        key = 'pose_two_arenas'
+        editor, original, row = self.editors['modules', key]
+        # Keep both sides of the comparison visible when switching away from a dual arena project.
+        names = {self.base_config['preset'], self.scheme['preset']}
+        declared = any(name in names and data.get('modules', {}).get(key) for _, name, _, data in self.presets)
+        self.table.setRowHidden(row, not (declared or original or editor.isChecked() or self.scheme['modules'].get(key)))
+
     def render_scheme(self):
+        self.update_arena_row()
         part = self.lab.source.segment(self.controller.main.current_frame) if self.lab.active() else None
         reader = self.lab.source.readers.get(part[2]) if part else None
         showing = reader.result.get('config', {}) if reader else {}
@@ -1226,6 +1321,17 @@ class InferenceSettingsDialog(QDialog):
         super().reject()
 
 
+def sleap_pack_error(stdout, stderr):
+    for line in reversed(stdout.splitlines()):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get('error'):
+            return str(event['error'])
+    return (stderr.strip() or stdout.strip())[-500:]
+
+
 def pack_sleap_selection(window, parent, button, report, path, partner=None, selected=None):
     from ui.reviewer_workflows import job_start, job_end
     dst, _ = QFileDialog.getSaveFileName(parent, tr('Save pose model'),
@@ -1250,7 +1356,8 @@ def pack_sleap_selection(window, parent, button, report, path, partner=None, sel
         from shiboken6 import isValid
         success = code == 0 and Path(dst).is_file()
         status = 'completed' if success else 'cancelled' if job.get('status') == 'cancel_requested' else 'failed'
-        error = bytes(proc.readAllStandardOutput() or proc.readAllStandardError()).decode('utf8', 'replace')[-500:]
+        error = sleap_pack_error(bytes(proc.readAllStandardOutput()).decode('utf8', 'replace'),
+                                 bytes(proc.readAllStandardError()).decode('utf8', 'replace'))
         job_end(window, job, status, None if success else error)
         if isValid(button):
             button.setEnabled(True)

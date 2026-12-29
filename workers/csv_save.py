@@ -166,7 +166,7 @@ class CsvSaveWorker(QObject):
             out = out.drop(columns=camera_columns)
         camera_enabled = bool(self.camera_payload.get("enabled", False))
         keyframes_text = str(self.camera_payload.get("keyframes_text", ""))
-        if camera_enabled:
+        if camera_enabled and not out.empty:
             geometry_version = self.camera_payload.get('geometry_engine_version', INTEGER_CAMERA)
             floating = geometry_version == FLOAT_CAMERA
             precision = float if floating else int
@@ -225,7 +225,7 @@ class CsvSaveWorker(QObject):
         ]
         original_columns.append(REVIEWER_METADATA_COLUMN)
         original_columns.append(INFO_EVENTS_COLUMN)
-        if camera_enabled:
+        if camera_enabled and not out.empty:
             original_columns.extend(["camera_motion_dx", "camera_motion_dy"])
         original_columns.append(SCALE_CALIBRATION_COLUMN)
         if keyframes_text:

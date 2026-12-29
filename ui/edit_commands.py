@@ -275,6 +275,37 @@ class Edit_CommandsMixin:
             self._processing_input_filter.deleteLater()
             self._processing_manual_state = None
 
+    def linked_id_changes(self, command):
+        """Report overlapping references without guessing which animal a partial rename follows."""
+        from core.markers import annotation_links
+        steps = command.params.get('commands', []) if command.op == 'batch_edit' else [
+            dict(op=command.op, params=command.params)]
+        changes = []
+        for step in steps:
+            op, p = step['op'], step['params']
+            if op not in ('merge','set_id','split','swap_range','swap_rows'):
+                continue
+            ids = set(p.get('track_ids') or [])
+            ids.update(p[k] for k in ('source_id','target_id','track_id','new_id','id_a','id_b') if k in p)
+            ranges = p.get('ranges')
+            if op == 'swap_rows':
+                ranges = []
+                for field in ('uid_a','uid_b'):
+                    idx = self.session.uid_index.get(str(p[field]))
+                    if idx is not None:
+                        row = self.session.working_df.loc[idx]
+                        ids.add(int(row['track_id']))
+                        ranges.append((int(row['frame']), int(row['frame'])))
+            changes.append((ids, ranges))
+        if not changes:
+            return []
+        refs = annotation_links(dict(info_points=self.session.working_info_points,
+                                     info_events=self.session.working_info_events,
+                                     capture_frame=self.session.working_capture_frame))
+        return [ref for ref in refs if any(ids.intersection(ref['ids']) and
+                (not ranges or ref['start'] is None or any(a<=ref['end'] and b>=ref['start'] for a,b in ranges))
+                for ids, ranges in changes)]
+
     def after_model_changed(
         self,
         message: str,
@@ -467,6 +498,10 @@ class Edit_CommandsMixin:
         else:
             self.update_history_table()
         self.update_window_title()
+        links = self.linked_id_changes(command) if command is not None else []
+        if links:
+            names = ', '.join(dict.fromkeys(ref['key'] for ref in links))
+            message = tr('Check {count} marker/event ID references (unchanged): {names}', count=len(links), names=names)
         self.statusBar().showMessage(tr(message))
         QTimer.singleShot(400, self, lambda: self.schedule_recovery_snapshot("model"))
 

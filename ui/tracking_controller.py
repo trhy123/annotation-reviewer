@@ -861,10 +861,13 @@ class TrackingController(QObject):
                 return
         # The ROI point is evidence for this candidate only. Keep manual pose annotations unchanged.
         anchor = result['box'].get('roi_point')
-        if not self.inside_region(dict(x=anchor[0], y=anchor[1]) if anchor else refined):
+        if not self.inside_region(dict(x=anchor[0], y=anchor[1]) if anchor else refined,result['frame']):
             return
         row.update(refined, position_source="yolo_assist" if result["assist"] == "YOLO" else "edge_assist")
         row.update(self.output_box(row,float(row.get('match_rotation_deg',0.) or 0.)))
+        panel = getattr(self.window, 'region_panel', None)
+        if self.camera_anchor is None and panel and panel.region:
+            panel.region.at(result['frame']).constrain(row)
         if "assist_confidence" in result["box"]:
             row["assist_confidence"] = result["box"]["assist_confidence"]
         self.buffer.touch(result["frame"])
@@ -892,10 +895,10 @@ class TrackingController(QObject):
             snapshot.add_command(self.buffer.command())
         return snapshot
 
-    def inside_region(self, box):
+    def inside_region(self, box, frame=None):
         panel = getattr(self.window, 'region_panel', None)
         return (panel is None or self.camera_anchor is not None or
-                panel.allows(box['x'], box['y']))
+                panel.allows(box['x'], box['y'],frame))
 
     def accept(self, result, paced=False):
         if not self.valid(result):
@@ -970,7 +973,7 @@ class TrackingController(QObject):
         elif action == "match":
             if result.get('box') and self.camera_anchor is None:
                 output = self.output_box(result['box'], result['match'].rotation)
-                if not self.inside_region(output):
+                if not self.inside_region(output,frame):
                     self.pause(flush_preview=False)
                     self.status(tr('Automatic match outside ROI. Adjust manually or change ROI.'))
                     return
@@ -998,7 +1001,13 @@ class TrackingController(QObject):
                     self.engine.correct_position(row['x'],row['y'],frame)
                     self.template_box = dict(self.engine.box)
                 else:
-                    row = self.buffer.put(frame, self.output_box(result["box"],match.rotation), "guided_track" if self.panel.guided.isChecked() else "template_track",**scores)
+                    panel = getattr(self.window, 'region_panel', None)
+                    if self.camera_anchor is not None:
+                        output = self.output_box(result["box"], match.rotation)
+                    elif panel and panel.region and panel.region.anchor == 'fit_box':
+                        output = dict(output)
+                        panel.region.at(frame).constrain(output)
+                    row = self.buffer.put(frame, output, "guided_track" if self.panel.guided.isChecked() else "template_track",**scores)
                 self.submit_assist(frame, row)
                 self.failure=None
                 if recovery:

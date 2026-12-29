@@ -1130,6 +1130,7 @@ class TrailsMixin:
         )
         return {
             "pose": self.pose_panel.export_options(),
+            "roi_preview": self.region_panel.export_options() if getattr(self,"region_panel",None) else None,
             "metric_scale_bar": ((metric_grid or metric_axes or self.metric_overlay_scene(scale_for_export))
                                  if scale_for_export is not None else None),
             "show_ids": self.ids_check.isChecked(),
@@ -1137,6 +1138,7 @@ class TrailsMixin:
             "show_confidence": self.confidence_check.isChecked(),
             "box_thickness": self.box_thickness_spin.value(),
             "marker_box_styles": self.marker_box_styles(),
+            "class_colors": dict(self.class_colors),
             "marker_mode": "point" if self.point_shape_check.isChecked() else ("box" if self.box_shape_check.isChecked() else "none"),
             "point_size": self.point_size_spin.value(),
             "point_fill": self.point_fill_check.isChecked(),

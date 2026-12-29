@@ -244,6 +244,10 @@ class PlaybackMixin:
             for name in ('_camera_timeline_base', '_camera_timeline_last', '_camera_picture_refs'):
                 if hasattr(self, name):
                     delattr(self, name)
+        from media.decoding import ImageCapture
+        if isinstance(self.cap, ImageCapture):
+            self.video_pts_index = VideoPtsIndex(str(path), (0.,), 1., True)
+            return
         ffprobe_text = (
             self.decoder_ffprobe_edit.text().strip()
             if hasattr(self, "decoder_ffprobe_edit")
@@ -481,7 +485,8 @@ class PlaybackMixin:
             self.timer.start()
 
     def mpv_gl_playback_enabled(self) -> bool:
-        return self.render_mode() == "mpv_gl"
+        from media.decoding import ImageCapture
+        return self.render_mode() == "mpv_gl" and not isinstance(getattr(self, 'cap', None), ImageCapture)
 
     def resolve_libmpv_path(self) -> str | None:
         text = self.libmpv_path_edit.text().strip() if hasattr(self, "libmpv_path_edit") else str(self.settings.value("playback/libmpv_path", ""))

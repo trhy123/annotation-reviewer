@@ -44,6 +44,9 @@ class PoseWorkflowTests(unittest.TestCase):
                 if not action:
                     self.assertEqual({b[2] for b in w.slider.extra_bands},{10,15})
                 self.assertEqual(w.slider.extra_bands[0][0],[(frames[2],frames[2])])
+                self.assertTrue(panel.issue.currentText().endswith('(1)'))
+                self.assertFalse(panel.previous.isEnabled())
+                self.assertTrue(panel.next.text().endswith('(1)'))
                 panel.jump(True)
                 seek.assert_called_once_with(int(frames[2]),preserve_playback=False)
                 seek.reset_mock()
@@ -120,6 +123,14 @@ class PoseWorkflowTests(unittest.TestCase):
             self.assertIn(event,w.normalized_info_events())
         self.assertEqual(w.boris_events(),ref)
         self.assertEqual(len(w.normalized_info_events()),len(before)+2)
+
+    def test_sleap_pack_error_message(self):
+        from ui.inference_dialogs import sleap_pack_error
+        message = 'Centered-instance needs a matching centroid checkpoint.'
+        output = 'Loading model\n' + json.dumps({'event': 'error', 'error': message}) + '\r\n'
+        self.assertEqual(sleap_pack_error(output, ''), message)
+        self.assertEqual(sleap_pack_error('loading...', 'Missing configuration'), 'Missing configuration')
+        self.assertEqual(sleap_pack_error('Missing weights\n', ''), 'Missing weights')
 
     def test_sleap_one_file_finds_sibling_without_second_picker(self):
         w=self.w
@@ -654,6 +665,77 @@ class PoseWorkflowTests(unittest.TestCase):
             self.assertEqual(int(w.pose_panel.current()['track_id']), 1)
             self.assertEqual(w.range_edit.text(), '2-8')
 
+    def test_roi_search_preferences_preview_and_batch(self):
+        from types import SimpleNamespace
+        from ui.batch_roi import resolve
+        from ui.roi_search import search_preferences
+        w = self.w
+        panel = w.region_panel
+        api = w.reviewer_api
+        def control(name,verb='click',value=None):
+            api.call('control', name='roi.'+name, verb=verb, value=value,
+                     allow_actions=True, revision=api.revision())
+            self.app.processEvents()
+        with tempfile.TemporaryDirectory() as folder:
+            video = Path(folder)/'clip.mp4'
+            video.write_bytes(b'fixture')
+            w.session.set_video_info(str(video),fps=30,total_frames=100,width=200,height=100)
+            w.show()
+            self.app.processEvents()
+            control('fit','reveal')
+            control('count','value',2)
+            self.assertEqual((panel.maximum.minimum(),panel.maximum.value()),(2,2))
+            control('maximum','value',4)
+            self.assertEqual(panel.count.value(),2)
+            self.assertEqual(panel.apply_options()['max_total'],4)
+            control('settings_btn')
+            control('search.limits.minimum','value',35)
+            control('search.limits.maximum','value',25)
+            control('search.ok')
+            self.assertTrue(panel.search_dialog.isVisible())
+            control('search.limits.maximum','value',55)
+            control('search.priority','index',2)
+            control('search.sensitivity','value',65)
+            control('search.samples','value',5)
+            control('search.ok')
+            job = dict(video=video,roi_mode='fit')
+            resolve(SimpleNamespace(main=w),job)
+            snapshot = job['roi_search']['search']
+            self.assertEqual(snapshot['priority'],'small')
+            self.assertEqual(snapshot['sensitivity'],65)
+            self.assertEqual(snapshot['samples'],5)
+            self.assertEqual(snapshot['maximum'],55)
+            self.assertEqual(search_preferences(w.settings)['minimum'],35)
+            rows = [dict(type='circle',center=[x,50],radius=20) for x in (30,90,150)]
+            with patch('ui.region_panel.find_shapes',return_value=rows):
+                control('fit')
+                limit = time.monotonic()+3
+                while panel.poll.isActive() and time.monotonic()<limit:
+                    self.app.processEvents()
+                    time.sleep(.01)
+            self.assertEqual(panel.selected_candidates,[0,1])
+            control('cycle')
+            self.assertEqual(panel.selected_candidates,[1,0])
+            control('slot','index',1)
+            control('cycle')
+            self.assertEqual(panel.selected_candidates,[0,1])
+            self.assertFalse(panel.config)
+            control('slot','index',1)
+            control('cycle')
+            self.assertEqual(panel.selected_candidates,[0,2])
+            for scale in (85,110,100):
+                control('scale_percent','value',scale)
+                self.assertEqual(panel.selected_candidates,[0,2])
+                self.assertAlmostEqual(panel.drafts[2]['radius'],scale/5)
+            control('use')
+            self.assertEqual([s['center'][0] for s in panel.config['shapes']],[30,150])
+            self.assertEqual(panel.kind.currentData(),'circle')
+            self.assertTrue(panel.rotation.isVisible())
+            self.assertFalse(panel.rotation.isEnabled())
+            control('count','value',3)
+            self.assertEqual(panel.maximum.value(),3)
+            self.assertEqual(snapshot['count'],2)
+
     def test_roi_configuration_and_deferred_fit_obey_project_revision(self):
         w = self.w
         api = w.reviewer_api
@@ -679,8 +761,8 @@ class PoseWorkflowTests(unittest.TestCase):
             control('roi.apply')
             self.assertEqual(api.revision(),revision)
             self.assertFalse(w.region_panel.allows(50,20))
-            with patch('ui.region_panel.fit_arenas',return_value=[dict(shape)]):
-                control('roi.dual')
+            with patch('ui.region_panel.find_shapes',return_value=[dict(shape)]):
+                control('roi.fit')
                 key = api.call('jobs')['tasks'][-1]['job_id']
                 api.call('cancel_job',job_id=key,allow_actions=True,revision=api.revision())
                 timeout = time.monotonic()+3
@@ -829,13 +911,85 @@ class PoseWorkflowTests(unittest.TestCase):
                 else:
                     self.assertNotEqual(fit['points'],guide['points'])
 
+    def test_roi_overlay_states_and_region_numbers(self):
+        from PySide6.QtCore import Qt, QPointF
+        from PySide6.QtGui import QImage, QPainter
+        panel = self.w.region_panel
+        self.w.session.set_video_info('', fps=30, total_frames=10, width=200, height=100)
+        panel.refresh()
+        panel.modify('draw',[dict(type='circle',op='include',center=[60,50],radius=30,id='upper')])
+        self.assertEqual(panel.shapes.currentData(),1)
+        self.assertNotIn('upper', panel.shapes.currentText())
+        panel.anchor.setCurrentIndex(panel.anchor.findData('fit_box'))
+        self.assertEqual(panel.region.anchor, 'fit_box')
+        with patch('ui.region_panel.pixel',side_effect=lambda c,x,y: QPointF(x,y)):
+            for state in (Qt.Unchecked, Qt.PartiallyChecked, Qt.Checked):
+                panel.display.setCheckState(state)
+                image = QImage(200,100,QImage.Format_ARGB32)
+                image.fill(Qt.transparent)
+                with QPainter(image) as painter:
+                    panel.paint(painter)
+                self.assertEqual(image.pixelColor(30,50).alpha()>0,state!=Qt.Unchecked)
+                self.assertEqual(image.pixelColor(10,10).alpha()>0,state==Qt.Checked)
+
+            panel.enabled.setChecked(False)
+            panel.mask_options = dict(fill='gray',feather=0)
+            panel.mask.setChecked(True)
+            self.assertFalse(panel.enabled.isChecked())
+            for state in (Qt.Checked,Qt.PartiallyChecked,Qt.Unchecked):
+                panel.display.setCheckState(state)
+                image.fill(Qt.transparent)
+                with QPainter(image) as painter:
+                    panel.paint_mask(painter)
+                    panel.paint(painter)
+                self.assertEqual(image.pixelColor(10,10).red(),114 if state==Qt.Checked else 0)
+                self.assertEqual(image.pixelColor(60,50).alpha(),0)
+
+    def test_final_flags_ignore_obsolete_competitors_and_turns(self):
+        from ui.pose_panel import current_pose_flags
+        import pandas as pd
+        df = pd.DataFrame([dict(frame=f,track_id=3,y=20,pose_json=pose(),detected=1,
+                                 pose_review=flag) for f,flag in enumerate(
+                                     ('multiple,short_axis','turn','low_score','interpolated'),1)])
+        df['class'] = 'bee'
+        flags = current_pose_flags(df,{},100)
+        self.assertEqual(flags,{0:set(),1:set(),2:set(),3:{'interpolated'}})
+        df.loc[1,'pose_json'] = encode(make_pose([[20,20,1],[50,20,1]],['head','thorax']))
+        df.loc[1,'track_id'] = 4
+        self.assertFalse(current_pose_flags(df,{},100)[1])
+        df.loc[1,'track_id'] = 3
+        df.loc[1,'pose_json'] = encode(make_pose([[20,20,1],[50,20,1],[80,20,1]],['head','thorax','abdomen']))
+        self.assertEqual(current_pose_flags(df,{},100)[1],{'turn'})
+
+    def test_current_flags_use_roi_not_image_halves(self):
+        from ui.pose_panel import current_pose_flags
+        import pandas as pd
+        df = pd.DataFrame([dict(frame=1,track_id=i,x=x,y=20,pose_json=pose(x),detected=1,
+                                pose_review='multiple') for i,x in enumerate((40,140))])
+        df['class'] = 'bee'
+        roi = dict(schema='annotation-reviewer.roi',version=1,enabled=True,video=dict(width=200,height=100),
+                   shapes=[dict(type='circle',op='include',center=[x,25],radius=35) for x in (40,140)])
+        meta = dict(postprocess_config=load_config('Circular bumblebee'),inference_roi=roi)
+        self.assertFalse(any(current_pose_flags(df,meta,100).values()))
+        df.loc[1,'x']=39
+        df.loc[1,'pose_review']='manual'
+        self.assertIn('multiple',current_pose_flags(df,meta,100)[1])
+        df['analysis_keep']=[1,0]
+        self.assertFalse(any(current_pose_flags(df,meta,100).values()))
+        df['analysis_keep']=1
+        roi['enabled']=False
+        self.assertIn('multiple',current_pose_flags(df,meta,100)[0])
+        self.assertEqual(meta['postprocess_config']['preset'],'Bumblebee (upper and lower circles)')
+        meta['postprocess_config'] = load_config('Bumblebee')
+        self.assertFalse(any(current_pose_flags(df,meta,100).values()))
+
     def test_roi_anatomy_matches_non_bumblebee_model_and_legacy_file(self):
         w, panel = self.w, self.w.region_panel
         w.inference_ui.model_info = dict(pose_names={'1':['left_eye','right_eye','nose']})
         panel.refresh_anchors()
         self.assertEqual(panel.anchor.findData('thorax'), -1)
-        self.assertEqual(panel.anchor.findData('left_eye'), 1)
-        panel.anchor.setCurrentIndex(1)
+        self.assertEqual(panel.anchor.findData('left_eye'), 2)
+        panel.anchor.setCurrentIndex(2)
         panel.modify('draw', [dict(type='circle', op='include', center=[50,30], radius=15)])
         self.assertEqual(panel.config['apply']['keypoint'], 'left_eye')
         legacy = dict(panel.config, apply=dict(filter='thorax'))
@@ -985,6 +1139,64 @@ class PoseWorkflowTests(unittest.TestCase):
 
 
 class PoseProcessingTests(unittest.TestCase):
+    def test_fit_box_holes_and_boundaries(self):
+        config = dict(schema='annotation-reviewer.roi',version=1,video=dict(width=120,height=100),
+                      shapes=[dict(type='circle',op='include',center=[50,50],radius=45),
+                              dict(type='circle',op='exclude',center=[65,50],radius=3)],
+                      apply=dict(filter='fit_box'))
+        region = Region(config,120,100)
+        for x in (50,85):
+            row = dict(x=x,y=50,w=40,h=20,area=800,x1=x-20,pose_json=pose())
+            region.constrain(row)
+            self.assertTrue(0 < row['w'] < 40)
+            self.assertAlmostEqual(row['area'],row['w']*row['h'])
+            self.assertEqual(row['pose_json'],pose())
+            self.assertTrue(region.allowed[round(row['y1']):round(row['y2'])+1,
+                                           round(row['x1']):round(row['x2'])+1].all())
+        self.assertFalse(region.group((65,50)))
+
+    def test_search_ranking_size_units_and_sensitivity(self):
+        from core.inference_roi import find_shapes
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder)/'boxes.png')
+            image = np.zeros((200,400,3),np.uint8)
+            for x,size in ((15,40),(105,70),(235,100)):
+                cv2.rectangle(image,(x,30),(x+size,70),(255,255,255),-1)
+            cv2.imwrite(path,image)
+            best = find_shapes(path,'rectangle',1,priority='large')[0]
+            self.assertGreater(best['center'][0],200)
+            small = find_shapes(path,'rectangle',1,priority='small')[0]
+            self.assertLess(small['center'][0],80)
+            middle = find_shapes(path,'rectangle',1,minimum=30,maximum=40,scale_percent=50)[0]
+            self.assertAlmostEqual(middle['size'][0],35,delta=2)
+            near = find_shapes(path,'rectangle',1,priority='nearest',references=[[.35,.25]],unit='px',max_short=45)[0]
+            self.assertAlmostEqual(near['center'][0],140,delta=2)
+            with self.assertRaises(ValueError):
+                find_shapes(path,'rectangle',1,unit='px',min_short=60)
+            with patch('cv2.Canny',wraps=cv2.Canny) as edge:
+                find_shapes(path,'rectangle',1,sensitivity=80)
+                self.assertLess(edge.call_args.args[2],100)
+
+    def test_generic_shape_search_and_count(self):
+        from core.inference_roi import find_shapes
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder)/'sample.avi')
+            image = np.zeros((240,480,3),np.uint8)
+            for x in (10,170,330):
+                cv2.rectangle(image,(x,40),(x+120,180),(255,255,255),-1)
+            writer = cv2.VideoWriter(path,cv2.VideoWriter_fourcc(*'MJPG'),10,(480,240))
+            writer.write(image)
+            writer.release()
+            for kind in ('rectangle','rotated_rectangle','polygon','freehand'):
+                shapes = find_shapes(path,kind,3)
+                self.assertEqual([s['type'] for s in shapes],[kind]*3)
+                small = find_shapes(path,kind,3,scale_percent=80)
+                from core.inference_roi import outline
+                for a,b in zip(shapes,small):
+                    np.testing.assert_allclose(np.ptp(outline(b),axis=0), .8*np.ptp(outline(a),axis=0),atol=.01)
+            with self.assertRaises(ValueError):
+                find_shapes(path,'rectangle',4)
+
     def test_custom_point_filter_visibility_score_and_absent_role_fallback(self):
         cfg = dict(schema='annotation-reviewer.roi', version=1, video=dict(width=100,height=80),
                    shapes=[dict(type='circle',op='include',center=[80,30],radius=4)],

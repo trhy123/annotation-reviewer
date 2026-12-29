@@ -33,7 +33,7 @@ def moved_pose(pose, anchor, x, y, width, height):
     return result
 
 
-def apply_points(buffer, frame, pose, origin, width, height, *, box_nodes=(), padding=.25, previous_box=None):
+def apply_points(buffer, frame, pose, origin, width, height, *, box_nodes=(), padding=.25, previous_box=None, region=None):
     if len(buffer.original.get(frame, ())) > 1:
         raise ValueError('Resolve duplicate IDs on this frame first.')
     pose = deepcopy(pose)
@@ -58,6 +58,11 @@ def apply_points(buffer, frame, pose, origin, width, height, *, box_nodes=(), pa
         box = point_geometry(pose,width,height)
         if 'x' not in box:
             raise ValueError('Mark at least one visible point.')
+    if region and origin in ('model','template') and pose['box_source'] in ('derived','copied') and box.get('w'):
+        region = region.at(frame)
+        if region.anchor == 'fit_box' and not region.group((box['x'],box['y'])):
+            raise ValueError('Automatic match outside ROI. Adjust manually or change ROI.')
+        region.constrain(box)
     return buffer.put(frame,box,'pose_'+origin,pose_json=encode(pose),pose_review=origin,
                       **{'class':old.get('class',buffer.class_name)})
 

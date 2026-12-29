@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QToolTip
 from PySide6.QtWidgets import QWidget
 from pathlib import Path
-from core.reviewer_core import VIDEO_EXTENSIONS
+from core.reviewer_core import VIDEO_EXTENSIONS, IMAGE_EXTENSIONS
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 from typing import Any
@@ -209,7 +209,7 @@ class DropVideoListWidget(QListWidget):
     def dropEvent(self, event) -> None:  # noqa: N802
         for url in event.mimeData().urls():
             path = Path(url.toLocalFile())
-            if path.suffix.lower() in VIDEO_EXTENSIONS:
+            if path.suffix.lower() in VIDEO_EXTENSIONS | IMAGE_EXTENSIONS:
                 self.addItem(str(path))
         event.acceptProposedAction()
 

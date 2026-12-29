@@ -516,6 +516,12 @@ class OperationsEditMixin:
         self.info_events_table.itemSelectionChanged.connect(self.info_event_selection_changed)
         event_header.sectionClicked.connect(lambda _column:self.info_events_table.clearSelection())
         event_vertical_header.sectionClicked.connect(lambda _row:self.info_events_table.clearSelection())
+        width = self.info_event_delete_btn.fontMetrics().horizontalAdvance("Delete") + 20
+        for button in (self.info_event_start_btn, self.info_event_end_btn,
+                       self.info_event_delete_btn, self.info_event_types_btn):
+            button.setFixedWidth(width)
+        self.info_event_type_combo.setFixedWidth(width * 2 + el.horizontalSpacing())
+        self.info_event_type_combo.setProperty('clipCurrentText', True)
         el.addWidget(self.info_event_type_combo, 0, 0, 1, 2)
         el.addWidget(self.info_event_start_btn, 1, 0)
         el.addWidget(self.info_event_end_btn, 1, 1)
@@ -563,8 +569,15 @@ class OperationsEditMixin:
         if self.active_track_id is not None and int(self.active_track_id) not in selected_ids:
             selected_ids.append(int(self.active_track_id))
         if selected_ids:
-            for track_id in selected_ids:
-                self.fill_id_pair_pick(track_id, int(self.current_frame))
+            target = safe_int(self.merge_target_edit.text(), None)
+            if target is None:
+                target = selected_ids[0]
+                self.merge_target_edit.setText(str(target))
+            sources = self.parse_id_text(self.merge_source_edit.text())
+            sources.update(selected_ids)
+            sources.discard(target)
+            self.merge_source_edit.setText(", ".join(display_track_id(tid) for tid in sorted(sources)))
+            self.update_slider_marks()
             self.id_pick_mode = False
             self.statusBar().showMessage(tr("ID Select: selected IDs appended to Target/Source."))
             return
@@ -1312,7 +1325,9 @@ class OperationsEditMixin:
         def ranges_for_scope():
             return self.all_frame_edit_ranges(participating_ids) if all_scope else self.current_ranges(default_all=True)
         def summary(ranges):
-            lines = [tr('Merge ID {v0} into {v1} on {v2}.', v0=(display_track_id(source_id)), v1=(display_track_id(target_id)), v2=(self.edit_scope_text(ranges, all_frames=all_scope))) for source_id in source_ids]
+            sources = ', '.join(display_track_id(tid) for tid in source_ids)
+            lines = [tr('Merge ID {v0} into {v1} on {v2}.', v0=sources, v1=display_track_id(target_id),
+                        v2=self.edit_scope_text(ranges, all_frames=all_scope))]
             if interpolate_enabled:lines.append(tr('Interpolate bounded gaps between the merged segments.'))
             return '\n'.join(lines)
         merge_ranges = ranges_for_scope()

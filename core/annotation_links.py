@@ -5,8 +5,9 @@ from pathlib import Path
 
 from inference.inference_artifacts import clean_video_stem
 
-VIDEO_SUFFIXES = {'.avi', '.mp4', '.mov', '.mkv', '.wmv', '.m4v', '.mts', '.m2ts',
-                  '.ts', '.mpg', '.mpeg', '.webm', '.flv', '.asf', '.3gp', '.vob'}
+from core.reviewer_core import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
+
+VIDEO_SUFFIXES = VIDEO_EXTENSIONS | IMAGE_EXTENSIONS
 
 
 def corresponding_videos(annotation_path, sources=(), search_dirs=()):

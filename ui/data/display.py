@@ -180,8 +180,8 @@ class DataDisplayMixin:
         self.box_shape_check.stateChanged.connect(lambda _state: self.marker_mode_changed("box"))
         self.point_shape_check.stateChanged.connect(lambda _state: self.marker_mode_changed("point"))
         self.track_labels_check = QCheckBox(tr('Label'))
-        self.track_ends_check = QCheckBox(tr('Ends'))
-        set_help(self.track_ends_check, tr('Show cyan on the first frame and black on the last frame of an ID.'))
+        self.track_ends_check = QCheckBox(tr('Cues'))
+        set_help(self.track_ends_check, tr('Highlight track ends and mark interpolated boxes or points in blue.'))
         modes = QHBoxLayout()
         modes.setContentsMargins(0, 0, 0, 0)
         modes.setSpacing(5)
@@ -244,6 +244,7 @@ class DataDisplayMixin:
         box.addWidget(self.avoid_colors_check, 9, 3, 1, 1)
         box.addWidget(self.avoid_colors_edit, 10, 0, 1, 3)
         box.addWidget(self.pick_avoid_color_btn, 10, 3, 1, 1)
+        box.setColumnStretch(3, 1)
         outer.addWidget(box_group)
         pose_group = QGroupBox(tr('Pose'))
         self.pose_display_layout = QGridLayout(pose_group)
@@ -1144,6 +1145,9 @@ class DataDisplayMixin:
         others.addWidget(self.recovery_dir_browse_btn, 11, 3)
         others.addWidget(self.recovery_snapshot_btn, 11, 4)
         others.addWidget(QLabel(tr("Manual snapshot:")), 12, 1, 1, 2, alignment=Qt.AlignRight)
+        self.build_indexes_btn = QPushButton(tr("Build indexes"))
+        self.build_indexes_btn.clicked.connect(self.open_video_indexes)
+        others.addWidget(self.build_indexes_btn, 12, 0)
         others.addWidget(self.recovery_save_as_btn, 12, 3)
         others.addWidget(self.recovery_open_btn, 12, 4)
         outer.addWidget(others_group)
@@ -3455,16 +3459,17 @@ class DataDisplayMixin:
         return math.sqrt(sum((int(a[i]) - int(b[i])) ** 2 for i in range(3)))
 
     def generated_id_color(self, tid: int, avoid: list[tuple[int, int, int]]) -> tuple[int, int, int]:
-        rng = np.random.default_rng(int(tid) * 7919 + int(time.time()) % 9973)
-        best = (255, 255, 0)
-        best_score = -1.0
-        for _ in range(160):
-            color = tuple(int(v) for v in rng.integers(35, 236, size=3))
-            score = min((self.rgb_distance(color, avoid_color) for avoid_color in avoid), default=255.0)
+        from rendering.overlay_data_store import deterministic_track_rgb
+        first = deterministic_track_rgb(tid)
+        if not avoid:
+            return first
+        best, best_score = first, -1
+        for step in range(32):
+            color = deterministic_track_rgb(tid + step * 37)
+            score = min(self.rgb_distance(color, other) for other in avoid)
             if score > best_score:
-                best = color
-                best_score = score
-            if score >= 120:
+                best, best_score = color, score
+            if score >= 90:
                 break
         return best
 
@@ -3497,8 +3502,11 @@ class DataDisplayMixin:
         if not ids and not manual_names:
             return
         avoid = self.parse_color_text(self.avoid_colors_edit.text()) if self.avoid_colors_check.isChecked() else []
-        for tid in ids:
-            self.id_color_overrides[int(tid)] = self.generated_id_color(int(tid), avoid)
+        recent = []
+        for tid in sorted(ids):
+            color = self.generated_id_color(int(tid), avoid + recent[-10:])
+            self.id_color_overrides[int(tid)] = color
+            recent.append(color)
         manual_avoid = list(avoid)
         manual_avoid.extend(tuple(color) for color in self.manual_id_color_overrides.values())
         for name in sorted(manual_names):

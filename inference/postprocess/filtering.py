@@ -245,6 +245,7 @@ class FilteringMixin:
                 ctx.pose_by_index = dict(zip(indices, poses))
             region = getattr(self, 'region', None)
             if region:
+                region = region.at(ctx.frame_id)
                 mask = region.select(boxes, poses)
                 boxes, track_ids, classes, confidences, indices = (
                     np.asarray(a)[mask] for a in (boxes,track_ids,classes,confidences,indices))

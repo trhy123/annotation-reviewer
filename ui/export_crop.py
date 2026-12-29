@@ -4,6 +4,50 @@ from PySide6.QtGui import QColor, QPainterPath, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
 
+def crop_handles(rect):
+    x,y,right,bottom,cx,cy = rect.left(),rect.top(),rect.right(),rect.bottom(),rect.center().x(),rect.center().y()
+    return {'tl':(x,y),'t':(cx,y),'tr':(right,y),'r':(right,cy),
+            'br':(right,bottom),'b':(cx,bottom),'bl':(x,bottom),'l':(x,cy)}
+
+
+def begin_crop(point, rect, bounds, scale):
+    tolerance = 8/max(scale,.001)
+    for handle,(x,y) in crop_handles(rect).items():
+        if abs(x-point.x())<=tolerance and abs(y-point.y())<=tolerance:
+            return handle,point,rect
+    return ('move' if rect.contains(point) and rect!=bounds else 'draw'),point,rect
+
+
+def drag_crop(drag, point, bounds, scale, snap=True):
+    handle,start,rect = drag
+    tolerance = 7/max(scale,.001) if snap else 0
+    def limit(value,maximum):
+        if value<=tolerance or value>=maximum-tolerance:
+            return 0 if value<maximum/2 else maximum
+        return value
+    if handle=='move':
+        delta = point-start
+        result = rect.translated(delta)
+        result.moveLeft(limit(result.left(),bounds.width()-rect.width()))
+        result.moveTop(limit(result.top(),bounds.height()-rect.height()))
+    else:
+        def snapped(pos):
+            return QPointF(limit(pos.x(),bounds.width()),limit(pos.y(),bounds.height()))
+        pos = snapped(point)
+        if handle=='draw':
+            result = QRectF(snapped(start),pos).normalized()
+        else:
+            result = QRectF(rect)
+            if 'l' in handle: result.setLeft(pos.x())
+            if 'r' in handle: result.setRight(pos.x())
+            if 't' in handle: result.setTop(pos.y())
+            if 'b' in handle: result.setBottom(pos.y())
+            result = result.normalized()
+    if result.width()>=1 and result.height()>=1:
+        x,y = round(result.x()),round(result.y())
+        return x,y,round(result.right())-x,round(result.bottom())-y
+
+
 class ExportCropController(QObject):
     def __init__(self, window):
         super().__init__(window)
@@ -31,11 +75,6 @@ class ExportCropController(QObject):
     def rect(self):
         values = self.window.export_selection.get('frame_rect')
         return QRectF(*values) if values else self.bounds()
-
-    def handles(self, rect):
-        x, y, right, bottom, cx, cy = rect.left(), rect.top(), rect.right(), rect.bottom(), rect.center().x(), rect.center().y()
-        return {'tl': (x, y), 't': (cx, y), 'tr': (right, y), 'r': (right, cy),
-                'br': (right, bottom), 'b': (cx, bottom), 'bl': (x, bottom), 'l': (x, cy)}
 
     def preview(self):
         w = self.window
@@ -136,11 +175,11 @@ class ExportCropController(QObject):
         painter.save()
         painter.fillPath(path, QColor(0, 0, 0, 145))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor(255, 80, 80), 1, Qt.PenStyle.DashLine))
+        painter.setPen(QPen(QColor('#39e0a0'), 1, Qt.PenStyle.DashLine))
         painter.drawRect(inner)
         if self.active:
-            painter.setBrush(QColor(255, 80, 80))
-            for x, y in self.handles(rect).values():
+            painter.setBrush(QColor('#39e0a0'))
+            for x, y in crop_handles(rect).values():
                 point = canvas.video_to_widget_float(x, y, output=True)
                 painter.drawRect(QRectF(point.x()-4, point.y()-4, 8, 8))
         painter.restore()
@@ -170,33 +209,10 @@ class ExportCropController(QObject):
         bounds = self.bounds()
         point = QPointF(max(0, min(bounds.width(), x)), max(0, min(bounds.height(), y)))
         if event.type() == QEvent.Type.MouseButtonPress:
-            rect = self.rect()
-            handle = None
-            for name, xy in self.handles(rect).items():
-                target = canvas.video_to_widget_float(*xy, output=True)
-                if abs(target.x()-pos.x()) <= 8 and abs(target.y()-pos.y()) <= 8:
-                    handle = name
-                    break
-            if handle is None:
-                handle = 'move' if rect.contains(point) and rect != bounds else 'draw'
-            self.drag = (handle, point, rect)
+            self.drag = begin_crop(point,self.rect(),bounds,canvas.display_scale())
         elif self.drag is not None:
-            handle, start, rect = self.drag
-            if handle == 'draw':
-                result = QRectF(start, point).normalized()
-            elif handle == 'move':
-                dx = max(-rect.left(), min(bounds.right()-rect.right(), point.x()-start.x()))
-                dy = max(-rect.top(), min(bounds.bottom()-rect.bottom(), point.y()-start.y()))
-                result = rect.translated(dx, dy)
-            else:
-                result = QRectF(rect)
-                if 'l' in handle: result.setLeft(point.x())
-                if 'r' in handle: result.setRight(point.x())
-                if 't' in handle: result.setTop(point.y())
-                if 'b' in handle: result.setBottom(point.y())
-                result = result.normalized()
-            if result.width() >= 1 and result.height() >= 1:
-                values = (round(result.x()), round(result.y()), max(1, round(result.width())), max(1, round(result.height())))
+            values = drag_crop(self.drag,point,bounds,canvas.display_scale(),not event.modifiers() & Qt.AltModifier)
+            if values:
                 w.export_settings_dialog.set_crop_rect(values)
             if event.type() == QEvent.Type.MouseButtonRelease:
                 self.drag = None

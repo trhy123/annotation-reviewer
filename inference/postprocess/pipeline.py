@@ -53,6 +53,27 @@ def validate_pipeline(value):
     return result
 
 
+def run_image(analyzer,ctx):
+    """Use ordinary candidate filtering and Pose checks without temporal association."""
+    analyzer._stage_prepare(ctx)
+    ctx.frame_camera_motion = {}
+    for i,det in enumerate(ctx.detections,1):
+        x,y,w,h = map(float,det['box'])
+        item = analyzer._build_track_item(ctx.video_name,ctx.scale,1,i,det['raw_track_id'],1,
+            det['conf']*100,w*h,analyzer._class_label(det['cls']),'detect','active',x,y,w,h)
+        item.update(is_first_frame=True,is_last_frame=True,raw_det_index=det['det_index'])
+        pose = ctx.pose_by_index.get(det['det_index'])
+        if pose:
+            item['pose_json'] = pose
+        if analyzer.region:
+            analyzer.region.at(1).constrain(item)
+        ctx.current_frame_data.append(item)
+    analyzer._stage_publish(ctx)
+    if analyzer.modules['pose_checks']:
+        from inference.postprocess.pose import finalize_poses
+        finalize_poses(analyzer,ctx.frame_details)
+
+
 def run_frame(analyzer, ctx):
     for stage in analyzer.postprocess_config['pipeline']['frame']:
         getattr(analyzer, '_stage_'+stage)(ctx)
@@ -77,6 +98,11 @@ def run_finalize(analyzer, all_data, frame_details, video_name, scale, profile_m
             if analyzer.region or any(analyzer.modules.get(k) for k in ('pose_checks','pose_interpolation','pose_reselect')):
                 from inference.postprocess.pose import finalize_poses
                 finalize_poses(analyzer, frame_details)
+                if analyzer.region and analyzer.region.anchor == 'fit_box':
+                    for fid,frame in frame_details.items():
+                        region = analyzer.region.at(fid)
+                        for row in frame['data']:
+                            region.constrain(row)
             analyzer._mark_first_and_last_windows(frame_details)
             mark = 'first_last_done'
         else:

@@ -9,12 +9,13 @@ import threading
 from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog, QVBoxLayout, QHBoxLayout, QAbstractItemView, QHeaderView
-from ui.widgets import QDialog, QPushButton, QLabel, QLineEdit, QTableWidget
+from ui.widgets import QCheckBox, QDialog, QPushButton, QLabel, QLineEdit, QTableWidget
 from PySide6.QtWidgets import QTableWidgetItem
 from app.i18n import tr
 from core.reviewer_core import VIDEO_EXTENSIONS
 from media.decoding import resolve_ffmpeg_executable, resolve_ffprobe_executable, hidden_subprocess_kwargs
-from media.video_pts_index import request_video_pts_index, cancel_video_pts_index, release_background_index, _run_probe, _cache_root, _cache_path, _source_signature
+from media.video_pts_index import request_video_pts_index, cancel_video_pts_index, release_background_index, sidecar_index_path, _run_probe, _cache_root, _cache_path, _source_signature
+from ui.reviewer_workflows import job_start, job_end
 
 
 class VideoIndexDialog(QDialog):
@@ -57,6 +58,10 @@ class VideoIndexDialog(QDialog):
         cache_row.addWidget(self.cache_edit, 1)
         cache_row.addWidget(browse)
         cache_row.addWidget(self.open_btn)
+        self.beside = QCheckBox(tr("Beside each video"))
+        cache_row.addWidget(self.beside)
+        for control in (self.cache_edit, browse, self.open_btn):
+            self.beside.toggled.connect(control.setDisabled)
         layout.addLayout(cache_row)
         self.info = QLabel(tr("Videos run in sequence. Index workers controls segments within each video; Auto adapts to RAM and measured throughput. Cached indexes are reused."))
         self.info.setWordWrap(True)
@@ -74,14 +79,14 @@ class VideoIndexDialog(QDialog):
         self.timer.timeout.connect(self.poll)
         main.destroyed.connect(self.shutdown)
 
-    def add_paths(self, paths):
+    def add_paths(self, paths, sources=None):
         existing = {str(Path(j["path"]).resolve()).casefold() for j in self.jobs}
         for value in paths:
             path = Path(value)
             if path.suffix.lower() not in VIDEO_EXTENSIONS or str(path.resolve()).casefold() in existing:
                 continue
             existing.add(str(path.resolve()).casefold())
-            self.jobs.append(dict(path=str(path), status="pending", frames=0, total=0, cancel=threading.Event()))
+            self.jobs.append(dict(path=str(path), bout=(sources or {}).get(str(path)), status="pending", frames=0, total=0, cancel=threading.Event()))
         self.refresh()
 
     def choose_files(self):
@@ -107,17 +112,19 @@ class VideoIndexDialog(QDialog):
 
     def start(self):
         if not self.running:
-            root = Path(self.cache_edit.text()).expanduser()
-            try:
-                root.mkdir(parents=True, exist_ok=True)
-            except OSError as exc:
-                self.info.setText(str(exc))
-                return
-            self.main.settings.setValue("paths/pts_cache_dir", str(root))
-            self.main.settings.sync()
+            if not self.beside.isChecked():
+                root = Path(self.cache_edit.text()).expanduser()
+                try:
+                    root.mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    self.info.setText(str(exc))
+                    return
+                self.main.settings.setValue("paths/pts_cache_dir", str(root))
+                self.main.settings.sync()
             for job in self.jobs:
                 if job["status"] in ("cancelled", "error"):
                     job.update(status="pending", cancel=threading.Event())
+            self.task = job_start(self.main,"indexes",self.cancel_current)
             self.running = True
             self.timer.start()
             self.poll()
@@ -125,6 +132,7 @@ class VideoIndexDialog(QDialog):
     def launch(self, job):
         ffmpeg = resolve_ffmpeg_executable(self.main.decoder_ffmpeg_edit.text())
         ffprobe = resolve_ffprobe_executable(self.main.decoder_ffprobe_edit.text(), ffmpeg or "ffmpeg")
+        output_beside = self.beside.isChecked()
         workers = self.main.decoder_index_workers_spin.value()
         threads = self.main.decoder_threads_spin.value()
         hw = self.main.decoder_hwaccel_combo.currentText()
@@ -151,8 +159,10 @@ class VideoIndexDialog(QDialog):
                 float(stream.get("duration", info.get("format",{}).get("duration",0)))*fps)
             if cancelled.is_set():
                 raise InterruptedError()
+            job["cache"] = (sidecar_index_path(job["path"]) if output_beside
+                            else _cache_path(_source_signature(Path(job["path"]), 0)))
             future = request_video_pts_index(job["path"], ffprobe_path=ffprobe, nominal_fps=fps,
-                expected_frames=job["total"], ffmpeg_path=ffmpeg, hwaccel=hw, threads=threads, workers=workers, background=True)
+                expected_frames=job["total"], ffmpeg_path=ffmpeg, hwaccel=hw, threads=threads, workers=workers, background=True, index_path=job["cache"])
             if job.get('prepare') is prepared:
                 job["index"] = future
             if cancelled.is_set() and not future.foreground_requested:
@@ -166,7 +176,15 @@ class VideoIndexDialog(QDialog):
                 prepared.set_exception(exc)
         threading.Thread(target=run, daemon=True, name='index-queue-probe').start()
 
+    def reject(self):
+        if self.running:
+            self.cancel_current()
+            return
+        super().reject()
+
     def cancel_current(self):
+        if self.running:
+            job_end(self.main,self.task,"cancelled")
         self.running = False
         job = self.active
         if job is None:
@@ -201,7 +219,10 @@ class VideoIndexDialog(QDialog):
                     if future.done():
                         result = future.result()
                         job.update(status="ready", frames=result.frame_count, total=result.frame_count)
-                        cache = _cache_path(_source_signature(Path(job["path"]),0))
+                        cache = job["cache"]
+                        if job.get("bout"):
+                            from app.bout_batch import record_result
+                            record_result(job["bout"], 'pts_index_file', cache)
                         job["bytes"] = cache.stat().st_size if cache.exists() else 0
                         release_background_index(future)
                         job.pop("index", None)
@@ -212,6 +233,9 @@ class VideoIndexDialog(QDialog):
                 job.pop("index", None)
                 job.pop("prepare", None)
                 self.active = None
+        if self.running and self.task:
+            self.task.update(progress=sum(j["status"] in ("ready","error") for j in self.jobs),
+                             total=len(self.jobs))
         if self.active is None and self.running:
             job = next((j for j in self.jobs if j["status"] == "pending"), None)
             if job:
@@ -220,7 +244,10 @@ class VideoIndexDialog(QDialog):
                 self.launch(job)
             else:
                 self.running = False
-        self.cache_edit.setEnabled(not self.running)
+                errors = sum(j["status"]=="error" for j in self.jobs)
+                job_end(self.main,self.task,"failed" if errors else "completed")
+        self.beside.setEnabled(not self.running)
+        self.cache_edit.setEnabled(not self.running and not self.beside.isChecked())
         if not self.running and self.active is None:
             self.timer.stop()
         self.refresh()

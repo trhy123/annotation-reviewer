@@ -315,7 +315,8 @@ class PointTracking:
         try:
             row=apply_points(c.buffer,w.current_frame,pose,origin,w.session.width,w.session.height,
                              box_nodes=self.keys(2) if self.mode==4 else (),
-                             padding=self.p.point_pad.value()/100,previous_box=previous_box)
+                             padding=self.p.point_pad.value()/100,previous_box=previous_box,
+                             region=w.region_panel.region)
         except ValueError as exc:
             c.status(str(exc))
             return False
@@ -616,7 +617,7 @@ class PointTracking:
                 continue
             v=observations.get(key)
             if (v and 0 <= v['x'] < w.session.width and 0 <= v['y'] < w.session.height
-                    and (result['action']=='refine' or c.inside_region(v))):
+                    and (result['action']=='refine' or c.inside_region(v,f))):
                 pose['nodes'][key]=dict(v,locked=False)
                 found.append(key)
                 prev=point(self.previous,key)
