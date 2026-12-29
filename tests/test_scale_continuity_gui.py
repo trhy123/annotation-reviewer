@@ -626,6 +626,29 @@ class ScaleContinuityTests(unittest.TestCase):
         self.assertGreaterEqual(table.viewport().height(), 4 * table.rowHeight(0),
             (w.command_mode_tabs.height(), table.height(), header.height(), table.viewport().height(), table.rowHeight(0)))
 
+    def test_camera_table_fits_large_font_and_restores_it_with_more_space(self):
+        from PySide6.QtTest import QTest
+        w = self.window
+        table = w.camera_motion_table
+        font = table.font()
+        font.setPixelSize(21)
+        for widget in (w.camera_tab_widget, table, table.horizontalHeader()):
+            widget.setFont(font)
+        w.camera_motion_keyframes = {f: [(1, 2), (11, 12)] for f in range(1, 21)}
+        w.update_camera_motion_table()
+        w.resize(1400, 920)
+        w.show()
+        w.show_calibration_page(w.camera_tab_widget)
+        QTest.qWait(120)
+        self.assertEqual(w.command_mode_tabs.height(), 250)
+        self.assertTrue(table.horizontalScrollBar().isVisible())
+        self.assertGreaterEqual(table.viewport().height(), 4 * table.rowHeight(0))
+        self.assertGreaterEqual(table.rowHeight(0), table.fontMetrics().height() + 1)
+        w.command_mode_tabs.setFixedHeight(380)
+        QTest.qWait(60)
+        self.assertEqual(table.font().pixelSize(), 21)
+        self.assertGreaterEqual(table.viewport().height(), 4 * table.rowHeight(0))
+
     def test_full_rank_without_holdouts_is_informational_and_rectifies_squares(self):
         from core.scale_calibration import fit_planar_calibration, metrics_to_pixel, calibration_to_json_value
         from core.camera_geometry import transform_points_homography

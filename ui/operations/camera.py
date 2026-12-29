@@ -78,6 +78,40 @@ def camera_model_resolution_text(motion, *, enabled=True, frame=None, reference_
     return tr('Unresolved')
 
 
+class _CameraPanel(QWidget):
+    def size_anchor_rows(self):
+        table = self.table
+        header = table.horizontalHeader()
+        header.setFixedHeight(header.fontMetrics().height() + 6)
+        row = table.fontMetrics().height() + (1 if self.styleSheet() else 2)
+        table.verticalHeader().setMinimumSectionSize(row)
+        table.verticalHeader().setDefaultSectionSize(row)
+        needed = header.height() + 4 * row + 2 * table.frameWidth() + table.horizontalScrollBar().sizeHint().height()
+        table.setMaximumHeight(max(118, needed))
+        return needed
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().height() == event.oldSize().height():
+            return
+        # Reserve two anchor/delta pairs, even when the horizontal scrollbar appears.
+        self.setStyleSheet("")
+        self.layout().setVerticalSpacing(2)
+        pixels = self.font().pixelSize()
+        if pixels < 0:
+            pixels = round(self.font().pointSizeF() * self.logicalDpiY() / 72)
+        while True:
+            needed = self.size_anchor_rows()
+            controls = self.layout().minimumSize().height() - self.table.minimumSizeHint().height()
+            if controls + needed <= self.height():
+                break
+            if pixels <= 11:
+                self.layout().setVerticalSpacing(0)
+                break
+            pixels -= 1
+            self.setStyleSheet(f"QWidget {{ font-size: {pixels}px; }}")
+
+
 class _CameraReviewHeader(QWidget):
     def sizeHint(self):
         hint = super().sizeHint()
@@ -89,7 +123,7 @@ class _CameraReviewHeader(QWidget):
 
 class OperationsCameraMixin:
     def _build_camera_motion_panel(self) -> QWidget:
-        panel = QWidget()
+        panel = _CameraPanel()
         layout = QGridLayout(panel)
         layout.setContentsMargins(4, 1, 2, 0)
         layout.setHorizontalSpacing(4)
@@ -178,23 +212,18 @@ class OperationsCameraMixin:
         for button in (self.camera_motion_add_frame_btn, self.camera_track_anchor_btn, self.camera_motion_clear_all_btn):
             button.setMinimumWidth(48)
 
-        self.camera_motion_table = HorizontalScrollTable(0, 0)
+        self.camera_motion_table = panel.table = HorizontalScrollTable(0, 0)
         self.camera_motion_table.scroll_vertically_with_alt = True
         configure_table_headers(self.camera_motion_table, enable_sort=False)
         self.camera_motion_table.horizontalHeader().setSortIndicatorShown(False)
         self.camera_motion_table.horizontalHeader().setDefaultSectionSize(132)
         self.camera_motion_table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.camera_motion_table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        panel.size_anchor_rows()
         row_header = self.camera_motion_table.verticalHeader()
-        column_header = self.camera_motion_table.horizontalHeader()
-        column_header.setFixedHeight(column_header.fontMetrics().height() + 6)
-        row_height = self.camera_motion_table.fontMetrics().height() + 2
-        row_header.setMinimumSectionSize(row_height)
-        row_header.setDefaultSectionSize(row_height)
         row_header.setSectionsClickable(True)
         row_header.sectionClicked.connect(self.camera_motion_table_anchor_clicked)
         self.camera_motion_table.horizontalHeader().sectionResized.connect(self.sync_camera_column_widths)
-        self.camera_motion_table.setMaximumHeight(118)
         self.camera_motion_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectItems)
         self.camera_motion_table.cellClicked.connect(self.camera_motion_table_clicked)
         self.camera_motion_table.itemChanged.connect(self.camera_motion_table_item_changed)
