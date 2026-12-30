@@ -24,7 +24,10 @@ class ReleaseAssetsTests(unittest.TestCase):
             self.assertIsNone(archive.testzip())
             for path in ("README.md", "README_zh.md", "inputs/Trial1.csv", "inputs/Trial2.csv"):
                 self.assertIn("LightStudy/" + path, archive.namelist())
-        self.assertIn("/download/1.0/LightStudy.zip", assets.release_notes("owner/app", "1.0", [name]))
+        notes = assets.release_notes("owner/app", "1.0", [name])
+        self.assertIn("/download/1.0/LightStudy.zip", notes)
+        self.assertIn("#### Tutorials", notes)
+        self.assertNotIn("#### Analysis and statistics example", notes)
 
     def test_chinese_manual_editions_are_distinct(self):
         base = 'AnnotationReviewer_UserDocumentation_20261228_'
@@ -62,11 +65,20 @@ class ReleaseAssetsTests(unittest.TestCase):
         intel = 'AnnotationReviewer-macos-Intel-native-0.82.zip'
         legacy = intel.replace('-Intel-', '-amd64-')
         self.assertEqual(publisher.component(legacy), intel)
-        previous = publisher.updated_notes(repo, tag, [legacy], '', [legacy], 'a'*40, False)
-        previous = previous.replace(intel, legacy)
-        updated = publisher.updated_notes(repo, tag, [intel], previous, [intel], 'b'*40, False)
-        self.assertIn(intel, updated)
-        self.assertNotIn(legacy, updated)
+        # Refresh a release made before tutorials had a separate section.
+        previous = body.replace('#### Tutorials', '#### Analysis and statistics example').replace(
+            '\n\n#### Analysis and statistics example\n\n- [Example', '\n- [Example')
+        previous = previous.replace('<!-- /ar:builds -->', f'- {legacy}: `{"c"*40}`\n<!-- /ar:builds -->')
+        updated = publisher.updated_notes(repo, tag, names, previous, [old[1]], 'd'*40, False)
+        self.assertEqual(updated.count('#### Tutorials'), 1)
+        self.assertLess(updated.index('#### Tutorials'), updated.index('LightStudy.zip'))
+        self.assertLess(updated.index('LightStudy.zip'), updated.index('#### Analysis and statistics example'))
+        self.assertEqual(updated, body.replace('/blob/0.82/docs/', f'/blob/{"d"*40}/docs/'))
+        video = '- [Tutorial videos](https://example.org/videos)'
+        linked = updated.replace('\n\n#### Analysis', '\n' + video + '\n\n#### Analysis')
+        self.assertEqual(publisher.updated_notes(repo, tag, names, linked, [old[1]], 'd'*40, False), linked)
+        app_only = publisher.updated_notes(repo, tag, [intel], '', [intel], 'b'*40, False)
+        self.assertNotIn('Component source commits', app_only)
         files = {n: {'digest': 'sha256:' + 'c'*64} for n in names}
         files['SHA256SUMS.txt'] = {}
         self.assertEqual(len(publisher.checksums(files).splitlines()), len(names))

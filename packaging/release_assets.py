@@ -132,10 +132,11 @@ def release_notes(repository, tag, assets, *, prerelease=False):
             pdfs.append(f'- [{label}]({home}/releases/download/{ref}/{name})')
     if pdfs:
         notes.extend(('', '#### Offline PDFs', '', *pdfs))
-    if EXAMPLE_ARCHIVE in assets or TUTORIAL_ARCHIVE in assets or any(BACKEND_WHEEL.fullmatch(name) for name in assets):
+    if TUTORIAL_ARCHIVE in assets:
+        notes.extend(('', '#### Tutorials', '',
+                      f'- [Chapter 9 tutorial files (LightStudy.zip)]({home}/releases/download/{ref}/{TUTORIAL_ARCHIVE})'))
+    if EXAMPLE_ARCHIVE in assets or any(BACKEND_WHEEL.fullmatch(name) for name in assets):
         notes.extend(('', '#### Analysis and statistics example', ''))
-        if TUTORIAL_ARCHIVE in assets:
-            notes.append(f'- [Chapter 9 tutorial files (LightStudy.zip)]({home}/releases/download/{ref}/{TUTORIAL_ARCHIVE})')
         if EXAMPLE_ARCHIVE in assets:
             notes.append(f'- [Example project and backend source (ZIP)]({home}/releases/download/{ref}/{EXAMPLE_ARCHIVE})')
         for name in sorted(assets):

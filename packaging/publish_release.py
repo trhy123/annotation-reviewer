@@ -59,6 +59,10 @@ def updated_notes(repo, tag, assets, previous, built, commit, prerelease):
                       r'(?:Download the archive for your platform\. )?Use \*\*SHA256SUMS\.txt\*\* to verify the downloads\.\n'
                       r'(?:For a split archive, download every part and see \*\*REASSEMBLE_SPLIT_ARCHIVES\.txt\*\*\.\n)?\n')
     body = re.sub(standard_intro, generated.split(header)[0], body)
+    # A manual-only refresh can come from a newer commit than the existing release tag.
+    if any(MANUAL_PDF.fullmatch(name) for name in built):
+        manual_link = rf'(?m)^(- \[(?:English|Chinese) manual\]\(https://github.com/{re.escape(repo)}/blob/)[^/]+/docs/'
+        body = re.sub(manual_link, lambda m: m[1] + commit + '/docs/', body)
     start, end = '<!-- ar:builds -->', '<!-- /ar:builds -->'
     provenance = {}
     if start in body and end in body:
@@ -66,23 +70,31 @@ def updated_notes(repo, tag, assets, previous, built, commit, prerelease):
         block, after = block.split(end, 1)
         provenance.update(re.findall(r'^- (.+?): `([0-9a-f]{40})`$', block, re.M))
         body = (before + after).strip()
-    sections = (r'(?m)^#### (?:Offline PDFs|Analysis and statistics example)\n\n'
+    # Keep video links added to Tutorials when updating just one component.
+    videos = ''
+    tutorials = re.search(r'(?m)^#### Tutorials\n\n((?:- .+\n?)+)\n?', body)
+    if tutorials and '#### Tutorials' in generated:
+        videos = ''.join(line for line in tutorials[1].splitlines(keepends=True)
+                         if not line.startswith('- [Chapter 9 tutorial files'))
+        body = body[:tutorials.start()] + body[tutorials.end():]
+    sections = (r'(?m)^#### (?:Offline PDFs|Tutorials|Analysis and statistics example)\n\n'
                 r'(?:- \[(?:(?:Chinese|English) user manual \(PDF|Chapter 9 tutorial files|Example project and backend source|'
                 r'Installable backend \(wheel\))[^\n]*\n?)+\n?')
     body = re.sub(sections, '', body)
     links = ''.join(m[0] for m in re.finditer(sections, generated))
+    if videos:
+        links = re.sub(r'(?m)^- \[Chapter 9 tutorial files.*\n', lambda m: m[0] + videos.rstrip() + '\n', links)
     if 'Original software ' in body:
         body = body.replace('Original software ', links + 'Original software ', 1)
     else:
         body += '\n\n' + links
     if '#### Choose a build' in generated and '#### Choose a build' not in body:
         body += '\n\n#### Choose a build' + generated.split('#### Choose a build', 1)[1]
-    for name in built:
-        key = component(name)
-        if key.startswith('AnnotationReviewer-macos-Intel-native-'):
-            provenance.pop(key.replace('-Intel-', '-amd64-', 1), None)
-        provenance[key] = commit
-    lines = [f'- {key}: `{rev}`' for key, rev in sorted(provenance.items())]
+    provenance.update((component(name), commit) for name in built)
+    tracked = {'analysis example', 'wheel'} & {component(name) for name in assets}
+    lines = [f'- {key}: `{provenance[key]}`' for key in sorted(tracked) if key in provenance]
+    if not lines:
+        return body.rstrip() + '\n'
     return '\n'.join([body.rstrip(), '', start, '#### Component source commits', '', *lines, end, ''])
 
 
