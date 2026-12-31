@@ -39,7 +39,7 @@ The range must contain at least two existing positions to create a preview. Exte
 
 ### 10.1.3 Preview, live calculation, and commit
 
-Every mode requires an explicit Preview action to begin. During a preview, the button reads **Discard** and remains pressed; Apply is enabled and highlighted. On exit, the button returns to **Preview** and Apply loses its highlight and is disabled. Merely setting endpoints, switching tools, or changing parameters outside a preview does not start editing. In an active preview, parameter changes are briefly coalesced and computed in the background; Apply is temporarily unavailable during computation.
+Every mode requires an explicit Preview action to begin. During a preview, the button reads **Discard** and remains pressed; Apply is enabled and highlighted. On exit, the button returns to **Preview** and Apply loses its highlight and is disabled. Merely setting endpoints, switching tools, or changing parameters outside a preview does not start editing. In an active preview, parameter changes are briefly coalesced and computed in the background; Apply is temporarily unavailable during computation. See [Video Ch. 4, Lesson 15 · 27:41](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=1661s).
 
 The gray line represents the original trajectory; the orange line and per-frame triangles represent the preview. Triangle direction follows increasing frame order. The current frame's preview point has an orange ring. Hovering over a preview segment shows its frame number and an orange ring, with a corresponding progress-bar position. This feedback is independent of Display's **Trajectory picking** switch and range settings. Original-trajectory hover feedback can still appear, with orange preview feedback drawn above it.
 
@@ -85,7 +85,7 @@ When pending Tracking points participate in the preview, Apply commits the **Tra
 ### 10.2.2 Procedure for local curve changes
 
 1. Select a range between reliable endpoints and choose **Edit** and Bezier.
-2. Click **Preview**. The initial preview retains original per-frame positions instead of replacing the entire segment with a straight endpoint-to-endpoint line.
+2. Click **Preview**. The initial preview retains original per-frame positions instead of replacing the entire segment with a straight endpoint-to-endpoint line. See [Video Ch. 4, Lesson 17 · 30:18](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=1818s).
 3. At a direction change, drag an existing square anchor, or drag an intermediate curve position directly to create an anchor for that frame.
 4. Select the anchor and adjust its circular handles to control incoming/outgoing tangent directions and curvature.
 5. Use Corner to control each side independently at sharp turns, or Smooth for continuous rounded turns.
@@ -108,7 +108,7 @@ $$
 
 ### 10.2.4 Missing frames and Fill gaps
 
-Without **Fill gaps**, missing frames are retained by default, rather than automatically adding points across unannotated intervals. To estimate missing annotations between two existing points, check **Fill gaps** before Preview.
+Without **Fill gaps**, missing frames are retained by default, rather than automatically adding points across unannotated intervals. To estimate missing annotations between two existing points, check **Fill gaps** before Preview. See [Video Ch. 4, Lesson 20 · 35:40](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=2140s).
 
 Filling first interpolates `x/y/w/h` between adjacent existing positions in proportion to frame position, after which the shape can be edited further. Only internal gaps bounded by existing positions are filled, with no extension before the earliest or after the latest point. Added records are marked `curve_fill`, distinct from successful automatic recognition.
 
@@ -140,7 +140,7 @@ A smaller radius concentrates deformation. Select a range with room for transiti
 ### 10.3.1 Standard procedure
 
 1. Select the ID and frame interval to redraw, then choose Draw.
-2. Check `Keep endpoints` and `Controls px`, then click Preview.
+2. Check `Keep endpoints` and `Controls px`, then click Preview. See [Video Ch. 3, Lesson 11 · 16:44](https://www.youtube.com/watch?v=qB0fbuG4MbY&t=1004s).
 3. Hold the left mouse button in the video area and draw one stroke along the desired spatial path.
 4. Release the button and wait for per-frame previews to be generated in the background.
 5. Inspect both endpoint connections and frame distribution; if unsuitable, undo one stroke with Ctrl + Z or redraw.
@@ -209,7 +209,7 @@ Parameters irrelevant to the current algorithm do not participate in its core ca
 
 Smooth does not add frames or smooth continuously across actual missing frames. Each continuous segment's endpoints, Lock points, and prominent turns identified with **Keep corners** enabled are protected.
 
-Stabilized requires Camera compensation. When selected, smoothing and **Max px** use stabilized coordinates. When cleared, they use source-image coordinates. With **Camera compensation** enabled, both choices display a compensated preview. The displacement statistics and the centers written by Apply use source-image coordinates.
+Stabilized requires Camera compensation. When selected, smoothing and **Max px** use stabilized coordinates. When cleared, they use source-image coordinates. With **Camera compensation** enabled, both choices display a compensated preview. The displacement statistics and the centers written by Apply use source-image coordinates. See [Video Ch. 4, Lesson 21 · 37:16](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=2236s).
 
 > **Example** A honeybee is nearly stationary while the camera shakes slightly. Strong smoothing directly in source coordinates may treat real camera displacement as annotation noise. Establish reliable **Camera compensation** and choose Stabilized to process residual jitter in a stable reference frame.
 
@@ -242,7 +242,7 @@ The current preview's point-by-point path supplies the geometry. Correct obvious
 | `Transition %` | 50; 0–100 | **Ease in/out**, **Curvature**-aware |
 | `Ends` | Keep; **Stop** also available | **Ease in/out**, **Curvature**-aware |
 
-Parameters occupy two rows; fields unused by a mode are unavailable. Parameter changes automatically preview results, Apply commits them, and Ctrl + Z provides incremental undo before commit.
+Parameters occupy two rows; fields unused by a mode are unavailable. Parameter changes automatically preview results, Apply commits them, and Ctrl + Z provides incremental undo before commit. See [Video Ch. 4, Lesson 16 · 29:03](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=1743s).
 
 ### 10.5.3 Mathematical meaning of Influence
 
@@ -260,7 +260,7 @@ The program takes the position at `s_new` on the path rather than linearly avera
 
 ### 10.5.4 Uniform speed
 
-Distribute positions uniformly by arc length according to frame progress. For a continuous frame segment at 100% **Influence**, each adjacent frame covers the same path length.
+Distribute positions uniformly by arc length according to frame progress. For a continuous frame segment at 100% **Influence**, each adjacent frame covers the same path length. See [Video Ch. 4, Lesson 19 · 33:15](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=1995s).
 
 > **Example** Five consecutive frames have original positions 0, 10, 20, 60, and 100 px along a straight path. **Uniform speed** with **Influence** = 100% gives 0, 25, 50, 75, 100; at 50% it gives 0, 17.5, 35, 67.5, 100.
 
@@ -320,7 +320,7 @@ All four modes change a manually selected motion assumption rather than recover 
 ### 10.6.1 Parameters and procedure
 
 1. Select an ID and a whole or partial frame interval, then choose Transform.
-2. Check the default center; on first entry it is the center of the segment path's bounding box.
+2. Check the default center; on first entry it is the center of the segment path's bounding box. See [Video Ch. 4, Lesson 18 · 31:34](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=1894s).
 3. Enter X/Y offset or set Scale and Rotate. Specify a rotation center with Center X/Y or click `Pick center` and then click the video.
 4. Inspect the live preview and its endpoint connections to the trajectory outside the range.
 5. Commit with Apply or discard with Discard.

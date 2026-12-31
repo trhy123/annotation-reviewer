@@ -12,7 +12,7 @@
 
 ID 可输入指定身份；<span title="全部 ID">**All IDs**</span> 将范围扩展到全部身份。<span title="范围">**Range**</span> 使用视频帧号，支持单帧、闭区间及逗号分隔多个区间，例如 `120-150,180,200-230`；<span title="全部帧">**All frames**</span> 指全部有效帧。批量操作前先检查这两个开关，避免把本意的一帧修正应用到整个视频。`120-` 这样的开放终点延伸至已有标注；<span title="删除">**Delete**</span>、<span title="修改 ID">**Change ID**</span>、<span title="修改类别">**Change class**</span> 的确认信息显示各区间实际处理的首尾及不同帧的数量，不计无标注的视频尾部。
 
-点击公共区的 <span title="范围：">**Range:**</span> 文字可将范围重置为当前帧。ID 框按 Enter 或点击 **S** 选择身份时，保持 <span title="全部帧">**All frames**</span> 的当前状态；关闭 <span title="全部帧">**All frames**</span> 时保留已有 <span title="范围">**Range**</span> 输入。
+点击公共区的 <span title="范围：">**Range:**</span> 文字可将范围重置为当前帧。ID 框按 Enter 或点击 **S** 选择身份时，保持 <span title="全部帧">**All frames**</span> 的当前状态；关闭 <span title="全部帧">**All frames**</span> 时保留已有 <span title="范围">**Range**</span> 输入。参见[视频第 3 章第 09 讲 · 12:22](https://www.youtube.com/watch?v=qmZ_DdPTUTk&t=742s)。
 
 编辑提交计算期间可按 **Esc** 取消操作，焦点在输入框时也有效。取消后状态栏会显示操作已取消，计算结果不写入标注和 <span title="历史">**History**</span>；连续编辑、<span title="追踪">**Tracking**</span> 或 <span title="轨迹编辑">**Trajectory**</span> 的待提交内容保留，可调整后重试。正常完成的计算仍按一次操作记录并支持撤销。计算期间可以切帧、拖动进度条、切换选项卡和使用不提交修改的控件。撤销、重做、<span title="追踪">**Tracking**</span> 最终提交及 <span title="匹配">**Match**</span> 准备／匹配计算也可按 Esc 取消。保存仅在准备阶段、开始写入前允许按 Esc 取消。
 
@@ -32,7 +32,7 @@ x/y 为框中心、w/h 为尺寸，单位是原图像素。仅改变显示缩放
 | <span title="累计">**Accumulate**</span> | 将新结果加入已有选择，而不是替换 |
 | <span title="跨时间">**Over time**</span> | 在时间范围内查找进入此空间区域的标注，不只看当前帧 |
 
-点击 <span title="选择">**Select**</span> 后在画布拖出矩形。范围选择只筛选对象和帧，不修改框坐标。密集目标应优先使用较小区域，并检查结果表；区域中不同时间出现的目标不一定是同一个体。
+点击 <span title="选择">**Select**</span> 后在画布拖出矩形。范围选择只筛选对象和帧，不修改框坐标。密集目标应优先使用较小区域，并检查结果表；区域中不同时间出现的目标不一定是同一个体。参见[视频第 3 章第 04 讲 · 04:52](https://www.youtube.com/watch?v=qmZ_DdPTUTk&t=292s)。
 
 **Over time选择模式的身份与时间限制独立判断，可以分为两步理解：先确定在哪里搜索，再决定选中哪些记录。**
 
@@ -85,7 +85,7 @@ x/y 为框中心、w/h 为尺寸，单位是原图像素。仅改变显示缩放
 | <span title="X/Y/宽/高">**X/Y/W/H**</span> | 拖动中心/边缘进行综合调整 | 未操作部分按交互约束保持 |
 | <span title="绘制">**Draw**</span> | 在画布重新画出目标框 | 用新矩形确定中心和尺寸 |
 
-先选择 ID 和 <span title="范围">**Range**</span>，再点击 <span title="修改">**Change**</span> 进入相应模式。检查画布的交互框及顶部几何输入，确认新位置后执行 <span title="应用">**Apply**</span>。框的中心位置使用原图坐标；<span title="视野">**Camera**</span> 稳定视图会经过显示与原图之间的转换。
+先选择 ID 和 <span title="范围">**Range**</span>，再点击 <span title="修改">**Change**</span> 进入相应模式。检查画布的交互框及顶部几何输入，确认新位置后执行 <span title="应用">**Apply**</span>。框的中心位置使用原图坐标；<span title="视野">**Camera**</span> 稳定视图会经过显示与原图之间的转换。参见[视频第 3 章第 01 讲 · 00:16](https://www.youtube.com/watch?v=qmZ_DdPTUTk&t=16s)。
 
 ### 8.3.2 连续编辑、自动下一帧与退出
 
@@ -124,7 +124,7 @@ x/y 为框中心、w/h 为尺寸，单位是原图像素。仅改变显示缩放
 
 ### 8.4.1 合并 ID
 
-<span title="目标">**Target**</span> 是保留的身份，<span title="来源">**Source**</span> 是即将并入的身份。点击 <span title="合并 ID：">**Merge ID:**</span> 可交换 <span title="目标">**Target**</span> 与 <span title="来源">**Source**</span> 输入；点击 <span title="目标：">**Target:**</span> 或 <span title="来源：">**Source:**</span> 可选中输入的 ID。<span title="选择">**Select**</span> 用于画面点选身份对，<span title="清空">**Clear**</span> 清空 <span title="来源">**Source**</span>，<span title="全部清空">**Clear all**</span> 清空这组身份输入。时间轴的蓝色、绿色条带分别对应 <span title="目标">**Target**</span> 和 <span title="来源">**Source**</span>，红色表示同时存在的帧。
+<span title="目标">**Target**</span> 是保留的身份，<span title="来源">**Source**</span> 是即将并入的身份。点击 <span title="合并 ID：">**Merge ID:**</span> 可交换 <span title="目标">**Target**</span> 与 <span title="来源">**Source**</span> 输入；点击 <span title="目标：">**Target:**</span> 或 <span title="来源：">**Source:**</span> 可选中输入的 ID。<span title="选择">**Select**</span> 用于画面点选身份对，<span title="清空">**Clear**</span> 清空 <span title="来源">**Source**</span>，<span title="全部清空">**Clear all**</span> 清空这组身份输入。时间轴的蓝色、绿色条带分别对应 <span title="目标">**Target**</span> 和 <span title="来源">**Source**</span>，红色表示同时存在的帧。参见[视频第 4 章第 14 讲 · 21:08](https://www.youtube.com/watch?v=okAY-_67r7o&t=1268s)。
 
 <span title="来源">**Source**</span> 允许多个 ID；<span title="目标">**Target**</span> 必须为单个 ID。双击 <span title="来源">**Source**</span> 输入框会在其下方展开可滚动的迷你输入 ID 表，原框仍可正常选择文字、复制和粘贴。迷你表支持 Ctrl／Shift 多选、Ctrl + A 全选；单击行会选中身份并跳到其就近出现帧，公共 ID、画面和表格高亮同步更新。在迷你表按 Delete 只从 <span title="来源">**Source**</span> 输入中移除所选 ID，不删除标注；Esc 隐藏迷你表。当前选项卡位于 <span title="编辑">**Edit**</span> 时，<span title="目标">**Target**</span> 对应框加粗蓝色描边，<span title="来源">**Source**</span> 对应框加粗绿色描边，填写或删除输入后立即更新。该描边在 <span title="编辑">**Edit**</span> 各子页显示，仅作编辑提示，不改变保存的标注或显示样式设置。
 
@@ -137,7 +137,7 @@ x/y 为框中心、w/h 为尺寸，单位是原图像素。仅改变显示缩放
 #### 8.4.1.1 自动寻找可接续的片段
 
 1. 在当前帧选择要接续的框，通常定位到断点附近。可保留原 <span title="目标">**Target**</span>／<span title="来源">**Source**</span>；搜索不要求 <span title="目标">**Target**</span> 仍在当前帧出现，<span title="目标">**Target**</span> 为空也可搜索。
-2. 点击 <span title="查找">**Find**</span>，打开 <span title="合并片段候选">**Merge fragment candidates**</span> 窗口。窗口打开时不夺取焦点；阈值框可点击并直接输入数字，操作按钮或候选行后焦点回到播放，Space 控制播放／暂停，R 控制倒放。
+2. 点击 <span title="查找">**Find**</span>，打开 <span title="合并片段候选">**Merge fragment candidates**</span> 窗口。窗口打开时不夺取焦点；阈值框可点击并直接输入数字，操作按钮或候选行后焦点回到播放，Space 控制播放／暂停，R 控制倒放。参见[视频第 3 章第 06 讲 · 08:32](https://www.youtube.com/watch?v=qmZ_DdPTUTk&t=512s)。
 3. 模式选 <span title="连续性">**Continuity**</span>。方向跟随 <span title="倒放">**Reverse**</span> 状态：关闭时为 <span title="向前">**Forward**</span>（更晚帧），开启时为 <span title="向后">**Backward**</span>（更早帧）；窗口打开期间更改 <span title="倒放">**Reverse**</span>，<span title="方向">**Direction**</span> 立即更新，也可手动选方向。每次 <span title="搜索">**Search**</span> 从当前选中框的实际帧号和 xywh 搜索，将新候选追加到列表；不使用 <span title="目标">**Target**</span> 的历史位置。相同候选不重复加入，<span title="批量">**Batch**</span> 持续递增。窗口显示 Searching…，结束后显示新增数与总数，没有新结果也会明确提示。
 4. 单击候选行会选中其 ID，并跳到该片段内离当前帧最近的位置，公共 ID、画面高亮和 trail 同步更新。Ctrl／Shift 可多选，Shift 按当前表格排序选择连续行。双击列标题排序，默认按 <span title="范围">**Range**</span> 升序。
 5. 搜索沿唯一接续链前进，在第一个存在多个可能接续的位置停下。唯一链的候选默认勾选 <span title="使用">**Use**</span>；分叉候选默认不勾选，除 ID 列外文字显示为红色。保留一个分支起点、用 <span title="移除">**Remove**</span> 删除其他分支行后，按 <span title="继续">**Continue**</span> 从保留片段的端点继续，结果追加到原列表，<span title="批量">**Batch**</span> 列区分搜索批次。无需分支选择的链尾也可 <span title="继续">**Continue**</span>。
@@ -183,7 +183,7 @@ x/y 为框中心、w/h 为尺寸，单位是原图像素。仅改变显示缩放
 
 #### 8.4.1.3 确认范围与处理重叠
 
-点击 <span title="合并">**Merge**</span> 后**先确认范围，再处理冲突**。未勾选 <span title="全部帧">**All frames**</span> 时，Yes 使用当前范围；<span title="应用于全部帧">**Apply on all**</span> 使用所列身份的全部帧，但不改写公共 <span title="范围">**Range**</span> 或 <span title="全部帧">**All frames**</span> 控件。选择后不会重复弹出范围确认，也不会因扩大范围而重新询问已经处理过的一批冲突。
+点击 <span title="合并">**Merge**</span> 后**先确认范围，再处理冲突**。未勾选 <span title="全部帧">**All frames**</span> 时，Yes 使用当前范围；<span title="应用于全部帧">**Apply on all**</span> 使用所列身份的全部帧，但不改写公共 <span title="范围">**Range**</span> 或 <span title="全部帧">**All frames**</span> 控件。选择后不会重复弹出范围确认，也不会因扩大范围而重新询问已经处理过的一批冲突。参见[视频第 3 章第 07 讲 · 10:06](https://www.youtube.com/watch?v=qmZ_DdPTUTk&t=606s)。
 
 冲突同时检查 <span title="目标">**Target**</span> 与 <span title="来源">**Source**</span>、不同 <span title="来源">**Source**</span> 之间的重叠。<span title="ID 重叠">**IDs overlap**</span> 窗口显示当前序号／总数及帧段，提供五个按钮：
 
@@ -204,7 +204,7 @@ x/y 为框中心、w/h 为尺寸，单位是原图像素。仅改变显示缩放
 ![Fig 8-3](../figures/Fig_8-3_change-id.png)\
 *Fig 8-3 先更正类别，再把 ID 329 改为 326。勾选全部帧前，核对原编号的出现范围。*
 
-在 <span title="修改 ID">**Change ID**</span> 输入目标编号。<span title="修改">**Change**</span> 在 <span title="范围">**Range**</span> 指定的帧段内更改 ID。<span title="拆分">**Split**</span> 按输入的范围更改 ID；如果只填一个帧号，则从该帧开始沿播放方向更改 ID，勾选 <span title="倒放">**Reverse**</span> 时改该帧及更早的帧。若所选范围会产生重复 ID，窗口会显示重叠冲突区间，可选保留哪一方的框、跳过该区间或取消。点击 <span title="修改 ID：">**Change ID:**</span> 可清空目标编号输入。
+在 <span title="修改 ID">**Change ID**</span> 输入目标编号。<span title="修改">**Change**</span> 在 <span title="范围">**Range**</span> 指定的帧段内更改 ID。<span title="拆分">**Split**</span> 按输入的范围更改 ID；如果只填一个帧号，则从该帧开始沿播放方向更改 ID，勾选 <span title="倒放">**Reverse**</span> 时改该帧及更早的帧。若所选范围会产生重复 ID，窗口会显示重叠冲突区间，可选保留哪一方的框、跳过该区间或取消。点击 <span title="修改 ID：">**Change ID:**</span> 可清空目标编号输入。参见[视频第 4 章第 13 讲 · 16:40](https://www.youtube.com/watch?v=okAY-_67r7o&t=1000s)。
 
 允许将多个所选自动 ID 一次改为同一编号；未选择的身份不受影响，整次更改 ID 可作为一步撤销。执行前检查目标编号与各来源、以及不同来源之间的同帧重复。目标编号仅在其他不重叠帧出现时不产生重复警告；确实会产生同帧多框时列出冲突帧并询问是否继续，取消则不执行任何部分。
 
@@ -214,7 +214,7 @@ x/y 为框中心、w/h 为尺寸，单位是原图像素。仅改变显示缩放
 
 ## 8.5 插值：两端几何与补间
 
-线性插值段会随锚点修正更新。在插值段中修改一帧的框后，该帧成为新锚点；它与前后保留锚点之间已有的插值框重新计算 x/y/w/h，不再沿旧直线穿过修改前的位置。多次修改会逐步拆成多段直线。原始检测框和其他手工锚点保持不动，不新增帧，也不跨缺帧断点外推。这适用于普通位置修改、<span title="继续">**Continue**</span> 预览及手工 <span title="追踪">**Tracking**</span> 修正；撤销、重做和保存后再编辑保留同一规则。
+线性插值段会随锚点修正更新。在插值段中修改一帧的框后，该帧成为新锚点；它与前后保留锚点之间已有的插值框重新计算 x/y/w/h，不再沿旧直线穿过修改前的位置。多次修改会逐步拆成多段直线。原始检测框和其他手工锚点保持不动，不新增帧，也不跨缺帧断点外推。这适用于普通位置修改、<span title="继续">**Continue**</span> 预览及手工 <span title="追踪">**Tracking**</span> 修正；撤销、重做和保存后再编辑保留同一规则。参见[视频第 4 章第 28 讲 · 54:55](https://www.youtube.com/watch?v=okAY-_67r7o&t=3295s)。
 
 <span title="继续">**Continue**</span> 开启且 <span title="修改">**Change**</span> 处于编辑状态时，拖动待编辑框或修改 x/y，邻近插值段的 trail 会在落点前一起预览。短时间连续输入合并更新，只使用最新位置；同一落点的前后锚点缓存复用，只重算受影响段，其他 ID 与轨迹段不动。此时标注表本身不变；清除待编辑内容、切帧或退出模式后恢复。每次落点后，相邻插值框立即进入连续编辑的暂存结果，不必等最后 <span title="应用">**Apply**</span>；可浏览邻帧，局部撤销／重做仍覆盖这次插值更新。最后 <span title="应用">**Apply**</span> 才将连续编辑作为一笔正式操作提交。
 
@@ -222,7 +222,7 @@ x/y 为框中心、w/h 为尺寸，单位是原图像素。仅改变显示缩放
 
 A/B 各包含 frame、id、x、y、w、h。<span title="取为 A">**Set as A**</span> 或 <span title="取为 B">**Set as B**</span> 将当前选中框的几何和帧号写入对应端点；也可以修改字段。A/B 时间顺序可倒置，执行时按实际帧号排序。
 
-点击行首 A: 或 B: 可跳转到对应端点。有效 frame 用于精确定位，已存在的 id 用于选中自动身份或整条手工轨迹，两项分别判断；缺少、格式无效或不存在的项目静默跳过，不弹出错误窗口。身份在目标帧缺失时仍可保持选中该身份，并定位到输入帧，不自动改跳到其最近出现帧。例如 frame=400、id=7，ID 7 只在 390 帧前和 410 帧后出现，点击仍定位至 400，便于检查空档；只填 id 时保持当前帧，只填 frame 时保留当前选择。
+点击行首 A: 或 B: 可跳转到对应端点。有效 frame 用于精确定位，已存在的 id 用于选中自动身份或整条手工轨迹，两项分别判断；缺少、格式无效或不存在的项目静默跳过，不弹出错误窗口。身份在目标帧缺失时仍可保持选中该身份，并定位到输入帧，不自动改跳到其最近出现帧。例如 frame=400、id=7，ID 7 只在 390 帧前和 410 帧后出现，点击仍定位至 400，便于检查空档；只填 id 时保持当前帧，只填 frame 时保留当前选择。参见[视频第 3 章第 02 讲 · 01:34](https://www.youtube.com/watch?v=qmZ_DdPTUTk&t=94s)。
 
 只指定一个自动 ID 且关闭 <span title="全部帧">**All frames**</span> 时，若公共 <span title="范围">**Range**</span> 涵盖多帧，点击任一 <span title="取为 A">**Set as A**</span> 或 <span title="取为 B">**Set as B**</span> 会记录其中的全部帧段，并在 A/B 显示整体首尾。可用 <span title="框选范围">**Choose range**</span> → <span title="跨时间">**Over time**</span> 先框选局部轨迹。<span title="区间插值">**Interpolate interval**</span> 先填所选范围内有两端约束的缺帧。若范围内没有缺帧，可确认按各段线性替换，孤立帧由相邻的有效位置确定。<span title="删除">**Delete**</span> 默认包含所选帧段的首尾。修改 A/B 的帧或 ID 可切回普通端点模式。
 
@@ -278,7 +278,7 @@ A/B 各包含 frame、id、x、y、w、h。<span title="取为 A">**Set as A**</
 
 ### 8.6.1 输入、预览与提交
 
-模式下拉框提供 <span title="交换">**Exchange**</span> 和 <span title="位置">**Position**</span> 两种模式选择。Begin／<span title="终点">**End**</span> 各有一个 frame 与 ID 列表框。ID 框可填入至少两个身份，例如 `001,002` 或 `001,002,003,004`，两行都填 ID 时须为同一组身份；留空的 ID 框沿用另一行，两行均空则使用当前选择。身份填写顺序和帧顺序可倒置；<span title="交换">**Exchange**</span> 模式只允许两个 ID，<span title="位置">**Position**</span> 模式允许两个及以上。Begin／<span title="终点">**End**</span> 帧留空分别使用这些 ID 实际出现的首／尾帧，超出数据边界的大数也收敛到实际边界；<span title="预览">**Preview**</span> 与提交使用同一范围。<span title="位置">**Position**</span> 仍要求最终锚点帧上的身份正确且完整。
+模式下拉框提供 <span title="交换">**Exchange**</span> 和 <span title="位置">**Position**</span> 两种模式选择。Begin／<span title="终点">**End**</span> 各有一个 frame 与 ID 列表框。ID 框可填入至少两个身份，例如 `001,002` 或 `001,002,003,004`，两行都填 ID 时须为同一组身份；留空的 ID 框沿用另一行，两行均空则使用当前选择。身份填写顺序和帧顺序可倒置；<span title="交换">**Exchange**</span> 模式只允许两个 ID，<span title="位置">**Position**</span> 模式允许两个及以上。Begin／<span title="终点">**End**</span> 帧留空分别使用这些 ID 实际出现的首／尾帧，超出数据边界的大数也收敛到实际边界；<span title="预览">**Preview**</span> 与提交使用同一范围。<span title="位置">**Position**</span> 仍要求最终锚点帧上的身份正确且完整。参见[视频第 3 章第 05 讲 · 06:40](https://www.youtube.com/watch?v=qmZ_DdPTUTk&t=400s)。
 
 <span title="所选设为起点／终点">**Selected as Begin／End**</span> 允许分次录入：没有选择时先记当前帧，单选时补充该身份，多选时填入这组身份。执行前才检查完整性。点击行首 <span title="交换起点：／交换终点：">**Swap Begin:／Swap End:**</span> 跳到有效 frame 并选中已有身份；缺失、无效或不存在的项目独立跳过，不弹窗。左下 <span title="清空">**Clear**</span> 清空这两行、临时端点和中间锚点，不改标注或其他工具的输入。
 
@@ -373,7 +373,7 @@ Begin 与 <span title="终点">**End**</span> 是实际交换区间的边界，�
 | <span title="框选范围">**Choose range**</span> | 恢复公共身份及范围并切至 <span title="框">**Box**</span>，再点击 <span title="选择">**Select**</span> 开始画布范围选择 |
 | <span title="追踪">**Tracking**</span> / <span title="匹配关联">**Match binding**</span> / <span title="备注">**Notes**</span> | 回填对应操作输入，不执行追踪、绑定或保存 |
 
-<span title="合并目标">**Merge Target**</span>／<span title="来源">**Source**</span> 可在目标页继续修改；本功能不推断手工轨迹的自动 ID。<span title="插值">**Interpolate**</span>、<span title="交换">**Swap**</span>、<span title="轨迹编辑">**Trajectory**</span> 使用单一端点区间，多区间草稿发送时取最外侧两端，宜将不连续的独立编辑区间分别暂存。
+<span title="合并目标">**Merge Target**</span>／<span title="来源">**Source**</span> 可在目标页继续修改；本功能不推断手工轨迹的自动 ID。<span title="插值">**Interpolate**</span>、<span title="交换">**Swap**</span>、<span title="轨迹编辑">**Trajectory**</span> 使用单一端点区间，多区间草稿发送时取最外侧两端，宜将不连续的独立编辑区间分别暂存。参见[视频第 3 章第 10 讲 · 13:05](https://www.youtube.com/watch?v=qmZ_DdPTUTk&t=785s)。
 
 恢复与 <span title="填入">**Send**</span> 均不执行删除、插值、交换或曲线应用。仍须在目标工具检查几何及身份，再执行操作。目标已不存在不阻止回填草稿；实际执行时按目标工具的必要条件校验。画面引用不能协调时，重新指定草稿；程序不猜测另一条相近轨迹，也不自动建立新身份。
 
@@ -387,7 +387,7 @@ Begin 与 <span title="终点">**End**</span> 是实际交换区间的边界，�
 
 ## 8.9 验收与保存
 
-依次核对身份唯一性、作用范围、位置尺寸、两端交接及来源标记。用 <span title="历史">**History**</span> 撤销已提交的不正确操作；完成后 <span title="另存为">**Save as**</span>。插值、合并、更改 ID 和交换的目的不同，应按错误类型选择，不以最终曲线是否平滑作为唯一验收标准。
+依次核对身份唯一性、作用范围、位置尺寸、两端交接及来源标记。用 <span title="历史">**History**</span> 撤销已提交的不正确操作；完成后 <span title="另存为">**Save as**</span>。插值、合并、更改 ID 和交换的目的不同，应按错误类型选择，不以最终曲线是否平滑作为唯一验收标准。参见[视频第 4 章第 30 讲 · 1:24:37](https://www.youtube.com/watch?v=okAY-_67r7o&t=5077s)。
 
 > **示例｜将静止个体的两个 ID 合并**
 

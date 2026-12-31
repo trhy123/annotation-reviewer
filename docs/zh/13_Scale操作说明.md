@@ -51,7 +51,7 @@
 
 ### 13.2.2 已知数字比例
 
-1. 点击 <span title="编辑">**Edit**</span>，在 px/cm 框输入正数，例如 `20`（20 像素/cm）。选择 <span title="自动">**Auto**</span> 或 <span title="统一比例">**Uniform**</span>。
+1. 点击 <span title="编辑">**Edit**</span>，在 px/cm 框输入正数，例如 `20`（20 像素/cm）。选择 <span title="自动">**Auto**</span> 或 <span title="统一比例">**Uniform**</span>。参见[视频第 6 章第 15 讲 · 28:39](https://www.youtube.com/watch?v=LINzExS79sU&t=1719s)。
 2. 查看二维网格实时预览；一项有效数字比例已经具备绝对尺度，0 根尺、0 个长度约束不代表缺证。若已存在尺和角度，只有明确同意替换才移除这些证据。
 3. 点击 <span title="应用">**Apply**</span>，设置 <span title="原点">**Origin**</span> 并保存项目。取消编辑恢复进入事务前的完整标定。
 
@@ -60,7 +60,7 @@
 ### 13.2.3 两点比例尺：已知一段真实长度
 
 1. 定位清晰参照物所在帧，打开 <span title="标定">**Calibrate**</span> → <span title="标尺">**Scale**</span>，点 <span title="编辑">**Edit**</span> 和 <span title="添加标尺">**Add bar**</span>，默认 <span title="实长尺">**Metric**</span>。
-2. 将两个端点拖到真实刻度中心。也可选 <span title="标尺">**Bar**</span>=L1、<span title="点">**Point**</span>=P1/P2，使用 X/Y 输入或方向键精调；<span title="定位">**Locate**</span> 定位原始观测。
+2. 将两个端点拖到真实刻度中心。也可选 <span title="标尺">**Bar**</span>=L1、<span title="点">**Point**</span>=P1/P2，使用 X/Y 输入或方向键精调；<span title="定位">**Locate**</span> 定位原始观测。参见[视频第 3 章第 13 讲 · 16:51](https://www.youtube.com/watch?v=qmZ_DdPTUTk&t=1011s)。
 3. 单击画面中的棒身可选中或取消选中整根棒。双击某一段，输入实长（如 10 cm），也可在 <span title="约束">**Constraint**</span> 选 `L1:P1–P2` 后输入。确认输入后，候选、<span title="网格">**Grid**</span>、模型状态和诊断自动更新。
    双击实长尺上的**点**可直接在画面输入整根尺的刻度读数。按 P1、P2、P3 顺序输入 `0, 30, 45`，得到 30、15 cm 两段。每点一个读数，严格递增或递减。刻度保留起始读数和方向。例如输入 `5, 25`，尺上的数字从 5 递增到 25，实长仍为 20 cm。双击**区段**仍只改变该段的实长。
 4. <span title="自动">**Auto**</span> 对完整的两点尺采用二维 <span title="统一比例">**Uniform**</span> 与等比例假设。查看状态与主画布；普通正常候选直接 <span title="应用">**Apply**</span>，不要求打开 <span title="审核标尺">**Review Scale**</span>。
@@ -72,7 +72,7 @@
 ### 13.2.4 三点及多点渐变尺
 
 1. 建立两端；通过 <span title="添加点">**Add point**</span> 或画面线段上的插点操作添加真实中间刻度。
-2. 逐段录入实际长度，例如 P1–P2=15 cm、P2–P3=5 cm，不将总长 20 cm 填到两段。若真实刻度间隔相等，可用 <span title="批量区段">**Set intervals**</span> 一次录入相同实长；不能仅凭像素间隔猜测相等。
+2. 逐段录入实际长度，例如 P1–P2=15 cm、P2–P3=5 cm，不将总长 20 cm 填到两段。若真实刻度间隔相等，可用 <span title="批量区段">**Set intervals**</span> 一次录入相同实长；不能仅凭像素间隔猜测相等。参见[视频第 6 章第 12 讲 · 22:48](https://www.youtube.com/watch?v=LINzExS79sU&t=1368s)。
 3. 若在已知长度区段插点，两个新区段分别需要真实长度；原总长不能确定分配。检查各点次序、位置和来源帧。
 4. <span title="自动">**Auto**</span> 拟合沿尺关系并实时判断：各段比例在合理不确定度内一致时显示 <span title="自动">**Auto**</span> (<span title="统一比例">**Uniform**</span>)；存在可信渐变时显示 <span title="自动">**Auto**</span> (<span title="基于标尺的二维标定">**Ruler-based 2D**</span>)。后者保留真实沿尺渐变并默认补全首刻度横向等比例。两者均输出二维厘米；只有主动选 <span title="一维标尺">**Ruler 1D**</span> 才使用纯一维。
 5. 检查全研究区域的网格和必要诊断，<span title="应用">**Apply**</span> 确认假设和模型，<span title="保存">**Save**</span> 写入 SQLite。
@@ -91,13 +91,13 @@
 
 ### 13.3.1 平行比例尺
 
-重复 <span title="添加标尺">**Add bar**</span>、放置、录入每段真实长度。若实长尺平行，<span title="自动">**Auto**</span> 选取刻度观测最多的主尺，点数相同时选跨度更大的尺；其余尺用于相容性检查。缺横向实测仍可声明默认补全。不要为了使诊断通过而删除准确的独立长度。禁用证据时保留原因和原始观测，必要时恢复比较。
+重复 <span title="添加标尺">**Add bar**</span>、放置、录入每段真实长度。若实长尺平行，<span title="自动">**Auto**</span> 选取刻度观测最多的主尺，点数相同时选跨度更大的尺；其余尺用于相容性检查。缺横向实测仍可声明默认补全。不要为了使诊断通过而删除准确的独立长度。禁用证据时保留原因和原始观测，必要时恢复比较。参见[视频第 6 章第 19 讲 · 32:47](https://www.youtube.com/watch?v=LINzExS79sU&t=1967s)。
 
 ### 13.3.2 仅方向的定标棒
 
 方向尺可合法没有实长，它提供真实夹角约束而非绝对尺度。
 
-1. 用 <span title="添加标尺">**Add bar**</span> 添加标尺并放置共线点。选中整根棒，在类型下拉框的 <span title="实长尺">**Metric**</span> 与 <span title="方向">**Direction**</span> 中选择一种。方向尺只提供角度约束，切回实长尺时请核对各段长度。
+1. 用 <span title="添加标尺">**Add bar**</span> 添加标尺并放置共线点。选中整根棒，在类型下拉框的 <span title="实长尺">**Metric**</span> 与 <span title="方向">**Direction**</span> 中选择一种。方向尺只提供角度约束，切回实长尺时请核对各段长度。参见[视频第 6 章第 21 讲 · 35:34](https://www.youtube.com/watch?v=LINzExS79sU&t=2134s)。
 
    有可用的夹角修正建议时，虚线和空心圆持续显示。选中相关标尺可单独查看它的建议方向。移动鼠标可查看间距提示，停止约 0.65 秒后间距提示消失。编辑时选中棒身或刻度点可持续查看该棒的建议。中间点受两端连线约束。在三个及以上观测点偏离直线时，按垂距拟合建议直线。选中单点后，其余点确定直线。可用设置菜单中的 <span title="对齐选中刻度点">**Align selected tick**</span> 或 <span title="对齐整根定标棒">**Align entire bar**</span>。
 
@@ -109,7 +109,7 @@
 
 ### 13.3.3 多方向二维约束
 
-在研究区域不同位置和方向布置实长尺、方向尺和独立真实角度。选 <span title="自动">**Auto**</span> 实时比较相容模型；如实验要求特定模型，可手选 <span title="仿射变换">**Affine**</span>/<span title="单应性">**Homography**</span> 等。明确选择不会自动被改写。少量测量噪声应允许联合拟合；若存在条件候选、冲突、秩不足或域失效，按 §13.5 具体诊断。
+在研究区域不同位置和方向布置实长尺、方向尺和独立真实角度。选 <span title="自动">**Auto**</span> 实时比较相容模型；如实验要求特定模型，可手选 <span title="仿射变换">**Affine**</span>/<span title="单应性">**Homography**</span> 等。明确选择不会自动被改写。少量测量噪声应允许联合拟合；若存在条件候选、冲突、秩不足或域失效，按 §13.5 具体诊断。参见[视频第 6 章第 10 讲 · 18:07](https://www.youtube.com/watch?v=LINzExS79sU&t=1087s)。
 
 独立验证会暂时移除一根定标棒及其相关约束，再用剩余证据预测它。若当前模型满秩、通过其余检查，仅因移除后约束不足而无法独立验证，可直接应用。<span title="审核标尺 → 高级">**Review Scale → Advanced**</span> 显示验证详情。若能够预测但结果不稳，请对照实测残差、点位和预测结果。
 
@@ -118,7 +118,7 @@
 
 ## 13.4 用独立刻度验证标定
 
-选择未参与拟合的已知长度，分别在测量区域近端和远端读取换算结果。需要二维测量时，再用另一方向的刻度复核。若误差随位置增加，检查标尺与目标是否共面、刻度顺序是否正确，以及当前模型能否描述透视变化。
+选择未参与拟合的已知长度，分别在测量区域近端和远端读取换算结果。需要二维测量时，再用另一方向的刻度复核。若误差随位置增加，检查标尺与目标是否共面、刻度顺序是否正确，以及当前模型能否描述透视变化。参见[视频第 3 章第 12 讲 · 16:17](https://www.youtube.com/watch?v=qmZ_DdPTUTk&t=977s)。
 
 > **示例｜检查固定比例的适用范围**
 
@@ -136,7 +136,7 @@
 
 ## 13.5 从复核到提交：预览、诊断、调整
 
-标尺放置、拖动、长度/角度确认、模型、启停、误差和测量区设置均自动更新草稿候选，不需要先打开 <span title="审核标尺">**Review Scale**</span>，也不需要反复手动 <span title="重新计算">**Recalculate**</span>。拖动时立即显示观测，网格按可承受频率更新；编辑停顿或释放鼠标后自动完成完整求解、<span title="自动">**Auto**</span> 比较及独立验证。正在输入的空值或不完整小数不是新观测；仅将已验证的字段提交给求解器。
+标尺放置、拖动、长度/角度确认、模型、启停、误差和测量区设置均自动更新草稿候选，不需要先打开 <span title="审核标尺">**Review Scale**</span>，也不需要反复手动 <span title="重新计算">**Recalculate**</span>。拖动时立即显示观测，网格按可承受频率更新；编辑停顿或释放鼠标后自动完成完整求解、<span title="自动">**Auto**</span> 比较及独立验证。正在输入的空值或不完整小数不是新观测；仅将已验证的字段提交给求解器。参见[视频第 6 章第 14 讲 · 27:25](https://www.youtube.com/watch?v=LINzExS79sU&t=1645s)。
 
 主面板与 <span title="审核标尺">**Review Scale**</span> 共享草稿。<span title="模型">**Model**</span> 选择 <span title="自动">**Auto**</span> 时，括号内显示实际使用的模型，尚无结果时显示待定或提示选择模型。展开 <span title="高级">**Advanced**</span> 检查拟合参数、逐项残差、留出验证和测量区域内的模型差异。
 
@@ -209,7 +209,7 @@ $$
 
 ## 13.6 测量区域与网格显示范围
 
-- <span title="测量区域">**Measurement rectangle**</span>：模型声明的科研使用区域，影响有效/外推状态。
+- <span title="测量区域">**Measurement rectangle**</span>：模型声明的科研使用区域，影响有效/外推状态。参见[视频第 6 章第 16 讲 · 29:52](https://www.youtube.com/watch?v=LINzExS79sU&t=1792s)。
 - <span title="证据覆盖区">**Observation area**</span>：实际标尺点覆盖范围；显示网格不等于该处已独立测量。
 - <span title="网格范围">**Grid coverage**</span> 控制网格画到哪里。分析继续使用所选模型的测量区域。
 
@@ -229,7 +229,7 @@ $$
 
 ### 13.7.1 审核标定
 
-打开项目时，程序读取已保存的结果，自动转换等价的参数表示。涉及横向尺度假设、局部尺度场积分参考点或缺失的测量区域时，会打开 <span title="审核标尺">**Review Scale**</span>。对照原画面核对模型、实长、角度、参考帧与测量域。需要时使用 <span title="编辑定标棒">**Edit bars**</span> 修改观测。选择 <span title="应用选择">**Apply selection**</span> 确认候选，<span title="取消">**Cancel**</span> 取消预览。<span title="视野">**Camera**</span> 的配准范围和 <span title="标尺">**Scale**</span> 的约束分别审核。
+打开项目时，程序读取已保存的结果，自动转换等价的参数表示。涉及横向尺度假设、局部尺度场积分参考点或缺失的测量区域时，会打开 <span title="审核标尺">**Review Scale**</span>。对照原画面核对模型、实长、角度、参考帧与测量域。需要时使用 <span title="编辑定标棒">**Edit bars**</span> 修改观测。选择 <span title="应用选择">**Apply selection**</span> 确认候选，<span title="取消">**Cancel**</span> 取消预览。<span title="视野">**Camera**</span> 的配准范围和 <span title="标尺">**Scale**</span> 的约束分别审核。参见[视频第 6 章第 20 讲 · 34:28](https://www.youtube.com/watch?v=LINzExS79sU&t=2068s)。
 
 ### 13.7.2 保存与读取
 
@@ -255,7 +255,7 @@ $$
 
 ## 13.9 七个选项：适用范围、证据与公式
 
-选择 <span title="自动">**Auto**</span> 时，程序根据现有测量信息选择模型。也可以直接指定 **Uniform、Ruler 1D、Ruler-based 2D、Affine、Homography或 Local field**。其中 <span title="基于标尺的二维标定">**Ruler-based 2D**</span> 用标尺方向和横向比例约束平面变换。
+选择 <span title="自动">**Auto**</span> 时，程序根据现有测量信息选择模型。也可以直接指定 **Uniform、Ruler 1D、Ruler-based 2D、Affine、Homography或 Local field**。其中 <span title="基于标尺的二维标定">**Ruler-based 2D**</span> 用标尺方向和横向比例约束平面变换。参见[视频第 6 章第 13 讲 · 25:35](https://www.youtube.com/watch?v=LINzExS79sU&t=1535s)。
 
 | 选项 | 需要的证据或假设 | 适合什么情况 | 主要限制 |
 |---|---|---|---|
@@ -314,7 +314,7 @@ X=\frac{k v}{a-cq},\qquad Y=\frac{\varepsilon(q-b)}{a-cq},\qquad
 k=\frac{a-cq_{\rm ref}}{s_\perp}.
 $$
 
-$s_\perp$ 是指定横向参考点的局部 px/cm。 同一点沿尺的局部 px/cm 为 $(a-cq)^2/(a-bc)$；默认首个点击是 $q=0$，因此采用 $a^2/(a-bc)$。多点最小二乘使 $b$ 不为零时，也必须在同一保存参考点比较两轴，不能误用 $q=b$ 处的 $a-bc$。默认参考点为首刻度，横向垂直于尺且与沿尺局部比例相同。此构造给出可计算距离和面积的二维坐标，同时明确其条件假设。$c=0$ 时底层为受限 <span title="仿射变换">**Affine**</span>，$c\ne0$ 时为受限 <span title="单应性">**Homography**</span>；它保持渐变，不是把全局比例取成一个平均数。测量域不得穿过 $a-cq=0$ 的投影奇点。
+$s_\perp$ 是指定横向参考点的局部 px/cm。 同一点沿尺的局部 px/cm 为 $(a-cq)^2/(a-bc)$；默认首个点击是 $q=0$，因此采用 $a^2/(a-bc)$。多点最小二乘使 $b$ 不为零时，也必须在同一保存参考点比较两轴，不能误用 $q=b$ 处的 $a-bc$。默认参考点为首刻度，横向垂直于尺且与沿尺局部比例相同。此构造给出可计算距离和面积的二维坐标，同时明确其条件假设。$c=0$ 时底层为受限 <span title="仿射变换">**Affine**</span>，$c\ne0$ 时为受限 <span title="单应性">**Homography**</span>；它保持渐变，不是把全局比例取成一个平均数。测量域不得穿过 $a-cq=0$ 的投影奇点。参见[视频第 3 章第 14 讲 · 19:33](https://www.youtube.com/watch?v=qmZ_DdPTUTk&t=1173s)。
 
 **输出坐标轴。** <span title="基于标尺的二维标定">**Ruler-based 2D**</span> 默认使用参考图像 +X。将拟合平面整体旋转，使保存的参考位置处，图像向右的切向量指向输出正 X。参考位置默认是 <span title="标尺">**Scale**</span> 参考图像中心。缺少图像尺寸时采用该帧像素 (0, 0)，两种参考位置均需位于有效投影分支。更换显示范围或缩放不会重定坐标轴。切换 <span title="视野">**Camera**</span> 参考帧时，已有轴向参考点和切线一起映射到新帧。<span title="原点">**Origin**</span> 仍定义坐标零点。
 
@@ -337,7 +337,7 @@ F(x,y)=\left(
 \right).
 $$
 
-一般 $3\times3$ 单应矩阵去掉共同倍数有八个自由度；当前长度/角度标定不识别全局平移和旋转三个自由度，所以求解的是五个度量参数，显示 <span title="单应 r/5">**Homography r/5**</span>。这里不是常见“四组已知二维点对应”的输入方式，不能直接按点对数量理解秩。
+一般 $3\times3$ 单应矩阵去掉共同倍数有八个自由度；当前长度/角度标定不识别全局平移和旋转三个自由度，所以求解的是五个度量参数，显示 <span title="单应 r/5">**Homography r/5**</span>。这里不是常见“四组已知二维点对应”的输入方式，不能直接按点对数量理解秩。参见[视频第 6 章第 11 讲 · 21:13](https://www.youtube.com/watch?v=LINzExS79sU&t=1273s)。
 
 多尺轻微不一致时，求解器联合所有有效区段与真实角度做加权非线性最小二乘。残差不必等于零；是否可用还取决于点击误差、数据分布、投影分支和独立验证。真实角度与实际长度不能被默默改写成拟合预测值。地面、墙面上的同一平面运动可以采用此模型，离开平面的运动仍有视差。
 
@@ -362,7 +362,7 @@ $$
 
 ## 13.10 局部尺度场的操作与边界
 
-1. 录入完整的长度/角度证据，主动选择 <span title="局部尺度场">**Local field**</span>。在主面板 <span title="区域">**Area**</span> 选择测量范围，必要时打开高级设置；矩形最小 x/y 角为固定积分参考。
+1. 录入完整的长度/角度证据，主动选择 <span title="局部尺度场">**Local field**</span>。在主面板 <span title="区域">**Area**</span> 选择测量范围，必要时打开高级设置；矩形最小 x/y 角为固定积分参考。参见[视频第 6 章第 18 讲 · 32:03](https://www.youtube.com/watch?v=LINzExS79sU&t=1923s)。
 2. 自动计算后检查域审查结果及主画布网格。有折叠或无效导数时不能提交该域；核对证据或选择可靠测量域。
 3. 有效的 <span title="局部尺度场">**Local field**</span> 可用于二维分析，保留 `exploratory_local_field` 等质量标签；不把探索性标签一律当作无效。面积、角度等应使用与模型一致的坐标定义，并检查 FOV 足迹。它不是全局真实欧氏度量已经得到证明。
 4. <span title="应用选择">**Apply selection**</span>、保存。不要在一般平面模型失败时偷偷切换到 <span title="局部尺度场">**Local field**</span> 来掩盖问题。

@@ -4,7 +4,7 @@
 
 ## 16.1 Purpose and Scope of Each Row
 
-A **Boutlist** is a standard CSV table in which each row organizes one bout for review: video, automatic annotations, manual trajectories, and alignment/analysis metadata. It facilitates opening bouts individually and writing back brief information; it does not store all frame-by-frame boxes or replace annotation SQLite files.
+A **Boutlist** is a standard CSV table in which each row organizes one bout for review: video, automatic annotations, manual trajectories, and alignment/analysis metadata. It facilitates opening bouts individually and writing back brief information; it does not store all frame-by-frame boxes or replace annotation SQLite files. See [Video Ch. 7, Lesson 01 · 00:03](https://www.youtube.com/watch?v=GOuwlBghwIk&t=3s).
 
 Before a batch run, check the video, index and region paths of the selected rows. For model settings and progress see [Chapter 3](03_Inference_Operations.md).
 
@@ -13,7 +13,7 @@ One video may contain several analysis segments, but distinguish them with expli
 ## 16.2 File Creation Procedure
 
 1. Create a CSV with a UTF-8-capable spreadsheet tool or text editor, using the first row for column names.
-2. Enter a bout identifier and an existing video path in each row; leave frame-by-frame annotation and manual file fields blank if unavailable.
+2. Enter a bout identifier and an existing video path in each row; leave frame-by-frame annotation and manual file fields blank if unavailable. See [Video Ch. 7, Lesson 02 · 00:41](https://www.youtube.com/watch?v=GOuwlBghwIk&t=41s).
 3. Enter known **Start**, **End**, **Capture**, and manual alignment information in the corresponding columns.
 4. Use standard CSV quoting for text containing commas, quotes, or line breaks; do not split records manually at commas.
 5. After saving, configure column mappings in **Display** → **Boutlist fields**, then use **Open Boutlist**.
@@ -33,7 +33,7 @@ Relative paths are resolved first against the application directory; if unavaila
 
 ## 16.3 Boutlist fields Mapping Settings
 
-**Display** → **Boutlist fields** contains two editing buttons and enabled-item summaries. **Edit sync fields** opens a narrow, vertically scrolling table with **Internal field**, Enabled/Sync, **Boutlist field**, and Tip columns. Tip stores the project-specific explanation. **Edit review fields** opens a wider table for review questions and answer controls. **Verify review status before saving** stays in the main group.
+**Display** → **Boutlist fields** contains two editing buttons and enabled-item summaries. **Edit sync fields** opens a narrow, vertically scrolling table with **Internal field**, Enabled/Sync, **Boutlist field**, and Tip columns. Tip stores the project-specific explanation. **Edit review fields** opens a wider table for review questions and answer controls. **Verify review status before saving** stays in the main group. See [Video Ch. 7, Lesson 04 · 05:12](https://www.youtube.com/watch?v=GOuwlBghwIk&t=312s).
 
 - Column names match exactly, including case; leading and trailing whitespace in input is removed.
 - Uncheck Enabled/Sync or delete the row to stop reading and write-back. Disabling preserves its column name and Tip; existing CSV columns and values remain unchanged. An enabled row requires a column name; otherwise **Save settings** asks you to correct it.
@@ -161,7 +161,7 @@ Editing metadata cells for the current bout updates only **Boutlist** and the cu
 1. Enable **Edit** and click the source cell.
 2. Move the pointer into the cell and hold the left mouse button on the handle displayed at its lower right.
 3. Drag vertically along the same column or horizontally along the same row, checking the target cells covered by the preview outline.
-4. Release and choose **Copy fill** or **Fill series**; no fill is performed without a selection.
+4. Release and choose **Copy fill** or **Fill series**; no fill is performed without a selection. See [Video Ch. 7, Lesson 03 · 03:41](https://www.youtube.com/watch?v=GOuwlBghwIk&t=221s).
 5. Check the filled content. The entire fill is saved immediately and can be undone with one ↶ or redone with one ↷.
 
 **Copy fill** copies raw source text to target cells, including leading zeros, floating-point formatting, paths, and JSON strings. **Fill series** generates ordinary numeric sequences with a step of 1: values increase downward/rightward and decrease upward/leftward, preserving source leading-zero width and decimal places. Other text is copied without inferring dates, filename numbering, or formula patterns.
@@ -206,7 +206,7 @@ When this option is off, opening annotations does not switch videos automaticall
 
 ## 16.9 Review queue and navigation
 
-**Review queue** lists the intervals to check on the right of the window. Drag its edge to resize it, float the panel or close it. Choose **Open Review queue** from the menu beside **Open Boutlist**.
+**Review queue** lists the intervals to check on the right of the window. Drag its edge to resize it, float the panel or close it. Choose **Open Review queue** from the menu beside **Open Boutlist**. See [Video Ch. 7, Lesson 05 · 06:12](https://www.youtube.com/watch?v=GOuwlBghwIk&t=372s).
 
 The top table lists **Bout ID, Frames, Kind, Reason, Status, Phase, IDs, Annotation file, Video file**. The open entry is pale yellow, matching Select Bout. Single-click to select a row. Double-click to open it, seek to the start frame, select the relevant **IDs**, set **Range**, and clear **All IDs** / **All frames**. In a narrow window, scroll horizontally or hover over a cell to read its full contents. The details below the table describe the open entry. Drag the divider to resize the table and details.
 
@@ -226,7 +226,7 @@ For queue CSV fields, startup arguments and Python calls see [Chapter 21](21_Pyt
 
 The Verify button in **Display** → Others → **Save** and the dialog before Save / **Save as** record the current bout's manual review. **Not reviewed** stores an empty value; `1` means pass and `0` means needs attention. Both numeric values mean the item was checked. Text fields accept free input. A checkbox has only checked/unchecked states and cannot represent an unreviewed blank; use a dropdown when that distinction matters.
 
-In the Verify dialog, **Confirm review** writes answers to the current **Boutlist** row immediately. The dialog shown before saving writes confirmed answers after the result is saved successfully. Editable fields require Sync and an existing mapped column. **Skip review** continues the save, and **Back** cancels it. The **Boutlist** row stores the answers. **Review queue** status is stored in the queue CSV.
+In the Verify dialog, **Confirm review** writes answers to the current **Boutlist** row immediately. The dialog shown before saving writes confirmed answers after the result is saved successfully. Editable fields require Sync and an existing mapped column. **Skip review** continues the save, and **Back** cancels it. The **Boutlist** row stores the answers. **Review queue** status is stored in the queue CSV. See [Video Ch. 4, Lesson 32 · 1:42:22](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=6142s).
 
 The master **Verify review status before saving** switch in **Display** → **Boutlist fields** opens the dialog once per Save / **Save as**, including saving while closing a file. Turning it off preserves existing review data. The Verify button can still open the dialog.
 

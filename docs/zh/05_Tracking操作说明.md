@@ -94,7 +94,7 @@ $$
 
 1. 打开 <span title="追踪 → 运动追踪">**Tracking → Track Motion**</span>，点击 <span title="新建">**New**</span>，检查 <span title="轨迹 ID">**Track ID**</span> 与 <span title="类别">**Class**</span>。
 2. 定位到目标清晰、身份可确认、背景干扰较少的一帧。
-3. 点击 <span title="添加模板">**Add Template**</span>，再点击识别特征中心。也可直接在视频内 Alt + Shift + 左键单击。
+3. 点击 <span title="添加模板">**Add Template**</span>，再点击识别特征中心。也可直接在视频内 Alt + Shift + 左键单击。参见[视频第 2 章第 02 讲 · 03:51](https://www.youtube.com/watch?v=1q_T5Gz0GwA&t=231s)。
 4. 等待模板状态变为可用。在 <span title="模板">**Templates**</span> 检查截取内容；回到 <span title="运动追踪">**Track Motion**</span>。
 5. 点击 <span title="模板区域">**Template area**</span>，调整青色框，使其包含可稳定识别的特征。避免截入过多无关背景。
 6. 点击 <span title="搜索区域">**Search area**</span>，调整黄色框，使下一帧目标可能位置位于框内，并为模板完整放入留出空间。
@@ -125,7 +125,7 @@ $$
 2. 选择 <span title="固定框">**Fixed box**</span>，设置 <span title="框宽/高">**Box W/H**</span>；需要沿用历史大小时选择 <span title="沿用前框">**Previous box**</span>。
 3. 检查 <span title="自动下一帧">**Auto next**</span> 和 <span title="倒放">**Reverse**</span>。逐帧点击通常启用 `Auto next`；只标少量关键帧时可关闭。
 4. 无模板时点击 <span title="开始">**Start**</span>，在设置对话框确认后进入持续人工标记状态。
-5. 在每一帧点击目标位置。先核对当前帧已显示，再指定下一点。
+5. 在每一帧点击目标位置。先核对当前帧已显示，再指定下一点。参见[视频第 2 章第 01 讲 · 00:45](https://www.youtube.com/watch?v=1q_T5Gz0GwA&t=45s)。
 6. 错误点使用 Ctrl + Z、当前帧 <span title="删除">**Delete**</span> 或重新点击修正。
 7. 在画面上按右键，或点击 <span title="完成">**Finish**</span> 提交；<span title="追踪">**Tracking**</span> 页 Enter 操作 <span title="开始">**Start**</span>/<span title="暂停">**Pause**</span>/<span title="继续">**Resume**</span>。
 
@@ -212,7 +212,7 @@ $$
 
 ### 5.6.3 Alt 临时接管
 
-Alt 必须与视频内的左键点击组合使用。只按 Alt 不进入标记状态，不切换功能页，不生成跟随光标的框。
+Alt 必须与视频内的左键点击组合使用。只按 Alt 不进入标记状态，不切换功能页，不生成跟随光标的框。参见[视频第 2 章第 11 讲 · 24:19](https://www.youtube.com/watch?v=1q_T5Gz0GwA&t=1459s)。
 
 | 接管前状态 | Alt + 左键点击 | 松开 Alt |
 | --- | --- | --- |
@@ -310,7 +310,7 @@ Alt 临时接管期间按 Esc，只撤回这次接管产生的修改；原先已
 | <span title="点 + 自动框">**Pts + auto box**</span> | 在 <span title="点集">**Nodes**</span> 中独立勾选追踪点和参与包框的点。至少需要两个有效且分离的包框点。默认每侧外扩最长跨度的 25%，保留画面外部分。点不足时先保留无框结果 |
 | <span title="沿用点和框">**Reuse pts + box**</span> | 选择上一个追踪帧可见的参照点，在当前帧标记新位置，按位移平移选中的点和已有框 |
 
-1. 点击 <span title="点集">**Nodes**</span>。有模型或已有实例时核对原始点名。新建时按落点顺序输入逗号分隔的名称并点击 <span title="应用">**Apply**</span>。在表内选择点、复制前后帧、标记缺失或遮挡、锁定或解锁。点击 <span title="后退">**Back**</span>、面板空白处或切换选项卡收起。
+1. 点击 <span title="点集">**Nodes**</span>。有模型或已有实例时核对原始点名。新建时按落点顺序输入逗号分隔的名称并点击 <span title="应用">**Apply**</span>。在表内选择点、复制前后帧、标记缺失或遮挡、锁定或解锁。点击 <span title="后退">**Back**</span>、面板空白处或切换选项卡收起。参见[视频第 5 章第 04 讲 · 04:20](https://www.youtube.com/watch?v=ZQCNVSDP_LE&t=260s)。
 2. 用 Alt + 单击落点。多点模式自动选择下一个待标点，完成一组后才根据 <span title="自动下一帧">**Auto next**</span> 前进。拖动已有点可纠偏，拖出画面后保留原始坐标。锁定点不会被覆盖。无框行的位置取各可见点坐标的中位数，模型已有的独立框保留。
 3. 需要自动延续时，先标起始帧。<span title="联合模板">**Linked**</span> 共享运动估计，<span title="独立模板">**Separate**</span> 各自搜索。<span title="模型">**Model**</span> 需先在 <span title="推理 → 模型">**Inference → Model**</span> 载入与点名匹配的 Pose 权重。启动后按实例关联多个点。身份不明或没有可用结果时暂停。勾选 <span title="缺点即停">**Pause on loss**</span> 后，任一选定点不可用也会暂停。
    在同一次追踪、同一 ID 下，模板按点保存。若一帧看不全，先标可见点并点击 <span title="添加模板">**Add Template**</span>，换帧补其他可见点后再次添加。在有可见点的帧点击 <span title="开始">**Start**</span>。同一点在同帧重新添加会替换该模板。不能从画面外的点提取模板。模板搜索使用 CPU，模型方式沿用推理面板的设备设置。
@@ -341,7 +341,7 @@ Alt 临时接管期间按 Esc，只撤回这次接管产生的修改；原先已
 
 ### 5.8.2 覆盖的两层许可
 
-未勾选 <span title="覆盖">**Overwrite**</span> 时，<span title="自动">**Auto**</span> 在处理方向上的已有同 ID 点之前暂停，已有点包括已提交和本会话待提交点。再次点击 <span title="自动运行">**Run Auto**</span> / <span title="继续">**Resume**</span>，会询问是否允许本轮连续运行覆盖。选择 Yes 后，本轮可跨越已有位置；暂停即结束这次临时许可。
+未勾选 <span title="覆盖">**Overwrite**</span> 时，<span title="自动">**Auto**</span> 在处理方向上的已有同 ID 点之前暂停，已有点包括已提交和本会话待提交点。再次点击 <span title="自动运行">**Run Auto**</span> / <span title="继续">**Resume**</span>，会询问是否允许本轮连续运行覆盖。选择 Yes 后，本轮可跨越已有位置；暂停即结束这次临时许可。参见[视频第 2 章第 04 讲 · 08:41](https://www.youtube.com/watch?v=1q_T5Gz0GwA&t=521s)。
 
 勾选 <span title="覆盖">**Overwrite**</span> 后，<span title="自动">**Auto**</span> 可直接重新识别并替换已有点，不再因该冲突询问。覆盖是使用当前模板和预测重新识别，不是跳到原错误坐标继续沿用。
 
@@ -358,7 +358,7 @@ Alt 临时接管期间按 Esc，只撤回这次接管产生的修改；原先已
 ### 5.8.4 范围删除
 
 1. 在 <span title="运动追踪">**Track Motion**</span> 点击 <span title="删除">**Delete**</span>。
-2. 在 <span title="删除轨迹范围">**Delete track range**</span> 窗口的 <span title="帧数">**Frames**</span> 输入帧或帧段，例如 `100-140, 200, 260-275`。
+2. 在 <span title="删除轨迹范围">**Delete track range**</span> 窗口的 <span title="帧数">**Frames**</span> 输入帧或帧段，例如 `100-140, 200, 260-275`。参见[视频第 2 章第 09 讲 · 19:23](https://www.youtube.com/watch?v=1q_T5Gz0GwA&t=1163s)。
 3. 拖动视频进度条核对起止位置，同时检查删除预览条带。
 4. 点击窗口中的 `Delete` 确认。
 5. 检查结果；必要时 Ctrl + Z 撤回本次范围删除。
@@ -428,7 +428,7 @@ Alt 临时接管期间按 Esc，只撤回这次接管产生的修改；原先已
 ### 5.10.1 保存规程
 
 1. 暂停追踪，检查当前帧、首尾及关键转弯处。
-2. 处理所有 <span title="轨迹编辑">**Trajectory**</span> 预览，选择 <span title="应用">**Apply**</span> 或 <span title="丢弃">**Discard**</span>。
+2. 处理所有 <span title="轨迹编辑">**Trajectory**</span> 预览，选择 <span title="应用">**Apply**</span> 或 <span title="丢弃">**Discard**</span>。参见[视频第 7 章第 23 讲 · 31:50](https://www.youtube.com/watch?v=uN2JQK7fQ0Y&t=1910s)。
 3. 点击 <span title="完成">**Finish**</span>；确认不再存在待提交会话。
 4. 在 <span title="历史">**History**</span> 检查本次编辑范围与身份。
 5. 使用程序保存入口写入 CSV。按保存对话框完成核验及路径确认。

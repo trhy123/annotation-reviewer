@@ -10,7 +10,7 @@
 | Working session history | Commands committed to the current working data | **History** → **Undo** / **Redo** |
 | Persistent storage and recovery | **Annotation** files, automatic recovery snapshots, and manual snapshots on disk | **Save** / **Save as**, **Display** → Recovery |
 
-Undoing a command does not delete a saved annotation file; restoring a snapshot does not automatically save its results as an annotation file. A preview remaining visible does not mean it has entered History.
+Undoing a command does not delete a saved annotation file; restoring a snapshot does not automatically save its results as an annotation file. A preview remaining visible does not mean it has entered History. See [Video Ch. 4, Lesson 37 · 1:54:51](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=6891s).
 
 ## 11.2 Undo Within the Current Interaction
 
@@ -70,7 +70,7 @@ Access the Recovery settings in **Display**.
 | **Save as**... | Explicitly saves a named snapshot for later manual opening |
 | Open... | Manually loads a saved recovery snapshot |
 
-Snapshots are written in the background; clicking Snapshot does not establish that disk writing has finished. The recovery directory must exist and be writable; check error states for disconnected network drives, insufficient space, and similar conditions.
+Snapshots are written in the background; clicking Snapshot does not establish that disk writing has finished. The recovery directory must exist and be writable; check error states for disconnected network drives, insufficient space, and similar conditions. See [Video Ch. 4, Lesson 35 · 1:52:57](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=6777s).
 
 **Save as**... here saves a recovery snapshot; Save / **Save as** at the bottom saves formal result files. The CSV option in the bottom **Save as** exports a compatibility table only, neither creating a recovery snapshot nor clearing the current project's unsaved state.
 
@@ -78,7 +78,7 @@ Automatic recovery is intended for abnormally terminated sessions; automatic sna
 
 ## 11.5 Recovery After Unexpected Interruption
 
-1. Restart and check for a session recovery prompt.
+1. Restart and check for a session recovery prompt. See [Video Ch. 4, Lesson 36 · 1:53:25](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=6805s).
 2. Verify the video and annotation sources associated with the snapshot.
 3. After restoration, inspect the current frame, working rows, **History**, key metadata, and pending edits.
 4. If video paths have changed, restore the correct source first and verify image identity correspondence.

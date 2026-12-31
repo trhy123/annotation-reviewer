@@ -4,7 +4,7 @@
 
 ## 9.1 识别实例与关键点
 
-一行标注表示一帧中的一个实例。ID 关联同一个体在不同帧的记录，点名标识该实例中的部位。两点、链状和分支骨架都按点名对应。先检查 <span title="当前帧">**Current frame**</span> 中的 ID，再在 <span title="编辑 → 姿态">**Edit → Pose**</span> 中选择部位。
+一行标注表示一帧中的一个实例。ID 关联同一个体在不同帧的记录，点名标识该实例中的部位。两点、链状和分支骨架都按点名对应。先检查 <span title="当前帧">**Current frame**</span> 中的 ID，再在 <span title="编辑 → 姿态">**Edit → Pose**</span> 中选择部位。参见[视频第 5 章第 01 讲 · 00:03](https://www.youtube.com/watch?v=ZQCNVSDP_LE&t=3s)。
 
 ![Fig 9-1](../figures/Fig_9-1_pose.png)\
 *Fig 9-1 同一帧的两只熊蜂。先在右上表格核对 ID，再从右下方的点名框选择要修正的点。*
@@ -15,7 +15,7 @@
 
 ## 9.2 创建实例与复制关键点
 
-**从零建点集**　打开视频并暂停，切到 <span title="编辑">**Edit**</span> → <span title="框">**Box**</span>。在 ID 框填入一个 ID，或先清空选择由软件分配。展开 <span title="修改位置">**Change position**</span> 旁的 <span title="自动">**Auto**</span> 下拉框，选 <span title="新增或复制姿态">**Add / copy pose**</span>。该项执行一次后恢复原联动方式。已有框也可以从 <span title="编辑">**Edit**</span> → <span title="姿态">**Pose**</span> → <span title="新增 / 复制">**Add / copy**</span> 进入同一个窗口。
+**从零建点集**　打开视频并暂停，切到 <span title="编辑">**Edit**</span> → <span title="框">**Box**</span>。在 ID 框填入一个 ID，或先清空选择由软件分配。展开 <span title="修改位置">**Change position**</span> 旁的 <span title="自动">**Auto**</span> 下拉框，选 <span title="新增或复制姿态">**Add / copy pose**</span>。该项执行一次后恢复原联动方式。已有框也可以从 <span title="编辑">**Edit**</span> → <span title="姿态">**Pose**</span> → <span title="新增 / 复制">**Add / copy**</span> 进入同一个窗口。参见[视频第 5 章第 24 讲 · 36:25](https://www.youtube.com/watch?v=ZQCNVSDP_LE&t=2185s)。
 
 1. 核对窗口中的 ID 和帧号，选 <span title="空白点集">**Empty pose**</span>。可选用已有点名，也可输入英文逗号分隔且不重复的名称，例如 `base,left_tip,right_tip,tail`。点名顺序决定落点次序，骨架连线在显示样式中单独设置。
 2. 如果该帧没有这个实例，先画出外框并按 <span title="应用">**Apply**</span>。取消画框也会取消本次待建点集。若该帧已有普通框，将直接添加空点集，不用重画。
@@ -34,7 +34,7 @@
 | <span title="仅此点">**Point only**</span> | 只调整指定点。已有检测框不变，点集生成的自动框会按参与包框的点重算 |
 | <span title="仅框">**Box only**</span> | 修正框的几何，保留所有点的位置 |
 
-**Change position的联动方式**　目标为 <span title="两者">**Both**</span> 时，<span title="自动">**Auto**</span> 和 <span title="移动">**Move**</span> 都按框中心的位移平移点集。<span title="自动">**Auto**</span> 遇到只给宽高的操作直接略过点更新。<span title="随框缩放">**Scale with box**</span> 还会按新旧宽、高的比例分别缩放各点相对中心的偏移。例如果框宽从 100 改为 150，正右方 20 像素的点将移至正右方 30 像素处。无面积的框无法作为缩放基准。已有锁点时，先解锁或改用仅框。普通检测框可预选联动方式，不会自动产生关键点。
+**Change position的联动方式**　目标为 <span title="两者">**Both**</span> 时，<span title="自动">**Auto**</span> 和 <span title="移动">**Move**</span> 都按框中心的位移平移点集。<span title="自动">**Auto**</span> 遇到只给宽高的操作直接略过点更新。<span title="随框缩放">**Scale with box**</span> 还会按新旧宽、高的比例分别缩放各点相对中心的偏移。例如果框宽从 100 改为 150，正右方 20 像素的点将移至正右方 30 像素处。无面积的框无法作为缩放基准。已有锁点时，先解锁或改用仅框。普通检测框可预选联动方式，不会自动产生关键点。参见[视频第 5 章第 09 讲 · 12:12](https://www.youtube.com/watch?v=ZQCNVSDP_LE&t=732s)。
 
 | 操作 | 预期变化 | 结果不对时 |
 | --- | --- | --- |
@@ -49,7 +49,7 @@
 
 **关键点插值**　A/B 共用表头。右上选择 <span title="两者">**Both**</span>、<span title="仅点">**Points only**</span> 或 <span title="仅框">**Box only**</span>。要指定关键点，点击端点行的点数按钮，展开表格后勾选点名。写入方式选 <span title="仅补缺失">**Fill missing**</span> 时，各点独立查找两端的同名有效观测，保留中间已有的点。即使每帧都有框，也可以补缺失的单点。仅点模式可在整行缺失时新增无框点，删除只标记目标点缺失。选择 <span title="替换">**Replace**</span> 前核对影响数量。手动 A/B 以明确选定的帧段为准，与后处理的自动时长限制相互独立。
 
-Pose 项目默认关闭「<span title="片段间插值">**Interpolate between**</span>」。勾选后，轨迹间的缺口也对同名关键点插值。合并冲突请核对人工点和锁点数，再保留正确的整行。
+Pose 项目默认关闭「<span title="片段间插值">**Interpolate between**</span>」。勾选后，轨迹间的缺口也对同名关键点插值。合并冲突请核对人工点和锁点数，再保留正确的整行。参见[视频第 5 章第 10 讲 · 13:03](https://www.youtube.com/watch?v=ZQCNVSDP_LE&t=783s)。
 
 端点、覆盖范围和已有标注的处理规则见[检测框、ID 与范围编辑](08_Edit操作说明.md)。要用模板延续点集，参阅[Tracking与轨迹校正](05_Tracking操作说明.md)。
 
@@ -60,7 +60,7 @@ Pose 项目默认关闭「<span title="片段间插值">**Interpolate between**<
 
 ## 9.5 定位与复核姿态异常
 
-打开 <span title="编辑 → 姿态">**Edit → Pose**</span> 后，进度条下方沿用事件的两排条带。第一排显示缺点、短轴和方向突变，第二排显示多候选、重选和插值。下拉框的色块表示各类标记。选择一类后，条带和上一处／下一处跳转同步筛选。切换到其他选项卡后隐藏。
+打开 <span title="编辑 → 姿态">**Edit → Pose**</span> 后，进度条下方沿用事件的两排条带。第一排显示缺点、短轴和方向突变，第二排显示多候选、重选和插值。下拉框的色块表示各类标记。选择一类后，条带和上一处／下一处跳转同步筛选。切换到其他选项卡后隐藏。参见[视频第 5 章第 21 讲 · 27:51](https://www.youtube.com/watch?v=ZQCNVSDP_LE&t=1671s)。
 
 <span title="关键点缺失">**Missing point**</span> 是推理后处理的复核标记。启用 `pose_checks` 后，有任一点缺少可用位置或低于 `POSE_MIN_SCORE` 时，使用 **上一个 / 下一个** 可跳到相关帧。按钮显示当前帧之前和之后的可跳转帧数。下拉列表按帧计数，全部标记按帧去重。它只检查已检测实例，不包含完全漏检。将鼠标停在点名上可查看所选点的状态与分数。一个实例可以同时有多个候选和缺点标记。仅导入 SLP 或做手动追踪不会自动运行该检查。
 

@@ -107,7 +107,7 @@ Alt + Shift + 左键在视频内完成同样的取样，并跳到 <span title="�
 
 ### 6.2.2 取样原则
 
-模板宜包含目标上可辨、在后续若干帧保持一致的纹理或轮廓。模板过小可能缺少区分不同位置的信息；过大可能把大量变化背景引入相似度计算。
+模板宜包含目标上可辨、在后续若干帧保持一致的纹理或轮廓。模板过小可能缺少区分不同位置的信息；过大可能把大量变化背景引入相似度计算。参见[视频第 2 章第 10 讲 · 21:27](https://www.youtube.com/watch?v=1q_T5Gz0GwA&t=1287s)。
 
 | 图像条件 | 取样处理 | 预期效果 |
 | --- | --- | --- |
@@ -187,7 +187,7 @@ Alt + Shift + 左键在视频内完成同样的取样，并跳到 <span title="�
 ### 6.3.3 鼠标引导规程
 
 1. 建立可用模板。
-2. 启用 <span title="鼠标引导">**Mouse guided**</span>，<span title="搜索">**Search**</span> 同步为 <span title="光标">**Cursor**</span>。
+2. 启用 <span title="鼠标引导">**Mouse guided**</span>，<span title="搜索">**Search**</span> 同步为 <span title="光标">**Cursor**</span>。参见[视频第 2 章第 05 讲 · 13:21](https://www.youtube.com/watch?v=1q_T5Gz0GwA&t=801s)。
 3. 退出 <span title="模板区域">**Template area**</span>、<span title="搜索区域">**Search area**</span> 或 <span title="标记偏移">**Mark offset**</span> 等显式编辑工具。
 4. 将光标放在目标附近，按住左键。
 5. 随画面变化移动光标，维持目标位于黄色搜索区域内。
@@ -199,7 +199,7 @@ Alt + Shift + 左键在视频内完成同样的取样，并跳到 <span title="�
 
 ### 6.3.4 倒序追踪
 
-勾选 <span title="倒放">**Reverse**</span> 后，从当前帧向第 1 帧运行。切换方向会暂停并使在途结果失效，模板与待提交点保留。<span title="自动下一帧">**Auto next**</span>、<span title="沿用前框">**Previous box**</span> 和已有点冲突判断使用同一方向。
+勾选 <span title="倒放">**Reverse**</span> 后，从当前帧向第 1 帧运行。切换方向会暂停并使在途结果失效，模板与待提交点保留。<span title="自动下一帧">**Auto next**</span>、<span title="沿用前框">**Previous box**</span> 和已有点冲突判断使用同一方向。参见[视频第 2 章第 14 讲 · 32:07](https://www.youtube.com/watch?v=1q_T5Gz0GwA&t=1927s)。
 
 > **示例**　第 600 帧目标清晰，第 500–599 帧尚未标注。可在 600 帧建立模板，勾选 <span title="倒放">**Reverse**</span>，向前补到 500 帧。到达第 1 帧自动停止；仍需 <span title="完成">**Finish**</span> 提交。<span title="速率">**Rate**</span> 显示正倍速，不以负号表达倒序。
 
@@ -233,7 +233,7 @@ $$
 
 邻近像素构成的同一响应峰、同位置的不同模板或姿态，不直接作为另一目标计入竞争分数。<span title="优势">**Margin**</span> 用于区分“最佳位置是否明显优于其他位置”。
 
-界面以百分数显示，但 <span title="优势">**Margin**</span> 表示两个分数的差。例如 85% − 81% = 4 个百分点；<span title="优势">**Margin**</span> 阈值 6% 在这里表示差至少为 0.06，不表示差值除以 85%。
+界面以百分数显示，但 <span title="优势">**Margin**</span> 表示两个分数的差。例如 85% − 81% = 4 个百分点；<span title="优势">**Margin**</span> 阈值 6% 在这里表示差至少为 0.06，不表示差值除以 85%。参见[视频第 2 章第 13 讲 · 29:02](https://www.youtube.com/watch?v=1q_T5Gz0GwA&t=1742s)。
 
 ### 6.4.3 接受条件与颜色
 
@@ -347,7 +347,7 @@ $$
 
 ### 6.5.2 演化与多模板的关系
 
-逐步亮度变化可由演化适应；出现明显新姿态、新遮挡关系或背景变化时，可补充代表性模板。模板库是多份独立外观样本，<span title="回拉">**Tether**</span> 约束各自回到自己的原始图像，不会把不同模板互相混合。
+逐步亮度变化可由演化适应；出现明显新姿态、新遮挡关系或背景变化时，可补充代表性模板。模板库是多份独立外观样本，<span title="回拉">**Tether**</span> 约束各自回到自己的原始图像，不会把不同模板互相混合。参见[视频第 2 章第 03 讲 · 05:21](https://www.youtube.com/watch?v=1q_T5Gz0GwA&t=321s)。
 
 沿原追踪方向退回可靠位置重新运行时，程序可以恢复模板库的原始外观，并从当前可靠点重建预测起点，避免直接沿用错误段后方的演化状态。该行为不恢复已经被删除的模板，也不替代对错误标注的覆盖或删除。
 
@@ -378,7 +378,7 @@ $$
 操作规程：
 
 1. 在当前帧完成模板取样或接受匹配。
-2. 点击 <span title="标记偏移">**Mark offset**</span>。
+2. 点击 <span title="标记偏移">**Mark offset**</span>。参见[视频第 2 章第 08 讲 · 17:32](https://www.youtube.com/watch?v=1q_T5Gz0GwA&t=1052s)。
 3. 在视频中点击最终希望记录的目标中心。
 4. 检查最终框的位置，再运行 <span title="自动">**Auto**</span>。
 
@@ -414,7 +414,7 @@ $$
 
 ### 6.7.1 共同行为
 
-<span title="辅助">**Assist**</span> 对人工标记和接受的自动标记均可用。位置先立即形成初始框，之后后台尝试细化；细化失败时保留初始框，不删除该点。
+<span title="辅助">**Assist**</span> 对人工标记和接受的自动标记均可用。位置先立即形成初始框，之后后台尝试细化；细化失败时保留初始框，不删除该点。参见[视频第 2 章第 06 讲 · 14:25](https://www.youtube.com/watch?v=1q_T5Gz0GwA&t=865s)。
 
 所有细化结果都必须通过局部边界检查：
 
@@ -431,7 +431,7 @@ $$
 
 ### 6.7.3 边缘
 
-在初始中心附近分析颜色相近区域，结合边缘阻断寻找包含中心的连通区域，以其包围范围生成候选框。过小、过大、无可靠连通区域或未通过共同边界检查时保留初始框。
+在初始中心附近分析颜色相近区域，结合边缘阻断寻找包含中心的连通区域，以其包围范围生成候选框。过小、过大、无可靠连通区域或未通过共同边界检查时保留初始框。参见[视频第 2 章第 12 讲 · 26:57](https://www.youtube.com/watch?v=1q_T5Gz0GwA&t=1617s)。
 
 <span title="边缘">**Edge**</span> 不识别 `bee`、`hornet` 等语义类别。在目标与背景颜色接近、纹理断裂或边缘模糊时，结果可能被拒绝；无需为保留原框的行为重复点击。
 
@@ -485,7 +485,7 @@ YOLO 支持运行环境可用的设备；选择 auto 时按检测环境的可用
 2. 停用过时或无关模板。
 3. 缩小到足以覆盖运动的搜索范围。
 4. 只在确有外观旋转或尺度变化时启用相应搜索，并限制范围。
-5. 比较 <span title="预解码">**Decode ahead**</span> 与 <span title="匹配线程数">**Match workers**</span> 的实际耗时。
+5. 比较 <span title="预解码">**Decode ahead**</span> 与 <span title="匹配线程数">**Match workers**</span> 的实际耗时。参见[视频第 2 章第 07 讲 · 15:54](https://www.youtube.com/watch?v=1q_T5Gz0GwA&t=954s)。
 6. 在长轨迹显示中使用合适的 <span title="轨迹（已经过）">**Trail before**</span>/after 帧窗口；需要时启用 OpenGL 渐变 shader。
 7. 区分模板匹配、<span title="YOLO 辅助">**YOLO Assist**</span>、解码及绘制开销，不以总 CPU 占用率单独判断瓶颈。
 

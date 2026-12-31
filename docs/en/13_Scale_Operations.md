@@ -49,7 +49,7 @@ Use **Rebind to Camera reference** in the settings menu to change an eligible re
 
 ### 13.2.2 Known numeric scale
 
-1. Click **Edit**, enter a positive px/cm value, e.g. `20`, and choose Auto or Uniform.
+1. Click **Edit**, enter a positive px/cm value, e.g. `20`, and choose Auto or Uniform. See [Video Ch. 6, Lesson 15 · 32:04](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=1924s).
 2. Inspect the live 2-D Grid. A valid numeric ratio supplies absolute scale even with zero bars. Confirm replacement of existing ruler evidence only when intended.
 3. **Apply**, set Origin and save. **Cancel** restores the previous complete calibration.
 
@@ -58,7 +58,7 @@ If 5 cm spans 150 px, enter `30` px/cm; 60 px then equals 2 cm. A variable range
 ### 13.2.3 Two-point ruler with one known length
 
 1. Seek a clear frame with a fixed reference. Open **Calibrate** → **Scale**, click **Edit** and **Add bar**, and keep Metric selected.
-2. Place the two endpoints on the actual tick centres. Alternatively choose **Bar**=L1 and Point=P1/P2 and edit X/Y or nudge with the arrow keys. Locate seeks the original observation.
+2. Place the two endpoints on the actual tick centres. Alternatively choose **Bar**=L1 and Point=P1/P2 and edit X/Y or nudge with the arrow keys. Locate seeks the original observation. See [Video Ch. 3, Lesson 13 · 18:54](https://www.youtube.com/watch?v=qB0fbuG4MbY&t=1134s).
 3. Click the body of a bar to select or deselect it. Double-click an interval and enter its length, e.g. 10 cm. You can also select `L1:P1–P2` in **Constraint**. Confirm the entry to update the candidate, Grid, model and diagnostics.
    Double-click a **point** on a measured bar to enter the readings for the entire bar on the image. Entering `0, 30, 45` for P1, P2 and P3 sets intervals of 30 and 15 cm. Give one reading per point, strictly increasing or decreasing. The ticks retain the starting value and direction. For example, `5, 25` labels the bar from 5 up to 25 with the same 20 cm intervals. Double-click a **segment** to change only that length.
 4. A complete two-point ruler in **Auto** normally yields 2-D Uniform with equal-axis scale. Inspect the preview and Apply an accepted candidate directly; conditional candidates require reviewing their specific reason.
@@ -70,7 +70,7 @@ A two-point ruler needs one real length. Do not fill measured lengths from the d
 ### 13.2.4 Three or more ticks and a gradient ruler
 
 1. Set the endpoints, then use **Add point** or the canvas insertion shortcut for genuine intermediate ticks.
-2. Enter each actual adjacent length, e.g. 15 cm and 5 cm, rather than entering their sum twice. **Set intervals** can enter equal physical spacings together, only if known to be equal.
+2. Enter each actual adjacent length, e.g. 15 cm and 5 cm, rather than entering their sum twice. **Set intervals** can enter equal physical spacings together, only if known to be equal. See [Video Ch. 6, Lesson 12 · 25:29](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=1529s).
 3. Inserting a tick into a measured interval requires both new true lengths. The old total alone does not determine the split. Check tick order, locations and source frames.
 4. Auto fits the longitudinal relation. Compatible constant ratios yield Auto (Uniform); a supported gradient yields Auto (Ruler-based 2D), retaining the gradient and completing the transverse scale at the first tick by default. Both provide 2-D centimetres; **Ruler 1D** requires explicit choice.
 5. Inspect the full study region, Apply to confirm the model and assumptions, then save to SQLite.
@@ -89,13 +89,13 @@ Disable retains evidence and its grey L label without fitting it; Enable restore
 
 ### 13.3.1 Parallel rulers
 
-Repeat **Add bar**, placement and true interval entry. For parallel measured rulers, Auto chooses the most observed reference ruler (then the larger span on a tie) and checks other rulers for compatibility. The transverse assumption can complete missing cross-axis scale. Do not discard reliable independent lengths just to eliminate residuals. Disable suspect evidence reversibly and retain its reason.
+Repeat **Add bar**, placement and true interval entry. For parallel measured rulers, Auto chooses the most observed reference ruler (then the larger span on a tie) and checks other rulers for compatibility. The transverse assumption can complete missing cross-axis scale. Do not discard reliable independent lengths just to eliminate residuals. Disable suspect evidence reversibly and retain its reason. See [Video Ch. 6, Lesson 19 · 36:45](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=2205s).
 
 ### 13.3.2 Direction-only bars
 
 Direction bars legitimately lack length: they provide angular rather than absolute-scale evidence.
 
-1. Add a bar and place its points. Select the bar and use the role dropdown to choose **Metric** or **Direction**. Direction bars supply angle constraints. Check all interval lengths when switching back to Metric.
+1. Add a bar and place its points. Select the bar and use the role dropdown to choose **Metric** or **Direction**. Direction bars supply angle constraints. Check all interval lengths when switching back to Metric. See [Video Ch. 6, Lesson 21 · 39:50](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=2390s).
 
    Dashed angle suggestions and hollow ticks remain visible when available. Select an affected bar to isolate its suggested direction. Interval guides appear on pointer movement and fade after about 0.65 seconds. Select a bar or tick in **Edit** to keep its guide visible. Interior ticks stay on the endpoint line. For three or more off-line observations, the guide minimizes perpendicular distances. When a tick is selected, the other points define the line. Use **Align selected tick** or **Align entire bar** in **Settings**.
 
@@ -108,7 +108,7 @@ Direction bars legitimately lack length: they provide angular rather than absolu
 
 ### 13.3.3 Independent plane constraints
 
-Distribute measured rulers, direction bars and independent physical angles across the study region. Auto compares compatible models live. Explicitly select Affine or Homography when the experimental design justifies it. A manual choice is retained; reasonable noise is jointly fitted. Diagnose conditional candidates, conflicts, missing rank and invalid domains as described in §13.5.
+Distribute measured rulers, direction bars and independent physical angles across the study region. Auto compares compatible models live. Explicitly select Affine or Homography when the experimental design justifies it. A manual choice is retained; reasonable noise is jointly fitted. Diagnose conditional candidates, conflicts, missing rank and invalid domains as described in §13.5. See [Video Ch. 6, Lesson 10 · 20:15](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=1215s).
 
 Independent validation omits one bar and its constraints at a time, then uses the remaining measurements to predict that bar. A full-rank fit that passes all other checks can be applied directly when omission leaves too few constraints. See **Review Scale → Advanced** for details. If predictions are possible but unstable, compare the measurements, point positions and predictions.
 
@@ -117,7 +117,7 @@ Independent validation omits one bar and its constraints at a time, then uses th
 
 ## 13.4 Checking calibration against independent marks
 
-Check a known length excluded from the fit near both ends of the measurement area. For two-dimensional measurements, verify a second direction. If errors increase with position, check the plane, mark order and perspective model.
+Check a known length excluded from the fit near both ends of the measurement area. For two-dimensional measurements, verify a second direction. If errors increase with position, check the plane, mark order and perspective model. See [Video Ch. 3, Lesson 12 · 18:16](https://www.youtube.com/watch?v=qB0fbuG4MbY&t=1096s).
 
 > **Example · Checking the range of a uniform scale**
 
@@ -135,7 +135,7 @@ The absolute error here is 0.22 cm, or 1.1% relative to the known distance. Comp
 
 ## 13.5 Review, preview, diagnose and commit
 
-Placing or dragging points, confirming lengths/angles, changing the model, enabling/disabling bars, editing uncertainty or choosing the area updates the draft automatically, even with **Review Scale** closed. While dragging, draw observations immediately and refresh Grid at a bounded rate; a pause or release triggers complete fitting, Auto comparison and independent validation. Incomplete text is not a new observation; submit only validated field values to the solver.
+Placing or dragging points, confirming lengths/angles, changing the model, enabling/disabling bars, editing uncertainty or choosing the area updates the draft automatically, even with **Review Scale** closed. While dragging, draw observations immediately and refresh Grid at a bounded rate; a pause or release triggers complete fitting, Auto comparison and independent validation. Incomplete text is not a new observation; submit only validated field values to the solver. See [Video Ch. 6, Lesson 14 · 30:42](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=1842s).
 
 The panel and **Review Scale** share a draft. Auto shows the resolved model in parentheses, or indicates a pending calculation or model choice. Expand **Advanced** to inspect fit settings, residuals, holdout validation and model differences within the measurement area.
 
@@ -208,7 +208,7 @@ Enter/the confirmation button commits a floating length/angle entry; confirming 
 
 ## 13.6 Measurement area and Grid coverage
 
-- **Measurement rectangle** declares the research area and affects valid/extrapolated status.
+- **Measurement rectangle** declares the research area and affects valid/extrapolated status. See [Video Ch. 6, Lesson 16 · 33:25](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=2005s).
 - **Observation area** describes coverage of the ruler observations.
 - **Grid coverage** controls drawing only and does not change the coordinate contract.
 
@@ -228,7 +228,7 @@ In **Display** → **Metric grid** enable Grid; set **Grid coverage** to **Entir
 
 ### 13.7.1 Review the calibration
 
-Opening a project loads saved results and converts equivalent parameter representations automatically. **Review Scale** opens when a transverse assumption, **Local field** anchor or missing measurement area needs confirmation. Check the model, lengths, angles, reference picture and domain against the footage. Use **Edit bars** to correct observations. Choose **Apply selection** to accept the candidate or **Cancel** to dismiss the preview. **Review Camera** support and Scale constraints separately.
+Opening a project loads saved results and converts equivalent parameter representations automatically. **Review Scale** opens when a transverse assumption, **Local field** anchor or missing measurement area needs confirmation. Check the model, lengths, angles, reference picture and domain against the footage. Use **Edit bars** to correct observations. Choose **Apply selection** to accept the candidate or **Cancel** to dismiss the preview. **Review Camera** support and Scale constraints separately. See [Video Ch. 6, Lesson 20 · 38:35](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=2315s).
 
 ### 13.7.2 Save and read results
 
@@ -254,7 +254,7 @@ Check stationary references at the beginning, middle and end, physical lengths, 
 
 ## 13.9 All seven choices: scope, evidence and equations
 
-Choose **Auto** to let the available measurements determine the model. To specify a model, select **Uniform, Ruler 1D, Ruler-based 2D, Affine, Homography or Local field**. **Ruler-based 2D** constrains a planar transform using the ruler direction and the transverse scale.
+Choose **Auto** to let the available measurements determine the model. To specify a model, select **Uniform, Ruler 1D, Ruler-based 2D, Affine, Homography or Local field**. **Ruler-based 2D** constrains a planar transform using the ruler direction and the transverse scale. See [Video Ch. 6, Lesson 13 · 28:36](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=1716s).
 
 | Choice | Required evidence or assumption | Appropriate use | Main limitation |
 |---|---|---|---|
@@ -311,7 +311,7 @@ X=\frac{k v}{a-cq},\qquad Y=\frac{\varepsilon(q-b)}{a-cq},\qquad
 k=\frac{a-cq_{\rm ref}}{s_\perp}.
 $$
 
-$s_\perp$ is local transverse px/cm at the stated reference. At the same point the along-ruler px/cm is $(a-cq)^2/(a-bc)$; the default clicked first point has $q=0$ and therefore uses $a^2/(a-bc)$. A nonzero $b$ from a multi-tick least-squares fit must not substitute the derivative $a-bc$ evaluated at a different point, $q=b$. The default reference is the first tick, with a perpendicular direction and equal local longitudinal/transverse scale. This creates complete conditional coordinates for distances and areas. Internally $c=0$ is a restricted affine map and $c\ne0$ a restricted homography. The gradient survives; it is not replaced by a mean px/cm. The domain must stay on a valid branch of $a-cq\ne0$.
+$s_\perp$ is local transverse px/cm at the stated reference. At the same point the along-ruler px/cm is $(a-cq)^2/(a-bc)$; the default clicked first point has $q=0$ and therefore uses $a^2/(a-bc)$. A nonzero $b$ from a multi-tick least-squares fit must not substitute the derivative $a-bc$ evaluated at a different point, $q=b$. The default reference is the first tick, with a perpendicular direction and equal local longitudinal/transverse scale. This creates complete conditional coordinates for distances and areas. Internally $c=0$ is a restricted affine map and $c\ne0$ a restricted homography. The gradient survives; it is not replaced by a mean px/cm. The domain must stay on a valid branch of $a-cq\ne0$. See [Video Ch. 3, Lesson 14 · 22:02](https://www.youtube.com/watch?v=qB0fbuG4MbY&t=1322s).
 
 **Output axes.** **Ruler-based 2D** calibrations use Reference image +X by default. The fitted plane is rotated so that the rightward image tangent at the saved reference location points along positive output X. The default reference is the centre of the **Scale** reference image. If image dimensions are unavailable, use that frame's pixel (0, 0). Both locations require a valid projection branch. Changing zoom or the measurement area leaves the reference fixed. Rebinding to a different Camera reference frame maps the saved point and tangent into that frame. Origin defines the zero point.
 
@@ -334,7 +334,7 @@ F(x,y)=\left(
 \right).
 $$
 
-A general $3\times3$ homography has eight degrees of freedom after removing common scale. This length/angle calibration does not identify global translation and rotation (three freedoms), leaving five metric parameters: **Homography r/5**. It does not use the usual four known image/world point pairs, so that point-count rule is not the relevant test here.
+A general $3\times3$ homography has eight degrees of freedom after removing common scale. This length/angle calibration does not identify global translation and rotation (three freedoms), leaving five metric parameters: **Homography r/5**. It does not use the usual four known image/world point pairs, so that point-count rule is not the relevant test here. See [Video Ch. 6, Lesson 11 · 23:47](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=1427s).
 
 Multiple rulers are fitted jointly by weighted nonlinear least squares. Residuals need not vanish; acceptance also depends on click uncertainty, distribution, domain and independent validation. Fitted predictions never replace the original measured lengths or angles. A planar map cannot remove parallax from out-of-plane motion.
 
@@ -359,7 +359,7 @@ Changing Origin subtracts a constant and does not move the integration reference
 
 ## 13.10 Local field: explicit choice and valid domain
 
-1. Enter complete evidence and select **Local field**. Expand advanced settings and choose the measurement rectangle; its minimum x/y corner defines the fixed integration reference.
+1. Enter complete evidence and select **Local field**. Expand advanced settings and choose the measurement rectangle; its minimum x/y corner defines the fixed integration reference. See [Video Ch. 6, Lesson 18 · 35:55](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=2155s).
 2. Inspect the automatically recalculated domain diagnostics and preview. A folded or invalid derivative domain cannot be applied as valid; correct evidence or choose a reliable domain.
 3. Valid **Local field** results can support 2-D analyses under the chart definition. Keep `exploratory_local_field`. Check the projected FOV for area metrics. This is not proof of a globally measured Euclidean plane.
 4. **Apply selection** and save. Do not use **Local field** to conceal a failed plane fit.

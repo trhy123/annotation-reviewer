@@ -18,7 +18,7 @@
 
 ## 21.2 MCP 连接与权限
 
-1. 在 <span title="显示设置 → 其他 → MCP → 详情">**Display → Others → MCP → Details**</span> 中选择 <span title="禁用、只读、读写">**Disabled、Read only、Read and write**</span>。新安装默认只读，已有的关闭偏好继续生效。外层 <span title="启用">**Enable**</span> 开关决定是否随 Reviewer 启动，保存“<span title="其他">**Others**</span>”或“<span title="全部">**All**</span>”可记住偏好。详情里的权限只影响本次运行。每次启动都需要重新授权写入。
+1. 在 <span title="显示设置 → 其他 → MCP → 详情">**Display → Others → MCP → Details**</span> 中选择 <span title="禁用、只读、读写">**Disabled、Read only、Read and write**</span>。新安装默认只读，已有的关闭偏好继续生效。外层 <span title="启用">**Enable**</span> 开关决定是否随 Reviewer 启动，保存“<span title="其他">**Others**</span>”或“<span title="全部">**All**</span>”可记住偏好。详情里的权限只影响本次运行。每次启动都需要重新授权写入。参见[视频第 8 章第 07 讲 · 08:49](https://www.youtube.com/watch?v=Zoiki_Tp10c&t=529s)。
 2. <span title="只读">**Read only**</span> 允许 12 项查询，包括画面、标注、路径和未保存修改。<span title="读写">**Read and write**</span> 另允许 25 项操作，包括编辑、撤销和写文件。权限切换立即影响本窗口的所有外部客户端。<span title="禁用">**Disabled**</span> 会停止监听并使本次会话密钥失效。关闭内置助手不影响 MCP。
 3. <span title="复制配置">**Copy configuration**</span> 提供仅在当前会话有效的 JSON。程序使用本机套接字和标准输入输出，默认由 `uv` 启动随附的 `scripts/reviewer_mcp.py`。首次启动可能下载依赖。也可把命令改为已安装 `mcp>=1.20,<2` 和 `PySide6-Essentials>=6.7,<7` 的 Python 3.11 或更高版本，参数只保留脚本的绝对路径。环境变量 `AR_REVIEWER_SESSION` 必须保留。不要将配置提交到仓库、分享给他人或粘贴到聊天正文。
 4. 先打开项目副本，在外部客户端输入“用 reviewer 的 state 和 scene 查看当前帧、选中的 ID 和未保存状态，不做修改”。要试编辑，切到读写，让客户端读取最新 revision，只修改一个框，读取 annotations 和 history 核验，再 undo。等待画布叠加帧与目标帧一致后再判读图像。系统文件选择器、授权和未开放的确认框仍需本地处理。收到 pending 或超时后先检查状态，原操作仍可能完成。
@@ -32,7 +32,7 @@
 | VS Code | 在用户级 MCP 配置的 `servers` 下放入 `reviewer` 项，指定 `"type":"stdio"`，保留 `command`、`args` 和 `env`。启动该服务。 |
 | 其他 MCP 客户端或自建程序 | 按相同字段设置 stdio 服务，或按 16.3 直接使用 Python。仅支持 HTTP 的客户端需要自行适配。 |
 
-**自动重连。** TOML 中的 `AR_REVIEWER_DISCOVERY` 指向本机用户的连接文件。启用 MCP 后，每次启动都会更新会话密钥。Codex 可以先启动，Reviewer 开启后下一次调用即可连接。重启或重新启用后，先读取 `state.mcp_access` 和最新的 `revision`，写操作必须使用返回的完整修订号。即使 Codex 一直列出 38 项工具，也只有当前获准的调用会执行。若多个窗口共用同一设置文件，只有取得文件锁的窗口提供自动连接。移动脚本或更换设置文件后重新复制 TOML。
+**自动重连。** TOML 中的 `AR_REVIEWER_DISCOVERY` 指向本机用户的连接文件。启用 MCP 后，每次启动都会更新会话密钥。Codex 可以先启动，Reviewer 开启后下一次调用即可连接。重启或重新启用后，先读取 `state.mcp_access` 和最新的 `revision`，写操作必须使用返回的完整修订号。即使 Codex 一直列出 38 项工具，也只有当前获准的调用会执行。若多个窗口共用同一设置文件，只有取得文件锁的窗口提供自动连接。移动脚本或更换设置文件后重新复制 TOML。参见[视频第 8 章第 08 讲 · 09:42](https://www.youtube.com/watch?v=Zoiki_Tp10c&t=582s)。
 
 **临时连接。** JSON 中的 `AR_REVIEWER_SESSION` 在重启或禁用后需要替换。两种连接都仅供本机使用。不要分享连接文件或会话密钥。云端模型可能收到客户端发送的内容。外部客户端自行管理对话，无需启动内置助手。
 
@@ -54,7 +54,7 @@ print([tool["name"] for tool in tools])
 
 ## 21.4 状态查询与可用操作
 
-`request("tools")` 返回本次会话的工具与参数。只读的 12 项为 `state`、`annotations`、`scene`、`image`、`window_info`、`project`、`controls`、`table`、`items`、`history`、`trajectory_state`、`jobs`。启用操作后另有 26 项操作，共 38 项。`project` 可通过 `section` 单独读取 `points`、`events`、`event_types`、`scale`、`scale_draft`、`camera`、`roi` 或 `timeline`。未应用的标尺草稿和已提交的标定分开读取。
+`request("tools")` 返回本次会话的工具与参数。只读的 12 项为 `state`、`annotations`、`scene`、`image`、`window_info`、`project`、`controls`、`table`、`items`、`history`、`trajectory_state`、`jobs`。启用操作后另有 26 项操作，共 38 项。`project` 可通过 `section` 单独读取 `points`、`events`、`event_types`、`scale`、`scale_draft`、`camera`、`roi` 或 `timeline`。未应用的标尺草稿和已提交的标定分开读取。参见[视频第 8 章第 10 讲 · 13:49](https://www.youtube.com/watch?v=Zoiki_Tp10c&t=829s)。
 
 在 <span title="显示设置 → 其他 → MCP → 详情 → 工具">**Display → Others → MCP → Details → Tools**</span> 中可随时查看完整清单。每项标明权限、参数和用途，带问号的参数可以省略。外部客户端使用当前会话权限，内置助手单独设置。进程内 Python 还提供 `snapshot`，合计 36 项。
 
@@ -138,7 +138,7 @@ print(after["rows"][0]["x"])
 
 ## 21.7 进程内调用
 
-主窗口已存在时，GUI 线程可直接读取工作状态。
+主窗口已存在时，GUI 线程可直接读取工作状态。参见[视频第 8 章第 15 讲 · 20:16](https://www.youtube.com/watch?v=Zoiki_Tp10c&t=1216s)。
 
 ```python
 api = window.reviewer_api
@@ -151,7 +151,7 @@ page = api.call("annotations", start=state["frame"], limit=25)
 
 ## 21.8 内置 AI 助手
 
-点击主窗口底栏 <span title="打开 Boutlist">**Open Boutlist**</span> 左侧的 **AI**，聊天面板默认停靠在右侧。拖动标题栏可以更换停靠位置，双击标题栏可以切换浮动和停靠。展开 <span title="设置">**Settings**</span> 选择服务和权限，收起后可留出更多空间看对话。只用内置助手时可以关闭本机 MCP。关闭面板会停止当前请求，保留服务设置。浮动、重新停靠时保留对话。
+点击主窗口底栏 <span title="打开 Boutlist">**Open Boutlist**</span> 左侧的 **AI**，聊天面板默认停靠在右侧。拖动标题栏可以更换停靠位置，双击标题栏可以切换浮动和停靠。展开 <span title="设置">**Settings**</span> 选择服务和权限，收起后可留出更多空间看对话。只用内置助手时可以关闭本机 MCP。关闭面板会停止当前请求，保留服务设置。浮动、重新停靠时保留对话。参见[视频第 8 章第 13 讲 · 17:35](https://www.youtube.com/watch?v=Zoiki_Tp10c&t=1055s)。
 
 用户消息以蓝字靠右显示。回复和已执行的编辑记录居左。编辑使用 <span title="历史">**History**</span> 中的实际操作类型、时间、ID 和帧范围。<span title="详情">**Details**</span> 可展开查看原始时间戳、工具、请求次数、文本字符数和耗时。字符数仅统计发送给客户端的消息文本，无法代表模型实际收费的 token 数。若 HTTP 服务提供可公开的 `reasoning_summary`，这里会显示摘要，其他情况显示阶段状态。
 
@@ -180,11 +180,11 @@ page = api.call("annotations", start=state["frame"], limit=25)
 | Codex、Claude Code | 使用已安装、已登录的命令行客户端。模型可留空。Codex 自动查找 PATH 和 Windows 本机注册的应用，也可指定可执行文件。Claude Code 使用 `-p` 文本调用。 |
 | Harness | 输入可信程序路径。程序从标准输入读取 UTF-8 JSON 消息数组，将一次文本答复写到标准输出并退出。模型由程序决定。 |
 
-HTTP 服务必须支持非流式请求。远程地址使用 HTTPS。本机可用回环 HTTP 地址。CLI 不接受批处理或 shell 命令。服务地址、模型、思考强度、语言、操作和画面权限按服务写入本机 `settings.ini`。密钥按服务和地址单独保存，Windows 使用当前账户的 DPAPI，其他平台为明文。要删除密钥，在原地址清空密钥框。请勿分享设置文件。
+HTTP 服务必须支持非流式请求。远程地址使用 HTTPS。本机可用回环 HTTP 地址。CLI 不接受批处理或 shell 命令。服务地址、模型、思考强度、语言、操作和画面权限按服务写入本机 `settings.ini`。密钥按服务和地址单独保存，Windows 使用当前账户的 DPAPI，其他平台为明文。要删除密钥，在原地址清空密钥框。请勿分享设置文件。参见[视频第 8 章第 11 讲 · 14:18](https://www.youtube.com/watch?v=Zoiki_Tp10c&t=858s)。
 
 ### 21.8.3 操作授权与画面访问
 
-**只读、逐项确认、自动** 三选一。新配置默认逐项确认。自动模式允许当前服务直接执行请求，文件写入等操作未必能撤销。关闭 <span title="允许按需发送视频帧和窗口截图">**Allow video and window images on request**</span> 可禁止请求画面。HTTP 和 Codex 每轮最多 16 张，长边上限 2048 像素，需模型本身支持视觉。Claude Code 和 Harness 只接收文字。<span title="停止">**Stop**</span> 取消待执行操作，已完成的修改请在 <span title="历史">**History**</span> 中撤销。外部 MCP 权限独立设置。
+**只读、逐项确认、自动** 三选一。新配置默认逐项确认。自动模式允许当前服务直接执行请求，文件写入等操作未必能撤销。关闭 <span title="允许按需发送视频帧和窗口截图">**Allow video and window images on request**</span> 可禁止请求画面。HTTP 和 Codex 每轮最多 16 张，长边上限 2048 像素，需模型本身支持视觉。Claude Code 和 Harness 只接收文字。<span title="停止">**Stop**</span> 取消待执行操作，已完成的修改请在 <span title="历史">**History**</span> 中撤销。外部 MCP 权限独立设置。参见[视频第 8 章第 12 讲 · 16:15](https://www.youtube.com/watch?v=Zoiki_Tp10c&t=975s)。
 
 发送时会附带当前帧、分析范围、选择和数据修订号等摘要，模型可能进一步读取路径及未保存修改。助手一次请求一个工具，例如 `{"tool":"scene","arguments":{"limit":20}}`。模型需能遵循这种文本格式。每轮最多 64 次请求，单次超时 120 秒，Codex 为 180 秒。单项编辑使用 `"finish":true` 并成功新增历史命令时，可直接显示操作记录。
 
@@ -208,7 +208,7 @@ HTTP 服务必须支持非流式请求。远程地址使用 HTTPS。本机可用
 - <span title="保存当前项目对话">**Save chat for this project**</span> 是按服务记住的选择。打开具备文件路径的项目后，完成一轮才将文字写入系统应用数据目录的 `reviewer-chats`。按项目、服务地址、模型和调用方式隔离，最多保留 200 条显示记录和 11 轮上下文。切换配置前先选好该选项。清空对话可删除当前本地记录，关闭保存不会删除以前保存的记录。
 - 同时开启保存和复用时，Codex 也会保存线程，可能包含项目摘要、工具结果和图片。关闭面板或空闲退出后可恢复线程。该记录由 Codex 独立管理，桌面端可能显示 <span title="当前状态">**Current state**</span> 和 JSON 工具请求。要从桌面端直接操作 Reviewer，请使用 16.2 的 MCP 连接。清空 Reviewer 对话不会删除 Codex 记录。
 - 其他调用及新建线程默认发送最近 6 轮，每条最多 1,800 字符。启用并配置早期检索时改为最近 3 轮。需要找回更早的内容时，打开 <span title="向量模型">**Embedding model**</span>，设置向量服务地址、模型 ID 和专用密钥，再勾选 <span title="检索早期对话">**Search earlier chat**</span>。支持 OpenAI 兼容、SiliconFlow、Qwen、GLM、Volcengine、MiniMax、Google Gemini、Ollama 原生和 LM Studio。向量模型不负责执行命令。
-- 检索默认关闭。超过 3 轮后，从同一项目更早的至多 37 轮提取问题和答复各前 240 字符，连同本次问题前 512 字符发送给向量服务。已计算的向量暂存在内存。余弦相似度至少 0.45 的候选中最多选 2 轮作为参考。不会自动上传整库或画面。切换项目会清除缓存。已有完整线程或检索失败时跳过检索。操作前以实时标注为准。
+- 检索默认关闭。超过 3 轮后，从同一项目更早的至多 37 轮提取问题和答复各前 240 字符，连同本次问题前 512 字符发送给向量服务。已计算的向量暂存在内存。余弦相似度至少 0.45 的候选中最多选 2 轮作为参考。不会自动上传整库或画面。切换项目会清除缓存。已有完整线程或检索失败时跳过检索。操作前以实时标注为准。参见[视频第 8 章第 16 讲 · 22:50](https://www.youtube.com/watch?v=Zoiki_Tp10c&t=1370s)。
 
 ## 21.9 画面、坐标与数据量
 
@@ -261,7 +261,7 @@ print(thumb["frame"], thumb["overlay_frame"], thumb["size"])
 
 **停止任务**　在正在执行任务的窗口按 `Esc`。批量推理按队列的停止逻辑处理。查询任务时，`cancel_requested` 表示已请求停止，请等到任务进入终态再尝试同名输出。主项目常规保存进入写入阶段后应等待事务完成。
 
-**剪辑与索引任务**　通过 Python 或 MCP 调用 `source_edit`。`kind="open"` 打开剪辑窗口，`match` 接收 `target`、`source_frame`、`target_frame` 和 `search_frames`，默认全片。用 `jobs(job_id=…)` 读进度及结果中的 `target_frame`、`offset`。确认首、中、尾后，`align` 需传入目标、偏移和全新 `output` 路径，只写 SQLite。`clip` 用界面当前选区另存视频。`build_indexes(videos=[…])` 在视频旁建索引。需写权限与最新 `revision`。用 `cancel_job` 请求停止，再查终态。
+**剪辑与索引任务**　通过 Python 或 MCP 调用 `source_edit`。`kind="open"` 打开剪辑窗口，`match` 接收 `target`、`source_frame`、`target_frame` 和 `search_frames`，默认全片。用 `jobs(job_id=…)` 读进度及结果中的 `target_frame`、`offset`。确认首、中、尾后，`align` 需传入目标、偏移和全新 `output` 路径，只写 SQLite。`clip` 用界面当前选区另存视频。`build_indexes(videos=[…])` 在视频旁建索引。需写权限与最新 `revision`。用 `cancel_job` 请求停止，再查终态。参见[视频第 8 章第 09 讲 · 12:21](https://www.youtube.com/watch?v=Zoiki_Tp10c&t=741s)。
 
 外部写入都要带最新 `state.revision`。用 `request("tools")` 查询参数类型。以下示例仅用于临时副本，先确认 ID 和帧存在。每批支持 1–128 个独立的 `edit_range` 操作，按同一初始状态准备并合成一次撤销记录。若同一 ID 的区间重叠（包括交换和更改 ID 目标），请分批执行并重新读取状态。
 

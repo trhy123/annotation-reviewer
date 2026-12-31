@@ -4,7 +4,7 @@
 
 ## 19.1 Contents and scope
 
-Finish the current edit and open **File → Script**. Click **Export** to use the displayed ranges, all IDs and classes, the current **Scale**, Camera and timing, and a new ZIP file beside the project by default. Edits already applied in the editor are included even if unsaved. Uncommitted tool previews are excluded. Wait for picture indexing to finish if the editor cannot yet map the edited pictures to source frames.
+Finish the current edit and open **File → Script**. Click **Export** to use the displayed ranges, all IDs and classes, the current **Scale**, Camera and timing, and a new ZIP file beside the project by default. Edits already applied in the editor are included even if unsaved. Uncommitted tool previews are excluded. Wait for picture indexing to finish if the editor cannot yet map the edited pictures to source frames. See [Video Ch. 8, Lesson 01 · 00:03](https://www.youtube.com/watch?v=PBQZhfKY66g&t=3s).
 
 - Choose an unused path for **New ZIP or folder**. Export leaves the open project and its save state unchanged.
 - **Source frames** are one-based and inclusive. Check the prefilled analysis ranges or enter, for example, `100-180,220-300`. **Use selection** fills in the selected track IDs. A blank ID or class field includes all values. Separate values with commas.
@@ -20,7 +20,7 @@ Use **Import and replay** in the same window, select the ZIP file or the folder 
 
 Choose **Replay edit commands** at export to inspect individual edits. Step 0 shows the initial state. Step through the changes or play them. **Export comparison** saves a before-and-after video. The package omits video, weights and pointer movements. Extract the archive before running its analysis scripts.
 
-Step numbers follow edit order. Frame numbers identify video positions. One edit can affect many frames. Choose the edit first, then move through its affected frames and compare the same animal’s ID and position on both sides.
+Step numbers follow edit order. Frame numbers identify video positions. One edit can affect many frames. Choose the edit first, then move through its affected frames and compare the same animal’s ID and position on both sides. See [Video Ch. 8, Lesson 02 · 01:36](https://www.youtube.com/watch?v=PBQZhfKY66g&t=96s).
 
 ![Fig 19-1](../figures/Fig_19-1_replay-third-step.png)\
 *Fig 19-1 Inspect the before and after views for step 3. Nearby steps share a timeline label.*

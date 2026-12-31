@@ -484,8 +484,6 @@ def add_media_runtime(
 
 
 def copy_suite_documents(suite: Path) -> None:
-    for name in ("README.md", "README_zh.md"):
-        shutil.copy2(ROOT / "packaging" / "portable" / name, suite / name)
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, suite / name)
     shutil.copytree(ROOT / "LICENSES", suite / "LICENSES", dirs_exist_ok=True)

@@ -46,7 +46,7 @@ When the actual implementation can be determined, automatic **HW accel**, Codec,
 
 ### 20.2.2 Two Playback constraints
 
-No drop prioritizes displaying every frame; insufficient processing capacity can reduce actual playback speed. **Correct speed** prioritizes timing; observe the current implementation and status to determine whether display frames are skipped to maintain speed. Neither deletes annotation records nor changes the consecutive image numbering used for recognition.
+No drop prioritizes displaying every frame; insufficient processing capacity can reduce actual playback speed. **Correct speed** prioritizes timing; observe the current implementation and status to determine whether display frames are skipped to maintain speed. Neither deletes annotation records nor changes the consecutive image numbering used for recognition. See [Video Ch. 7, Lesson 26 · 42:19](https://www.youtube.com/watch?v=GOuwlBghwIk&t=2539s).
 
 Forward playback reuses a continuous decoding pipeline. Both cpu_frames and mpv_gl reverse playback decode forward into image blocks and present them backwards while preparing the preceding block. A block may contain part of a GOP or several GOPs. The forward queue and pending-display buffer together stay below 256 MiB. Up to three reverse blocks share the Reverse MiB budget. Before starting the reverse playback clock, the decoder aims to prepare about 0.75 seconds of playback at the selected speed, within the available budget. Each subsequent block is limited to 256 pictures and to the memory budget. It starts at a keyframe within that range when possible, reducing repeated decoding of long GOPs.
 
@@ -71,13 +71,13 @@ Decoder → Render GPU requests an OS rendering preference. On Windows choose **
 
 ### 20.2.4 Color and HDR preview
 
-The Color group is directly below Decoder. Source defaults to **Auto**, using matrix, primaries, transfer and range tags. Untagged SD / HD falls back to BT.601 / BT.709; these heuristics cannot identify an untagged HDR recording. Override Source with BT.601, BT.709, BT.2020 SDR, PQ, or HLG when needed, and override Range independently. Auto shows the resolved source, range and HDR mode in parentheses. The information line shows matrix, primaries, transfer and range; inferred values are marked, and its tooltip identifies each value’s origin. Failure to read metadata is reported explicitly. Apply clears old decoded and thumbnail images; **Save settings** for Color or All persists the choices.
+The Color group is directly below Decoder. Source defaults to **Auto**, using matrix, primaries, transfer and range tags. Untagged SD / HD falls back to BT.601 / BT.709; these heuristics cannot identify an untagged HDR recording. Override Source with BT.601, BT.709, BT.2020 SDR, PQ, or HLG when needed, and override Range independently. Auto shows the resolved source, range and HDR mode in parentheses. The information line shows matrix, primaries, transfer and range; inferred values are marked, and its tooltip identifies each value’s origin. Failure to read metadata is reported explicitly. Apply clears old decoded and thumbnail images; **Save settings** for Color or All persists the choices. See [Video Ch. 7, Lesson 28 · 48:08](https://www.youtube.com/watch?v=GOuwlBghwIk&t=2888s).
 
 Preview output is SDR in both video modes, using the same 203-nit reference white for HDR conversion. Auto keeps native GPU tone mapping in libmpv and uses FFmpeg in CPU / reverse decoding. **SDR (same mapping)** also uses the FFmpeg conversion chain in libmpv, for closer agreement between paths at a higher CPU cost. **Off / clip** clips highlights instead of compressing them. **Peak nits** blank / 0 uses source HDR peak metadata, with a 1000-nit fallback; enter a positive value to override. FFmpeg uses 16-bit samples and a reusable, high-precision tone/gamut lookup table before reducing to 8 bits. The small temporary lookup file is removed on exit. Ordinary SDR keeps its inexpensive path. HDR and manual color previews use FFmpeg when OpenCV cannot apply the policy. This is static PQ / HLG mapping, not native HDR output or **Dolby Vision** dynamic metadata processing. It does not change source media, annotation coordinates, or YOLO inputs.
 
 ### 20.2.5 Prebuilding video indexes
 
-Decoder → Indexes… opens a modeless batch queue. **Add videos** or **Add folder**, select a writable PTS cache directory, and Start. Files run in sequence; each video uses the current **Index workers** limit. Status, indexed frames, estimated progress and completed cache size appear per row. **Cancel current** stops this queue; an index already shared with the main player continues. Remove removes queue rows, not source videos or caches.
+Decoder → Indexes… opens a modeless batch queue. **Add videos** or **Add folder**, select a writable PTS cache directory, and Start. Files run in sequence; each video uses the current **Index workers** limit. Status, indexed frames, estimated progress and completed cache size appear per row. **Cancel current** stops this queue; an index already shared with the main player continues. Remove removes queue rows, not source videos or caches. See [Video Ch. 7, Lesson 09 · 12:43](https://www.youtube.com/watch?v=GOuwlBghwIk&t=763s).
 
 The queue reuses existing indexes and active scans. Cache location is saved as paths/pts_cache_dir. The default is the application's temporary PTS folder (or the macOS bundle's external cache directory); choose a persistent folder to avoid OS temporary-file cleanup. There is no age-based deletion of completed PTS caches. Indexing consumes decoder memory as well as timestamp storage; Auto pauses admission of new segments when the current RAM reserve is insufficient.
 
@@ -203,14 +203,14 @@ Recovery and display-cache directories serve different purposes. Do not treat ca
 
 ### 20.6.1 Sampling and interpretation
 
-**Enable frame profiler** starts timing frame-display stages; disabling it stops sampling. Clear resets current statistics for comparing settings. Copy copies current records to the clipboard for saving or comparison. The interface shows stage timings, cache hits, and resource information, which should be read alongside actual frame presentation rates.
+**Enable frame profiler** starts timing frame-display stages; disabling it stops sampling. Clear resets current statistics for comparing settings. Copy copies current records to the clipboard for saving or comparison. The interface shows stage timings, cache hits, and resource information, which should be read alongside actual frame presentation rates. See [Video Ch. 7, Lesson 25 · 41:34](https://www.youtube.com/watch?v=GOuwlBghwIk&t=2494s).
 
 **Profiler** primarily locates stage overhead within this program and does not replace graphics-driver-level analysis. Reducing one stage's time may not increase overall speed; faster decoding can expose matching or encoding as the next bottleneck.
 
 ### 20.6.2 Reproducible comparison procedure
 
 1. Fix the video, interval, window size, displayed content, and speed multiple.
-2. Wait for one-time preparation such as initial decoding and model loading to finish.
+2. Wait for one-time preparation such as initial decoding and model loading to finish. See [Video Ch. 7, Lesson 27 · 43:19](https://www.youtube.com/watch?v=GOuwlBghwIk&t=2599s).
 3. Clear, then play or recognize the same segment and record stage timings and actual rates.
 4. Change only one setting, then Clear and repeat.
 5. Compare throughput, interaction responsiveness, and memory rather than average GPU utilization alone.
@@ -246,4 +246,4 @@ The default name when Save first selects a destination has no date/time; **Save 
 
 ## 20.7 Saving configuration and checking failures
 
-Record effective configurations and corresponding sample videos. After starting in a supported environment, verify playback, precise seek, reverse frame stepping, refresh after modification, and short-clip export separately. If changing a backend or hardware switch causes problems, restore the preceding verified configuration and investigate one setting at a time, rather than modifying annotation geometry to compensate for display errors.
+Record effective configurations and corresponding sample videos. After starting in a supported environment, verify playback, precise seek, reverse frame stepping, refresh after modification, and short-clip export separately. If changing a backend or hardware switch causes problems, restore the preceding verified configuration and investigate one setting at a time, rather than modifying annotation geometry to compensate for display errors. See [Video Ch. 4, Lesson 11 · 14:53](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=893s).

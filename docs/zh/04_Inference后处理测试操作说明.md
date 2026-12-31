@@ -4,7 +4,7 @@
 
 ## 4.1 输入与状态边界
 
-输入为同一视频的 raw 缓存；局部试验重放候选并重新建立身份状态，不重新运行 YOLO。画面、表格、选中高亮、黄色条带和 <span title="拖尾">**Trail**</span> 使用同一浏览数据源，不混入原审阅文件的同号 ID。设置窗口可与播放器同时操作，采用独立任务栏窗口，默认大小 840×810（系统缩放会影响实际像素大小）。
+输入为同一视频的 raw 缓存；局部试验重放候选并重新建立身份状态，不重新运行 YOLO。画面、表格、选中高亮、黄色条带和 <span title="拖尾">**Trail**</span> 使用同一浏览数据源，不混入原审阅文件的同号 ID。设置窗口可与播放器同时操作，采用独立任务栏窗口，默认大小 840×810（系统缩放会影响实际像素大小）。参见[视频第 7 章第 13 讲 · 18:24](https://www.youtube.com/watch?v=uN2JQK7fQ0Y&t=1104s)。
 
 浏览和计算不会修改原审阅数据。**显式编辑 Raw 会写入所选缓存**；编辑后处理框只写入结果副本，不自动写回 Raw。建议在编辑 Raw 前备份缓存。修改的保存与回放规则见 4.5、4.8。
 
@@ -13,7 +13,7 @@
 1. 打开视频，在 <span title="控制">**Control**</span> 点击 <span title="选择 Raw">**Choose raw**</span>，选择同一视频的缓存；立即显示 Raw，不自动计算后处理。
 2. 把播放器停在想观察的时间，点击 <span title="设置">**Settings**</span>。
 3. 在 <span title="前方（秒）">**Before (s)**</span> / <span title="后方（秒）">**After (s)**</span> 输入当前锚点前后要看的秒数。这两个输入只准备范围，不清空或重新计算画面；点击 <span title="以此为中心">**Center here**</span> 才以当前帧应用范围并计算。重新 <span title="选择 Raw">**Choose raw**</span> 不恢复旧绝对帧范围；打开设置窗口本身不重新定位或计算。
-4. 修改表格 <span title="当前">**Current**</span> 列不会启动计算，也不会切走当前 Raw／结果画面。准备好后点击 <span title="以此为中心">**Center here**</span>，以当前播放器位置应用前后秒数并计算；<span title="更新">**Update**</span> 按已经确定的区间计算。其他参数修改、<span title="使用参考">**Use reference**</span> 和 <span title="应用 / 关闭">**Apply / Close**</span> 都不会自动计算。<span title="预览范围">**Preview range**</span> 行的 <span title="停止">**Stop**</span> 停止计算并保留此前完成的结果。
+4. 修改表格 <span title="当前">**Current**</span> 列不会启动计算，也不会切走当前 Raw／结果画面。准备好后点击 <span title="以此为中心">**Center here**</span>，以当前播放器位置应用前后秒数并计算；<span title="更新">**Update**</span> 按已经确定的区间计算。其他参数修改、<span title="使用参考">**Use reference**</span> 和 <span title="应用 / 关闭">**Apply / Close**</span> 都不会自动计算。<span title="预览范围">**Preview range**</span> 行的 <span title="停止">**Stop**</span> 停止计算并保留此前完成的结果。参见[视频第 4 章第 03 讲 · 02:27](https://www.youtube.com/watch?v=okAY-_67r7o&t=147s)。
 5. 播放器顶部一行 <span title="正在更新预览…">**Updating preview…**</span> 表示正在更新。已计算区间可显示最终清理前的临时结果，未计算区间继续显示原 Raw／已完成结果。新请求取消旧请求；取消、失败、迟到结果不会替换已完成图层。
 6. 完成后自动进入 <span title="混合模型">**Mixed**</span>，不需要点 <span title="加载">**Load**</span>。已处理区间显示后处理框，其余缓存范围仍显示 Raw；已处理帧没有框时保持空帧，不回退 Raw 补框。重叠重算只替换重叠范围，其他结果保留。
 7. 满意时点击 <span title="应用 / 关闭">**Apply / Close**</span> 保存参数；需要正式结果时先做 <span title="完整重放">**Full replay**</span>。
@@ -35,7 +35,7 @@
 
 布尔只读值使用 √ / 空白。数字去掉多余末尾零；表格不显示选中单元格的强调边。
 
-<span title="预设/试验">**Preset / Trial**</span> 下拉框可选择预设文件或暂存 <span title="试验">**Trial**</span>，复制到 <span title="参考">**Reference**</span>。**选择来源、编辑 Reference都不修改 Current**；点击 <span title="使用参考">**Use reference**</span> 才复制到 <span title="当前">**Current**</span>，但不启动计算。选择另一个来源会重置 <span title="参考">**Reference**</span> 临时副本；想保留一组效果，先 <span title="使用参考">**Use reference**</span>，再点击 <span title="以此为中心">**Center here**</span> / <span title="更新">**Update**</span> 完成预览，最后 <span title="保留试验">**Keep trial**</span>。完整配置中未在表格暴露的参数会保留，不会因编辑几个可见参数而丢失。
+<span title="预设/试验">**Preset / Trial**</span> 下拉框可选择预设文件或暂存 <span title="试验">**Trial**</span>，复制到 <span title="参考">**Reference**</span>。**选择来源、编辑 Reference都不修改 Current**；点击 <span title="使用参考">**Use reference**</span> 才复制到 <span title="当前">**Current**</span>，但不启动计算。选择另一个来源会重置 <span title="参考">**Reference**</span> 临时副本；想保留一组效果，先 <span title="使用参考">**Use reference**</span>，再点击 <span title="以此为中心">**Center here**</span> / <span title="更新">**Update**</span> 完成预览，最后 <span title="保留试验">**Keep trial**</span>。完整配置中未在表格暴露的参数会保留，不会因编辑几个可见参数而丢失。参见[视频第 7 章第 14 讲 · 19:37](https://www.youtube.com/watch?v=uN2JQK7fQ0Y&t=1177s)。
 
 <span title="视图">**View**</span> 控制播放器看什么：
 
@@ -62,7 +62,7 @@
 
 ## 4.5 单只观察、恢复标记和事件
 
-单击框或表格行选择目标，显示高亮、顶部信息、<span title="编辑">**Edit**</span> 的 ID／<span title="范围">**Range**</span>／xywh、黄色范围条带及轨迹；不会仅因单击就隐藏其他个体。双击框进入单只过滤，双击空白或点击 <span title="清除焦点">**Clear focus**</span> 退出，HUD 提示当前状态。Raw ID（包括被舍弃框的 ID）统一斜体；Raw 与 <span title="预览">**Preview**</span> 的表格来源和 ID 分别用蓝／绿区分，<span title="当前帧">**Current frame**</span> 的后缀按当前帧来源切换。
+单击框或表格行选择目标，显示高亮、顶部信息、<span title="编辑">**Edit**</span> 的 ID／<span title="范围">**Range**</span>／xywh、黄色范围条带及轨迹；不会仅因单击就隐藏其他个体。双击框进入单只过滤，双击空白或点击 <span title="清除焦点">**Clear focus**</span> 退出，HUD 提示当前状态。Raw ID（包括被舍弃框的 ID）统一斜体；Raw 与 <span title="预览">**Preview**</span> 的表格来源和 ID 分别用蓝／绿区分，<span title="当前帧">**Current frame**</span> 的后缀按当前帧来源切换。参见[视频第 5 章第 18 讲 · 24:14](https://www.youtube.com/watch?v=ZQCNVSDP_LE&t=1454s)。
 
 查看运动折线时，在 <span title="显示设置">**Display**</span> 中启用 <span title="轨迹（已经过）">**Trail Before**</span>／<span title="后方">**After**</span>，并选择一个或多个 ID；使用原有轨迹长度、样式与范围控件。CPU 与 OpenGL 预览均使用当前来源的轨迹，不继承旧审阅身份；缺失帧、Raw／后处理边界以及不同结果之间不强行连线。密集往返折线可作为 ID 误换的检查线索，但不能仅凭折线断定错误。
 
@@ -85,7 +85,7 @@
 
 Ctrl／Shift 可累加选择，<span title="框">**Box**</span> 的矩形选择也使用当前浏览数据；多选的高亮、黄色范围条带和 <span title="拖尾">**Trail**</span> 按来源区分。同号 ID 可以并列观察，但跨 Raw／不同运行的选择不能直接按一个数字 ID 批量编辑，需先选择同一来源，避免串改。合并仍提供重叠时保留哪一方及是否补间的原有选项。
 
-- 编辑 Raw：写入缓存的检测行，保留原检测序号；新增检测使用新序号，避免旧结果的来源指向新框。停止推理后才能编辑对应缓存。
+- 编辑 Raw：写入缓存的检测行，保留原检测序号；新增检测使用新序号，避免旧结果的来源指向新框。停止推理后才能编辑对应缓存。参见[视频第 5 章第 22 讲 · 31:09](https://www.youtube.com/watch?v=ZQCNVSDP_LE&t=1869s)。
 - 编辑 <span title="预览">**Preview**</span>：首次修改建立结果副本，只改后处理结果。手工新增位置用蓝色估计框表示。
 - <span title="应用到 Raw">**Apply to Raw**</span>：显式把当前结果的手工坐标／类别修改、删除和新增位置应用到 Raw；不会把 stable ID 重编号当作 Raw ID修改，也不会自动把所有算法输出覆盖到 Raw。
 - <span title="撤销／重做">**Undo／Redo**</span>：撤销／重做当前会话的预览编辑，不操作原审阅历史。取消设置窗口不是撤销框编辑。
@@ -113,7 +113,7 @@ Ctrl／Shift 可累加选择，<span title="框">**Box**</span> 的矩形选择�
 
 ## 4.6 身份连续性与几何位置控制
 
-框坐标变化和 ID 切换是两个不同问题。
+框坐标变化和 ID 切换是两个不同问题。参见[视频第 5 章第 23 讲 · 34:53](https://www.youtube.com/watch?v=ZQCNVSDP_LE&t=2093s)。
 
 | 参数 | 作用与代价 |
 | --- | --- |

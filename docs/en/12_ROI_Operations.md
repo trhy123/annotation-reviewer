@@ -14,7 +14,7 @@ Use **Calibrate → ROI** to define where inference and tracking may accept obje
 
 ## 12.2 Drawing and editing
 
-Choose a **Shape**. Select **Exclude** first to remove a distracting area. Click **Draw ROI** and drag on the image for a rectangle or circle. For polygons, click each vertex and right-click to finish. Use the number in **Region** to locate a shape and check its boundary.
+Choose a **Shape**. Select **Exclude** first to remove a distracting area. Click **Draw ROI** and drag on the image for a rectangle or circle. For polygons, click each vertex and right-click to finish. Use the number in **Region** to locate a shape and check its boundary. See [Video Ch. 5, Lesson 13 · 18:40](https://www.youtube.com/watch?v=fH5uPhBIKCo&t=1120s).
 
 | Control | What to do and check |
 | --- | --- |
@@ -24,7 +24,7 @@ Choose a **Shape**. Select **Exclude** first to remove a distracting area. Click
 
 ## 12.3 Finding contours and adjusting candidates
 
-Set **Shape**, **Count** and **Scale** in **Calibrate → ROI**, then click **Find**. Scale applies only to new results about their centers or polygon centroids. Use 100% for the detected size, 90% to shrink lengths by 10%, or 110% to enlarge them by 10%. Static search uses a median background from five evenly spaced frames by default. Circles and rings use circle detection, with the inner radius set by the percentage control. Other shapes use contours. Check the outlines, particularly around concentric rims. Apply **Find per video** to selected batch jobs to find independent inclusion regions with the current settings. Insufficient matches fail that job. Use the boutlist or template for known boundaries.
+Set **Shape**, **Count** and **Scale** in **Calibrate → ROI**, then click **Find**. Scale applies only to new results about their centers or polygon centroids. Use 100% for the detected size, 90% to shrink lengths by 10%, or 110% to enlarge them by 10%. Static search uses a median background from five evenly spaced frames by default. Circles and rings use circle detection, with the inner radius set by the percentage control. Other shapes use contours. Check the outlines, particularly around concentric rims. Apply **Find per video** to selected batch jobs to find independent inclusion regions with the current settings. Insufficient matches fail that job. Use the boutlist or template for known boundaries. See [Video Ch. 5, Lesson 11 · 15:56](https://www.youtube.com/watch?v=fH5uPhBIKCo&t=956s).
 
 **Search settings** accepts 1 to 31 samples. Higher sensitivity admits weaker edges and can add false positives. Set limits in source pixels or as percentages of the shorter image dimension. Zero selects automatic limits. Use the outside diameter for circles and rings, long and short side lengths for rectangles, axis lengths for ellipses, and bounding dimensions for other outlines. Scale applies after filtering. Sort by fit, size in either direction, or proximity to the normalized centers of existing included shapes of the same type. Without a matching shape, proximity uses fit.
 
@@ -35,7 +35,7 @@ Find previews the result. Pick a numbered slot in the bottom row. Its outline is
 
 ## 12.4 Moving regions and sampling
 
-For a moving boundary, enable **Follow moving shapes** in the search settings and choose the outline in the first frame. **Auto** checks five evenly spaced positions including both ends, then recursively checks midpoints only where motion is significant or uncertain. **Motion** that returns to the original position between samples can go undetected.
+For a moving boundary, enable **Follow moving shapes** in the search settings and choose the outline in the first frame. **Auto** checks five evenly spaced positions including both ends, then recursively checks midpoints only where motion is significant or uncertain. **Motion** that returns to the original position between samples can go undetected. See [Video Ch. 5, Lesson 16 · 22:45](https://www.youtube.com/watch?v=fH5uPhBIKCo&t=1365s).
 
 Check whether the boundary itself changes position. Keep the region fixed when only the animal moves. Enable **Follow moving shapes** for a moving arena. If it can move and return between samples, use a shorter interval to catch brief shifts.
 
@@ -50,7 +50,7 @@ Sampling detects changes. Inspect intervening frames during motion as well. If t
 ## 12.5 Filtering, input masks and export
 
 - **Show** off displays regions only on the **ROI** tab. Partial shows numbered outlines everywhere. Checked adds shading. **Enable** controls filtering independently.
-- **Mask input** turns excluded pixels black before model inference. Changes require fresh inference.
+- **Mask input** turns excluded pixels black before model inference. Changes require fresh inference. See [Video Ch. 5, Lesson 15 · 21:04](https://www.youtube.com/watch?v=fH5uPhBIKCo&t=1264s).
 - Filter by box center or a skeleton point. Missing, occluded and low-confidence points (below 0.5) fall back to the center. **Fit box** keeps automatic boxes centered inside the region, shrinking crossing boxes and clipping at the image edge. Raw predictions, keypoints and manual annotations stay unchanged.
 
 **ROI check before export.** In **Calibrate** → **ROI**, clear **Show** to omit regions, use the middle state for numbered outlines or check it fully to include shading. With **Mask input**, the full state uses the input fill. **Enable** controls inference and tracking independently. Switch away from the **ROI** page to check the result without drawing guides.
@@ -60,6 +60,6 @@ Sampling detects changes. Inspect intervening frames during motion as well. If t
 
 ## 12.6 Saving and reusing regions in a batch
 
-Regions can be recalled by video fingerprint or exported to a separate `.roi.json` file. Check dimensions, region numbers and inclusion or exclusion rules. Verify each video when cameras or arenas differ. See [Model inference and batch jobs](03_Inference_Operations.md) for batch setup and errors.
+Regions can be recalled by video fingerprint or exported to a separate `.roi.json` file. Check dimensions, region numbers and inclusion or exclusion rules. Verify each video when cameras or arenas differ. See [Model inference and batch jobs](03_Inference_Operations.md) for batch setup and errors. See [Video Ch. 5, Lesson 12 · 17:29](https://www.youtube.com/watch?v=fH5uPhBIKCo&t=1049s).
 
 For single-video and batch inference see [Chapter 3](03_Inference_Operations.md). For loading video and region files from a boutlist see [Chapter 16](16_Boutlists_and_Review.md).

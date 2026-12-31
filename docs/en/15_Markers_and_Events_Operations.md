@@ -59,7 +59,7 @@ If the project uses the verification field `left_censored`, use false when the a
 
 ### 15.3.1 Fields, Intervals, and Styles
 
-Use **Markers → Types** to add, remove, disable, reorder, or edit definitions. An internal field starts with a letter and can contain digits and underscores. References and **Boutlist** mappings use that key. Origin's internal field, name, input type, and style are fixed. Its order, Enabled setting, and Tip can be edited. Edit the **Origin** coordinate in the main table. The other markers use **Input type** to determine how Set and manual editing work. Retyping preserves old data and shows an empty cell when the stored value is incompatible with the new type. **Save settings** writes definitions to settings.ini. An opened annotation file uses its saved definitions.
+Use **Markers → Types** to add, remove, disable, reorder, or edit definitions. An internal field starts with a letter and can contain digits and underscores. References and **Boutlist** mappings use that key. Origin's internal field, name, input type, and style are fixed. Its order, Enabled setting, and Tip can be edited. Edit the **Origin** coordinate in the main table. The other markers use **Input type** to determine how Set and manual editing work. Retyping preserves old data and shows an empty cell when the stored value is incompatible with the new type. **Save settings** writes definitions to settings.ini. An opened annotation file uses its saved definitions. See [Video Ch. 6, Lesson 02 · 01:10](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=70s).
 
 **Add range** creates a numbered pair of **Frame** fields such as `analysis_start_frame_2` and `analysis_end_frame_2`. Enable both fields, keep their type as **Frame**, and set their values to include the interval. The unnumbered names form pair 1. Later pairs use a shared suffix `_N` with a decimal integer of at least 2 and no leading zero. The `start` or `end` part determines the fixed bracket. On the timeline, pair 2 displays `【2` and `2】`. There is no fixed limit on the number of pairs. Deleting one boundary removes both definitions. **Target only** and demonstration export's **From Start to End** include the union of the analysis intervals, including each endpoint and skipping gaps between intervals.
 
@@ -80,13 +80,13 @@ You can also enter characters and short labels such as `+`, `×`, `★`, `H`, or
 ### 15.3.2 Set the origin, a reference marker and its direction
 
 1. In **Edit → Markers**, set **Origin** at a stable point on the measurement plane. Enable **Axis** in **Display**. A point outside the measurement rectangle can still be (0, 0) on a valid projection branch.
-2. In **Types**, add a coordinate marker for the left end of a platform. Place and confirm it in a clear frame.
+2. In **Types**, add a coordinate marker for the left end of a platform. Place and confirm it in a clear frame. See [Video Ch. 6, Lesson 05 · 10:10](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=610s).
 3. Add a Direction field for the platform and pick from its left end (100, 200) to its right end (300, 200). This vector can serve as a bearing reference. Check `direction_status`. To orient the entire measurement system along the platform, place this vector in +X.
 4. Move **Origin**, observe the change in global coordinates, then undo. Pairwise distances in one frame should stay constant under the same calibration.
 
 ### 15.3.3 Measurements and typed markers
 
-Add a field in **Markers** → Types and choose a key, name and input type. Select its value cell and click **Set**. Each field stores one observation. Add separate fields for several measurements. Double-click the value cell to edit or clear it.
+Add a field in **Markers** → Types and choose a key, name and input type. Select its value cell and click **Set**. Each field stores one observation. Add separate fields for several measurements. Double-click the value cell to edit or clear it. See [Video Ch. 6, Lesson 03 · 04:46](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=286s).
 
 | Type | Input and result |
 | --- | --- |
@@ -134,7 +134,7 @@ bee_slip records event timing without requiring a persistent honeybee ID. Events
 ### 15.5.2 Configuring Types
 
 1. Click Types in **Edit** → **Events** to open the nonmodal type table.
-2. Use **Add** to create a definition and Delete to remove selected definitions; Up/Down moves selected definitions to change dropdown order. **Internal key** is a stable storage identifier: it must begin with a letter, contain only letters, digits, and underscores, and be unique.
+2. Use **Add** to create a definition and Delete to remove selected definitions; Up/Down moves selected definitions to change dropdown order. **Internal key** is a stable storage identifier: it must begin with a letter, contain only letters, digits, and underscores, and be unique. See [Video Ch. 6, Lesson 01 · 00:03](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=3s).
 3. Enabled controls whether new events of this type can be added and whether its HUD/strip is displayed; Name controls its label in the dropdown, event table, and HUD. Tip is an editable, INI-backed description shown on type choices and event cells, exactly as entered. Double-click Color to choose a color; the table stores a hexadecimal `#RRGGBB` code applied to the event table and strip.
 4. Band 0 hides this type's strip; 1, 2, and 3 use the three strip rows below the progress bar respectively. Hiding a strip does not delete events or disable HUD display. Priority controls overlap order: smaller integers draw on top, defaulting to the type's sequence number. Event strips use alpha 0.7.
 5. Valid changes immediately preview names, colors, and strips. Close accepts changes for the current run without writing to INI; **Cancel** or the window × discards changes since opening and restores the previous display. To retain changes for later runs, click **Save settings**, or save with Event types/All selected in **Display**'s save scope; after a successful save, **Cancel** discards only subsequent unsaved changes.
@@ -149,7 +149,7 @@ Changing names and colors does not change stored event identifiers or frame inte
 
 1. Select a type in the event type dropdown and clear any existing event selection.
 2. Navigate to the start frame and click **Start**; a new event is initially created with start=end and selected.
-3. Navigate to the end frame and click **End**; the event becomes an interval including both endpoints, and selection is cleared afterward.
+3. Navigate to the end frame and click **End**; the event becomes an interval including both endpoints, and selection is cleared afterward. See [Video Ch. 4, Lesson 33 · 1:45:20](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=6320s).
 4. Double-click the event in the table to navigate to its interval; play around it to verify the boundaries.
 
 With no event selected, clicking either Start or **End** creates a point event at the current frame. Single-frame events use start=end and share the interval structure, for example `{"type":"bee_slip","start":2301,"end":2301}`.
@@ -160,7 +160,7 @@ Click an event’s **Note** cell, then pick a box or coordinate marker in the im
 
 ### 15.6.2 Editing an Existing Event
 
-Click an event column to select it; clicking it again clears that selection without navigating. Ctrl/Shift support multiple selections. Change the type dropdown to update selected events, or navigate to a boundary frame and use Start/End. Use F2 to edit a table cell directly. With multiple events selected, boundary or type changes may affect all selected events; verify selection before proceeding.
+Click an event column to select it; clicking it again clears that selection without navigating. Ctrl/Shift support multiple selections. Change the type dropdown to update selected events, or navigate to a boundary frame and use Start/End. Use F2 to edit a table cell directly. With multiple events selected, boundary or type changes may affect all selected events; verify selection before proceeding. See [Video Ch. 6, Lesson 04 · 08:38](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=518s).
 
 Each event occupies one table column. Columns share a width; resizing any column resizes them all. events containing the current frame are bold. Selected cells have a yellow background and the selected event(s) are centered; moving the timeline does not recenter away from a selection. Esc or a click on a column/row header clears selection. Double-click to jump to the nearest frame within the interval. Selected events' timeline strips have a thin contrast outline. The horizontal scrollbar stays visible, and the mouse wheel scrolls horizontally. Type Priority determines strip layering. Delete removes selected event records, not trajectory boxes or the original video. Event edits record changed interval(s) in **History** → Frames and the new type or old → new type in Details; unchanged events are excluded from this summary.
 
@@ -170,7 +170,7 @@ Each event occupies one table column. Columns share a width; resizing any column
 
 ## 15.7 Matching BORIS events, pairing points and splitting intervals
 
-1. Open the video and any existing annotations and wait for indexing. Choose **Edit → Events → Event types → Import BORIS** or **File → Import**. Observation and conversion rows remain visible. BORIS enables observation and timing controls and disables SQLite conversion.
+1. Open the video and any existing annotations and wait for indexing. Choose **Edit → Events → Event types → Import BORIS** or **File → Import**. Observation and conversion rows remain visible. BORIS enables observation and timing controls and disables SQLite conversion. See [Video Ch. 6, Lesson 07 · 12:28](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=748s).
 2. Check the observation. Only a unique filename match is preselected. Verify the observation ID, video content and duration, especially for moved or renamed media.
 3. **Event time** subtracts the observation time offset and finds the nearest video timestamp. Choose **Frame index** only if every event has a reliable zero-based index for this exact video. Reviewer adds one. The preview counts source records that map to different frames under the two methods. Check known events. Importing again replaces the current reference.
 4. Click **Import reference**. Read-only columns R1, R2 and so on show original behavior names. Double-click to jump to a start frame. Saving leaves these references out. Open **Event types → Match BORIS**. Choose enabled target types per row. Add any required types in **Event types** first.

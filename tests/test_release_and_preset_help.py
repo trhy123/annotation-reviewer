@@ -40,19 +40,13 @@ class PresetHelpTests(unittest.TestCase):
 
 
 class ReleaseTests(unittest.TestCase):
-    def test_portable_readmes_link_to_downloads_and_bundled_documents(self):
+    def test_portable_documents_include_licenses_without_readmes(self):
         with tempfile.TemporaryDirectory() as folder:
             suite = Path(folder)
             builder.copy_suite_documents(suite)
-            for name in ('README.md', 'README_zh.md'):
-                text = (suite/name).read_text(encoding='utf-8')
-                self.assertNotIn('github', text.lower())
-                self.assertIn('https://annotation-reviewer.sourceforge.io/latest/', text)
-                self.assertIn('youtube.com/playlist?list=PLC6HEy3K8YdA', text)
-                self.assertIn('youtube.com/playlist?list=PLF9Sxh-xSPu4', text)
-                for link in re.findall(r'\]\(([^)]+)\)', text):
-                    if not link.startswith('https://'):
-                        self.assertTrue((suite/link).is_file(), link)
+            self.assertFalse(list(suite.glob('README*')))
+            for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'LICENSES/CC-BY-4.0.txt'):
+                self.assertEqual((suite/name).read_bytes(), (ROOT/name).read_bytes())
 
     def test_gui_bundles_its_platform_settings_template(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -4,7 +4,7 @@
 
 ## 9.1 Identifying instances and points
 
-Each row represents an instance in one frame. The ID links the individual across frames. Point names identify its landmarks, including those in two-point, chain and branching skeletons. Check the ID in **Current frame** before choosing a landmark in **Edit → Pose**.
+Each row represents an instance in one frame. The ID links the individual across frames. Point names identify its landmarks, including those in two-point, chain and branching skeletons. Check the ID in **Current frame** before choosing a landmark in **Edit → Pose**. See [Video Ch. 5, Lesson 01 · 00:04](https://www.youtube.com/watch?v=fH5uPhBIKCo&t=4s).
 
 ![Fig 9-1](../figures/Fig_9-1_pose.png)\
 *Fig 9-1 Two bees in one frame. Check the ID in the top right table and select a point in the lower right panel.*
@@ -15,7 +15,7 @@ Point names, connections and directions describe the skeleton. For model output,
 
 ## 9.2 Creating instances and copying points
 
-**Create a pose from scratch**　**Pause** the video and open **Edit** → **Box**. Enter one ID or clear the selection for an available ID. Open the **Auto** list beside **Change position** and choose **Add / copy pose**. The list returns to the previous transform. **Edit** → **Pose** → **Add / copy** opens the same dialog.
+**Create a pose from scratch**　**Pause** the video and open **Edit** → **Box**. Enter one ID or clear the selection for an available ID. Open the **Auto** list beside **Change position** and choose **Add / copy pose**. The list returns to the previous transform. **Edit** → **Pose** → **Add / copy** opens the same dialog. See [Video Ch. 5, Lesson 24 · 41:27](https://www.youtube.com/watch?v=fH5uPhBIKCo&t=2487s).
 
 1. Check the ID and frame and select **Empty pose**. Choose existing node names or enter unique comma-separated names such as `base,left_tip,right_tip,tail`. The order controls placement. Configure skeleton edges separately in the display style.
 2. If this instance has no row on the frame, draw a box and click **Apply**. Canceling the drawing discards the pending node set. An existing plain box accepts an empty set directly.
@@ -34,7 +34,7 @@ Point names, connections and directions describe the skeleton. For model output,
 | **Point only** | Correct the named node. An existing detection box stays fixed. An automatic box follows its chosen nodes |
 | **Box only** | **Edit** box geometry and keep all node coordinates |
 
-**Change position**　With Both, Auto and Move translate the nodes by the change in box center. Auto skips node updates for size-only inputs. **Scale with box** also scales each offset from the center by the width and height ratios. Increasing width from 100 to 150 moves a point 20 pixels right of center to 30 pixels right of center. Scaling requires a positive initial width and height. Unlock fixed nodes or choose **Box only**. Selecting a transform for a plain detection does not add points.
+**Change position**　With Both, Auto and Move translate the nodes by the change in box center. Auto skips node updates for size-only inputs. **Scale with box** also scales each offset from the center by the width and height ratios. Increasing width from 100 to 150 moves a point 20 pixels right of center to 30 pixels right of center. Scaling requires a positive initial width and height. Unlock fixed nodes or choose **Box only**. Selecting a transform for a plain detection does not add points. See [Video Ch. 5, Lesson 09 · 13:54](https://www.youtube.com/watch?v=fH5uPhBIKCo&t=834s).
 
 | Gesture | Expected change | If it fails |
 | --- | --- | --- |
@@ -49,7 +49,7 @@ Point names, connections and directions describe the skeleton. For model output,
 
 A and B share a header. Use **Target** for Box and pose, **Box only**, All keypoints or Selected keypoints. Missing only uses the nearest valid observations of each named point independently, including frames with complete boxes and partial poses. Point-only modes preserve existing detector boxes and can insert a point-only row in a gap. **Review** the counts before replacement. Manual A/B edits use the requested interval independently of automatic postprocessing duration limits.
 
-**Interpolate between** defaults to off in pose projects. When enabled, eligible gaps after an ID merge also use named point interpolation. **Review** the counts of manual and locked points before choosing which instance to keep.
+**Interpolate between** defaults to off in pose projects. When enabled, eligible gaps after an ID merge also use named point interpolation. **Review** the counts of manual and locked points before choosing which instance to keep. See [Video Ch. 5, Lesson 10 · 14:50](https://www.youtube.com/watch?v=fH5uPhBIKCo&t=890s).
 
 For endpoint and overwrite rules see [Editing boxes, IDs and frame ranges](08_Edit_Operations.md). For tracking several points with templates see [Tracking and correcting tracks](05_Tracking_Operations.md).
 
@@ -60,7 +60,7 @@ To correct only the head in frame 4, use frames 3 and 5 as endpoints. Select **P
 
 ## 9.5 Locating and checking pose flags
 
-Open **Edit → Pose** to see two bands below the timeline, aligned with Events. The first shows missing points, short axes and abrupt turns. The second shows multiple candidates, reselections and interpolation. Use the swatches in the list to identify flags. Selecting one type filters the bands and previous/next jumps together. Switching tabs hides these bands.
+Open **Edit → Pose** to see two bands below the timeline, aligned with Events. The first shows missing points, short axes and abrupt turns. The second shows multiple candidates, reselections and interpolation. Use the swatches in the list to identify flags. Selecting one type filters the bands and previous/next jumps together. Switching tabs hides these bands. See [Video Ch. 5, Lesson 21 · 31:37](https://www.youtube.com/watch?v=fH5uPhBIKCo&t=1897s).
 
 **Missing point** is a review flag from inference postprocessing. With `pose_checks` enabled, **Previous / Next** shows the number of matching frames before and after the current frame. **All pose flags** counts each frame once. Navigation finds detected instances with an unavailable node or a score below `POSE_MIN_SCORE`. A completely undetected instance has no row to flag. Hover over a node name to inspect its state and score. A row can carry both multiple-candidate and missing-point flags. SLP import and manual tracking alone do not run these checks.
 

@@ -4,7 +4,7 @@
 
 ## 16.1 用途与一行记录的范围
 
-Boutlist 是普通 CSV 表，每行组织一个需要审阅的 bout：视频、自动标注、手工轨迹及对齐/分析元数据。它便于逐条打开和回写简短信息，不保存全部逐帧框，也不替代标注 SQLite。
+Boutlist 是普通 CSV 表，每行组织一个需要审阅的 bout：视频、自动标注、手工轨迹及对齐/分析元数据。它便于逐条打开和回写简短信息，不保存全部逐帧框，也不替代标注 SQLite。参见[视频第 7 章第 01 讲 · 00:03](https://www.youtube.com/watch?v=uN2JQK7fQ0Y&t=3s)。
 
 从清单批量运行模型时，先核对选中行的视频、索引和区域路径。模型设置和执行进度见[第 3 章](03_Inference操作说明.md)。
 
@@ -13,7 +13,7 @@ Boutlist 是普通 CSV 表，每行组织一个需要审阅的 bout：视频、�
 ## 16.2 文件制作规程
 
 1. 使用支持 UTF-8 的表格工具或文本编辑器新建 CSV，第一行为列名。
-2. 每行填写 bout 标识及实际存在的视频路径；逐帧标注和人工文件没有时可以留空。
+2. 每行填写 bout 标识及实际存在的视频路径；逐帧标注和人工文件没有时可以留空。参见[视频第 7 章第 02 讲 · 00:37](https://www.youtube.com/watch?v=uN2JQK7fQ0Y&t=37s)。
 3. 已知的 <span title="开始">**Start**</span>、<span title="终点">**End**</span>、<span title="捕获帧">**Capture**</span> 和人工对齐信息按对应列填写。
 4. 含逗号、引号或换行的文本使用标准 CSV 引号规则；不要手工按逗号切割记录。
 5. 保存后，在 <span title="显示设置">**Display**</span> → <span title="Boutlist 字段">**Boutlist fields**</span> 配置列名映射，再 <span title="打开 Boutlist">**Open Boutlist**</span>。
@@ -33,7 +33,7 @@ trial02,E:/videos/clip02.MP4,,1,950,930
 
 ## 16.3 Boutlist 字段映射设置
 
-<span title="显示设置">**Display**</span> → <span title="Boutlist 字段">**Boutlist fields**</span> 仅保留两个编辑入口、启用数量摘要及公共控件。<span title="编辑同步字段">**Edit sync fields**</span> 打开较窄的纵向滚动表格，四列为内部字段、启用/同步、<span title="列名及说明">**Boutlist Tip**</span>；<span title="编辑核验内容">**Edit review fields**</span> 打开较宽的核验定义表。<span title="每次保存前核验审阅状态">**Verify review status before saving**</span> 总开关仍在主界面。
+<span title="显示设置">**Display**</span> → <span title="Boutlist 字段">**Boutlist fields**</span> 仅保留两个编辑入口、启用数量摘要及公共控件。<span title="编辑同步字段">**Edit sync fields**</span> 打开较窄的纵向滚动表格，四列为内部字段、启用/同步、<span title="列名及说明">**Boutlist Tip**</span>；<span title="编辑核验内容">**Edit review fields**</span> 打开较宽的核验定义表。<span title="每次保存前核验审阅状态">**Verify review status before saving**</span> 总开关仍在主界面。参见[视频第 7 章第 04 讲 · 04:32](https://www.youtube.com/watch?v=uN2JQK7fQ0Y&t=272s)。
 
 - 按列名精确匹配，包括大小写；输入值两端空白会被去除。
 - 取消“<span title="启用/同步">**Enabled/Sync**</span>”或删除行，可停用该字段的读取和回写，不删除 CSV 已有列或数值。停用会保留列名及说明；启用行必须填写列名，否则保存时提示修正。
@@ -161,7 +161,7 @@ Boutlist 配置并提供有效完整 `scale_calibration` 时，可以与标注�
 1. 开启 <span title="编辑">**Edit**</span>，并单击要作为来源的单元格。
 2. 将指针移到该单元格内，在右下角显示的控制点上按住左键。
 3. 沿同一列上下拖动，或沿同一行左右拖动，核对预览框覆盖的目标单元格。
-4. 松开后选择 <span title="复制填充">**Copy fill**</span> 或 <span title="填入序列">**Fill series**</span>；不选择则不执行填充。
+4. 松开后选择 <span title="复制填充">**Copy fill**</span> 或 <span title="填入序列">**Fill series**</span>；不选择则不执行填充。参见[视频第 7 章第 03 讲 · 03:16](https://www.youtube.com/watch?v=uN2JQK7fQ0Y&t=196s)。
 5. 检查填充内容。整次填充立即保存，并可用一次 ↶ 撤销或一次 ↷ 重做。
 
 <span title="复制填充">**Copy fill**</span> 将来源单元格的原始文本复制到目标格，包括前导零、浮点格式、路径和 JSON 字符串。<span title="填入序列">**Fill series**</span> 对普通数字按步长 1 生成序列：向下或向右递增，向上或向左递减，保留来源的前导零宽度和小数位数。其他文本按复制处理，不推断日期、文件名编号或公式规律。
@@ -206,7 +206,7 @@ Boutlist 配置并提供有效完整 `scale_calibration` 时，可以与标注�
 
 ## 16.9 核验队列与定位
 
-<span title="核验列表">**Review queue**</span> 在窗口右侧显示待核验的帧段。拖动面板边缘可调整宽度，也可将面板浮动或关闭。选择 <span title="打开 Boutlist">**Open Boutlist**</span> 旁的菜单，单击 <span title="打开核验队列">**Open Review queue**</span>。
+<span title="核验列表">**Review queue**</span> 在窗口右侧显示待核验的帧段。拖动面板边缘可调整宽度，也可将面板浮动或关闭。选择 <span title="打开 Boutlist">**Open Boutlist**</span> 旁的菜单，单击 <span title="打开核验队列">**Open Review queue**</span>。参见[视频第 7 章第 05 讲 · 05:27](https://www.youtube.com/watch?v=uN2JQK7fQ0Y&t=327s)。
 
 顶部表格列出 <span title="片段 ID、帧数、类型、原因、状态、阶段、ID 列表、标注文件、视频文件">**Bout ID、Frames、Kind、Reason、Status、Phase、IDs、Annotation file、Video file**</span>。已打开的条目与 Select Bout 一样整行呈浅黄色。单击只选中行，双击才加载文件、跳到起始帧、选中相关 ID、设置 <span title="范围">**Range**</span>，并关闭 <span title="全部 ID">**All IDs**</span>／<span title="全部帧">**All frames**</span>。窄窗口中可横向滚动或悬停查看完整内容。表格下方显示已打开条目的详情，可拖动分隔线调整高度。
 
@@ -226,7 +226,7 @@ Boutlist 配置并提供有效完整 `scale_calibration` 时，可以与标注�
 
 <span title="显示设置">**Display**</span> → <span title="其他">**Others**</span> 的 <span title="保存">**Save**</span> 行中的 <span title="核验">**Verify**</span> 按钮，以及 <span title="保存">**Save**</span> / <span title="另存为">**Save as**</span> 前的核验窗口，用于记录当前 bout 的人工核验结果。下拉框的 <span title="未核验">**Not reviewed**</span> 保存为空；`1` 表示通过，`0` 表示待处理，二者都表示已经检查。文本框可自由填写。复选框只有勾选／未勾选两态，不能区分“<span title="未核验">**Not reviewed**</span>”和“未通过”，因此需要空白状态的项目应使用下拉框。
 
-在核验窗口中按 <span title="确认核验">**Confirm review**</span>，答案立即写入当前 Boutlist 行。保存前弹出的核验窗口在结果文件保存成功后登记答案。可编辑的字段需启用 <span title="同步">**Sync**</span> 并映射到已有列。<span title="跳过核验">**Skip review**</span> 继续保存，<span title="后退">**Back**</span> 取消保存。核验答案保存在 Boutlist 对应行，核验队列状态保存在队列 CSV。
+在核验窗口中按 <span title="确认核验">**Confirm review**</span>，答案立即写入当前 Boutlist 行。保存前弹出的核验窗口在结果文件保存成功后登记答案。可编辑的字段需启用 <span title="同步">**Sync**</span> 并映射到已有列。<span title="跳过核验">**Skip review**</span> 继续保存，<span title="后退">**Back**</span> 取消保存。核验答案保存在 Boutlist 对应行，核验队列状态保存在队列 CSV。参见[视频第 4 章第 32 讲 · 1:31:00](https://www.youtube.com/watch?v=okAY-_67r7o&t=5460s)。
 
 <span title="显示设置">**Display**</span> → <span title="Boutlist 字段">**Boutlist fields**</span> 的 <span title="每次保存前核验审阅状态">**Verify review status before saving**</span> 控制每次 <span title="保存">**Save**</span>／<span title="另存为">**Save as**</span> 是否弹出一次核验窗口。关闭文件时选择保存，仍使用同一流程。关闭总开关不改写已有核验状态，仍可通过 <span title="核验">**Verify**</span> 按钮手动打开窗口。
 

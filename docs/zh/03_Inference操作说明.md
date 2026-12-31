@@ -12,7 +12,7 @@
 
 - <span title="控制">**Control**</span>：输出目录、模式、<span title="设置">**Settings**</span>、<span title="批量">**Batch**</span>、<span title="选择 Raw">**Choose raw**</span>、<span title="开始">**Start**</span>/<span title="暂停">**Pause**</span>/<span title="停止">**Stop**</span>、<span title="加载">**Load**</span>、进度，以及设备、half、批大小、管线、等待时间、<span title="工作进程">**Workers**</span> 和 <span title="跟随进度">**Follow progress**</span>。
 - <span title="模型">**Model**</span>：包含模型信息和 YOLO 参数。<span title="模型">**Model**</span> 下方显示模型家族、训练尺寸及 <span title="训练信息">**Training info**</span> 按钮。读取在独立进程中完成，不进行推理。只加载可信且受支持的模型。YOLO 常用 .pt，SLEAP 可用兼容的 .ckpt 或 .arpose。默认发行版不含 TensorRT，使用 .engine 需要匹配的运行环境。
-- **导入 SLEAP 模型**。在「<span title="浏览">**Browse**</span> → <span title="SLEAP 模型目录">**SLEAP model folder**</span>」选择两个阶段的上级目录，或用「<span title="选择推理模型">**Choose inference model**</span>」打开任一阶段的 `training_config.yaml`，也可用「<span title="SLEAP 双阶段权重">**SLEAP checkpoints**</span>」选择权重。同一目录下的 `centroid` 和 `centered_instance` 两个子目录中都有 `best.ckpt` 时，任选一个就能自动配对。其他同名权重也适用。无法自动配对时，按提示选择第二个文件。指定新的 `.arpose` 文件名后，程序会核对 U-Net 阶段、骨架和锚点，打包成功后自动选用。目录和配置文件入口优先选择 `best.ckpt`，没有时要求每阶段只有一份权重。
+- **导入 SLEAP 模型**。在「<span title="浏览">**Browse**</span> → <span title="SLEAP 模型目录">**SLEAP model folder**</span>」选择两个阶段的上级目录，或用「<span title="选择推理模型">**Choose inference model**</span>」打开任一阶段的 `training_config.yaml`，也可用「<span title="SLEAP 双阶段权重">**SLEAP checkpoints**</span>」选择权重。同一目录下的 `centroid` 和 `centered_instance` 两个子目录中都有 `best.ckpt` 时，任选一个就能自动配对。其他同名权重也适用。无法自动配对时，按提示选择第二个文件。指定新的 `.arpose` 文件名后，程序会核对 U-Net 阶段、骨架和锚点，打包成功后自动选用。目录和配置文件入口优先选择 `best.ckpt`，没有时要求每阶段只有一份权重。参见[视频第 5 章第 03 讲 · 02:33](https://www.youtube.com/watch?v=ZQCNVSDP_LE&t=153s)。
 
 切换模型后重新读取元数据，读取进程仅使用 CPU，不占用正式推理的 CUDA 设备。读取失败或超过 45 秒时显示不可用，悬停查看原因；重新选择模型可重试。模型切换后的旧读取结果不覆盖新选择。
 
@@ -88,7 +88,7 @@ Raw 是 YOLO/tracker 已输出的检测，保存在自定义后处理之前；�
 
 <span title="推理">**Inference**</span> 中的 <span title="置信度下限">**Conf floor**</span> 是保留候选框的低阈值；<span title="主置信度">**Conf main**</span> 是正常匹配及创建身份的高阈值。在 <span title="后处理设置">**Postprocess settings**</span> 表格中开启 <span title="双置信度">**Dual confidence**</span> 后，高低阈值之间的观测只辅助已确认身份；关闭时 <span title="主置信度">**Conf main**</span> 灰显，按 <span title="置信度下限">**Conf floor**</span> 单阈值处理。
 
-主检测先完成所有关联，再用低置信观测补充仍未匹配的身份。当前实现要求 raw ID 相同、类别一致、距离和尺寸合理、无明显邻蜂或重复检测竞争。低置信框不创建新 ID；它们是真实观测，不是插值，保留观测坐标和原置信度。诊断路径显示 `low_conf_support`。允许补充短缺口仍受 <span title="缺口恢复">**Gap recovery**</span> 控制；回填估计位置另外受插值开关控制。
+主检测先完成所有关联，再用低置信观测补充仍未匹配的身份。当前实现要求 raw ID 相同、类别一致、距离和尺寸合理、无明显邻蜂或重复检测竞争。低置信框不创建新 ID；它们是真实观测，不是插值，保留观测坐标和原置信度。诊断路径显示 `low_conf_support`。允许补充短缺口仍受 <span title="缺口恢复">**Gap recovery**</span> 控制；回填估计位置另外受插值开关控制。参见[视频第 7 章第 12 讲 · 17:09](https://www.youtube.com/watch?v=uN2JQK7fQ0Y&t=1029s)。
 
 <span title="低置信度最长支持秒数">**Low Conf Max Seconds**</span> 限制自最后一次主检测之后，连续仅靠低置信观测支撑身份的时长，默认 1 秒。超过后停止低置信延续，不无限拖住旧 ID；出现主检测后重新计时。这是保守试验起点，不是已验证的最优阈值。已有的 <span title="低置信度提示">**Low Conf Hints**</span> 只是重连评分线索，不能替代 <span title="双置信度">**Dual confidence**</span>。
 
@@ -96,7 +96,7 @@ Raw 是 YOLO/tracker 已输出的检测，保存在自定义后处理之前；�
 
 ## 3.6 类别、模型映射与 ID 列表分组
 
-类别配置在程序启动时读取，也可在 <span title="显示设置">**Display**</span> → <span title="其他">**Others**</span> → <span title="类别">**Classes**</span> 中 <span title="编辑">**Edit**</span>、<span title="添加">**Add**</span> / <span title="移除">**Remove**</span> 后 <span title="应用">**Apply**</span>，立即保存并更新类别控件。直接修改 settings.ini 后重新启动程序。已保存项目中的类别不会因配置变化自动改写。打开 CSV／SQLite 时会比较文件类别，并询问是否补充当前缺少的类别。详见 [类别与界面语言](20_设置与性能说明.md#2051-类别语言与界面)。
+类别配置在程序启动时读取，也可在 <span title="显示设置">**Display**</span> → <span title="其他">**Others**</span> → <span title="类别">**Classes**</span> 中 <span title="编辑">**Edit**</span>、<span title="添加">**Add**</span> / <span title="移除">**Remove**</span> 后 <span title="应用">**Apply**</span>，立即保存并更新类别控件。直接修改 settings.ini 后重新启动程序。已保存项目中的类别不会因配置变化自动改写。打开 CSV／SQLite 时会比较文件类别，并询问是否补充当前缺少的类别。详见 [类别与界面语言](20_设置与性能说明.md#2051-类别语言与界面)。参见[视频第 4 章第 01 讲 · 00:03](https://www.youtube.com/watch?v=okAY-_67r7o&t=3s)。
 
 ```ini
 [classes]
@@ -119,7 +119,7 @@ id_groups 的数字键决定自上而下的分组顺序，每行可用逗号列�
 
 ## 3.7 单视频操作流程
 
-1. 在 <span title="推理">**Inference**</span> 选择模型，查看 <span title="训练信息">**Training info**</span> 和类别；确认 <span title="置信度下限">**Conf floor**</span>、<span title="主置信度">**Conf main**</span>、IoU、<span title="输入尺寸">**Image size**</span>、<span title="最大检测数">**Max detections**</span>、<span title="增强">**Augment**</span> 与 NMS。
+1. 在 <span title="推理">**Inference**</span> 选择模型，查看 <span title="训练信息">**Training info**</span> 和类别；确认 <span title="置信度下限">**Conf floor**</span>、<span title="主置信度">**Conf main**</span>、IoU、<span title="输入尺寸">**Image size**</span>、<span title="最大检测数">**Max detections**</span>、<span title="增强">**Augment**</span> 与 NMS。参见[视频第 4 章第 02 讲 · 01:20](https://www.youtube.com/watch?v=okAY-_67r7o&t=80s)。
 2. 在 <span title="控制">**Control**</span> 选择设备、half、批大小、管线和输出目录。
 3. 先用短视频或一次试运行核对目标尺度、类别、候选数量及实际设备状态。
 4. 选择 <span title="仅 Raw">**Raw only**</span> 或 <span title="Raw + 后处理">**Raw + Postprocess**</span> 后 <span title="开始">**Start**</span>；需要暂缓时 <span title="暂停">**Pause**</span>，终止时 <span title="停止">**Stop**</span>。
@@ -153,7 +153,7 @@ GPU 是否实际使用，以 worker 的设备探测与运行信息为准。half�
 
 ## 3.8 批量
 
-在 <span title="选择 Bout">**Select bout**</span> 选中多行，未选行时使用全部。<span title="建立索引">**Build indexes**</span> 可单独写入指定缓存目录，也可勾选「<span title="各视频同目录">**Beside each video**</span>」。成功后回填 `pts_index_file`。<span title="批量推理">**Batch inference**</span> 将视频加入队列，推理加后处理成功后回填 `annotation_file`。要把 SQLite 直接放在视频旁，勾选 <span title="输出到视频旁">**Output beside video**</span>。
+在 <span title="选择 Bout">**Select bout**</span> 选中多行，未选行时使用全部。<span title="建立索引">**Build indexes**</span> 可单独写入指定缓存目录，也可勾选「<span title="各视频同目录">**Beside each video**</span>」。成功后回填 `pts_index_file`。<span title="批量推理">**Batch inference**</span> 将视频加入队列，推理加后处理成功后回填 `annotation_file`。要把 SQLite 直接放在视频旁，勾选 <span title="输出到视频旁">**Output beside video**</span>。参见[视频第 7 章第 10 讲 · 12:05](https://www.youtube.com/watch?v=uN2JQK7fQ0Y&t=725s)。
 
 <span title="路径清单">**Path list**</span> 可导入 UTF-8 文本，每行一个视频，支持相对清单目录的路径。<span title="按视频自动匹配">**Auto per video**</span> 优先使用该行的 `roi_file`，否则读取当前视频配置，其他视频查同名 `.roi.json` 和指纹历史。没有配置时使用全图。明确指定的文件匹配失败时，该任务报错。批量表中的正号和负号分别统计启用的两类图形，悬停可查看清单中的 ROI 路径。选中清单路径单元格后点击 <span title="定位">**Locate**</span> 可打开文件位置。多路径用分号分隔。
 
@@ -171,7 +171,7 @@ GPU 是否实际使用，以 worker 的设备探测与运行信息为准。half�
 
 ## 3.9 结果解释
 
-稳定 ID 是后处理关联结果，raw ID 是上游跟踪身份。数值相等不能保证两个不同试验里的 ID 对应同一目标。观测位置、短期 hold、回填插值和人工修改应按来源字段区分，不能只看框是否平滑。完整后处理参数保存在配置快照中，便于相同输入下复核。
+稳定 ID 是后处理关联结果，raw ID 是上游跟踪身份。数值相等不能保证两个不同试验里的 ID 对应同一目标。观测位置、短期 hold、回填插值和人工修改应按来源字段区分，不能只看框是否平滑。完整后处理参数保存在配置快照中，便于相同输入下复核。参见[视频第 4 章第 26 讲 · 43:09](https://www.youtube.com/watch?v=okAY-_67r7o&t=2589s)。
 
 ## 3.10 控制参数逐项解释
 
@@ -190,7 +190,7 @@ GPU 是否实际使用，以 worker 的设备探测与运行信息为准。half�
 
 ## 3.11 开始、暂停、停止与批量选择
 
-<span title="开始">**Start**</span> 启动当前设置对应的任务；<span title="暂停">**Pause**</span> 暂停活动任务，保留其进程和资源；<span title="停止">**Stop**</span> 终止当前运行。停止后再次启动通常建立新运行，不等于在原缓存尾端无条件续写。
+<span title="开始">**Start**</span> 启动当前设置对应的任务；<span title="暂停">**Pause**</span> 暂停活动任务，保留其进程和资源；<span title="停止">**Stop**</span> 终止当前运行。停止后再次启动通常建立新运行，不等于在原缓存尾端无条件续写。参见[视频第 7 章第 11 讲 · 13:00](https://www.youtube.com/watch?v=uN2JQK7fQ0Y&t=780s)。
 
 批量窗口选中项目后，<span title="开始">**Start**</span>/<span title="暂停">**Pause**</span>/<span title="停止">**Stop**</span> 优先作用于所选项目；无选择时按全队列执行。<span title="开始">**Start**</span> 可把所选待运行任务排到前面，<span title="延迟">**Delay**</span> 将所选待运行项排到后面。移除正在运行的项会先停止，移除队列条目不删除磁盘输出。
 
@@ -219,7 +219,7 @@ Reviewer inference --video "a.mp4" --video "b.mp4" --report "batch.json"
 Reviewer inference --input-list "videos.txt" --device cpu --mode raw-only --report "batch.json"
 ```
 
-命令行读取当前 `settings.ini` 中的类别映射。换模型时，先将模型的类别编号与名称逐项对照，再用一两张图试运行。退出码为 `0` 表示任务完成。即使框的位置正确，类别表不匹配仍会把同一编号解释成另一种动物。
+命令行读取当前 `settings.ini` 中的类别映射。换模型时，先将模型的类别编号与名称逐项对照，再用一两张图试运行。退出码为 `0` 表示任务完成。即使框的位置正确，类别表不匹配仍会把同一编号解释成另一种动物。参见[视频第 7 章第 15 讲 · 21:25](https://www.youtube.com/watch?v=uN2JQK7fQ0Y&t=1285s)。
 
 ![Fig 3-2](../figures/Fig_3-2_inference-class-order.png)\
 *Fig 3-2 核对检测模型的类别顺序。本例中 0 对应蜜蜂，1 对应胡蜂。*

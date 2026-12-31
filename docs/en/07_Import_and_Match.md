@@ -16,7 +16,7 @@ Open the corresponding video. In **File → Import → Select**, choose the sour
 
 ### 7.1.1 SLEAP projects and pose tables
 
-For pose conversion choose an unused SQLite path. The current project displays a read-only overlay. To edit, open that database as an annotation. Closing the import leaves both files intact. Select inference weights in **Inference → Model**.
+For pose conversion choose an unused SQLite path. The current project displays a read-only overlay. To edit, open that database as an annotation. Closing the import leaves both files intact. Select inference weights in **Inference → Model**. See [Video Ch. 5, Lesson 26 · 44:25](https://www.youtube.com/watch?v=fH5uPhBIKCo&t=2665s).
 
 In a single-video project, choose a recognizable action and compare each named point with the corresponding body part. Step through adjacent frames to check track identities. Row order alone cannot identify an untracked instance. Open the converted database under **File → Annotation** and follow [Chapter 9](09_Pose_Operations.md) to review missing points and identities.
 
@@ -69,7 +69,7 @@ Configure **Boutlist** column mappings before opening a record. The program can 
 ### 7.3.2 Importing separately
 
 1. Open the corresponding video and automatic annotations.
-2. Open the `.trk` or manual trajectory CSV.
+2. Open the `.trk` or manual trajectory CSV. See [Video Ch. 4, Lesson 22 · 39:34](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=2374s).
 3. Check manual frame-axis parameters and scaling information in the timing dialog.
 4. After import, check manual trajectory names, classes, ranges, and initial positions.
 5. Complete alignment before computing Match; increasing match tolerance is not a substitute for alignment.
@@ -106,7 +106,7 @@ When using the default reference, changing **Capture** adjusts a set Tracker cal
 ### 7.4.2 Recommended procedure
 
 1. Find a reference event identifiable in both video and manual trajectory, and enter its corresponding frames on both axes.
-2. Check FPS, reversed, and the Tracker range.
+2. Check FPS, reversed, and the Tracker range. See [Video Ch. 4, Lesson 24 · 42:21](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=2541s).
 3. Use **Auto set offset** when rereading/recalculation is needed, paying attention to its confirmation prompt.
 4. Check synchronization of manual points with the target at the start, middle, and end of the video.
 5. For a uniform shift only, change **Frame offset** or x/y offset and run Preview points.
@@ -190,7 +190,7 @@ When the entire selected range is ignored, the button reads Restore; clicking re
 | **Mix** | Use the arithmetic midpoint of the automatic center and manual point |
 | **Manual** | Use the aligned manual point center |
 
-For an automatic center (100, 80) and manual point (110, 86), these give (100, 80), (105, 83), and (110, 86), respectively. **Mix** is an explicit compromise rule; it does not automatically switch to Detected merely because the manual point lies inside the automatic box. Nor is it an optimal smoothing fit of the entire trajectory.
+For an automatic center (100, 80) and manual point (110, 86), these give (100, 80), (105, 83), and (110, 86), respectively. **Mix** is an explicit compromise rule; it does not automatically switch to Detected merely because the manual point lies inside the automatic box. Nor is it an optimal smoothing fit of the entire trajectory. See [Video Ch. 4, Lesson 25 · 45:09](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=2709s).
 
 When a valid automatic source exists, its box dimensions are retained. Manual-only positions require dimension fallback, first using nearby final boxes, then class statistics or default dimensions. Such dimensions are not measurements from that frame's image.
 
@@ -214,7 +214,7 @@ If one source occurs every few frames and positions differ greatly, short transi
 
 ## 7.10 Checking the Binding table and timeline
 
-After running **Match**, open **Manual traj** at the upper right and **Match → Binding** below. Select one manual track and review its candidates by interval. Both pairs of figures show the same interval before and after binding.
+After running **Match**, open **Manual traj** at the upper right and **Match → Binding** below. Select one manual track and review its candidates by interval. Both pairs of figures show the same interval before and after binding. See [Video Ch. 4, Lesson 23 · 40:53](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=2453s).
 
 **Locate the candidate interval**
 
@@ -253,7 +253,7 @@ Dark green on the review band marks a later modification. Red marks a stale resu
 2. Resolve pending candidates, conflicts, missing segments, and clearly abnormal geometry.
 3. Inspect blocking issues listed by review diagnostics and navigate to resolve them.
 4. Execute Finalize; it records that review of this trajectory is complete without writing directly to disk.
-5. Play through key intervals, then **Save as**.
+5. Play through key intervals, then **Save as**. See [Video Ch. 4, Lesson 31 · 1:37:08](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=5828s).
 
 Use Reopen to continue modifying a finalized trajectory. Alignment is shared by all manual trajectories; reopen every finalized manual trajectory before changing alignment. Binding provenance and review states in saved results support later checks; do not hide conflicts by deleting metadata.
 

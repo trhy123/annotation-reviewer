@@ -12,7 +12,7 @@ Inference has two subtabs:
 
 - **Control**: **Output directory**, mode, **Settings**, **Batch**, **Choose raw**, Start/**Pause**/Stop, **Load**, progress, device, half, batch size, pipeline, wait time, Workers, and **Follow progress**.
 - **Model**: Contains model information and YOLO parameters. Below Model are the model family, training size, and **Training info** button. Reading occurs in a separate process without inference. Only open trusted, supported models. Common choices include YOLO .pt files and compatible SLEAP .ckpt or .arpose files. Default builds exclude TensorRT. An .engine file requires a matching runtime.
-- **Import a SLEAP model**. Under **Browse**, choose the parent folder of the two stages, open a stage’s `training_config.yaml` with **Choose inference model**, or choose **SLEAP checkpoints**. If the sibling folders `centroid` and `centered_instance` contain checkpoints with the same filename (for example `best.ckpt`), selecting either file picks up both stages. Otherwise choose the second file when prompted. Save to a new `.arpose` file. The worker checks the U-Net stages, skeletons and anchors, then selects the package automatically. Folder and YAML import prefer `best.ckpt`, otherwise each stage must have exactly one checkpoint.
+- **Import a SLEAP model**. Under **Browse**, choose the parent folder of the two stages, open a stage’s `training_config.yaml` with **Choose inference model**, or choose **SLEAP checkpoints**. If the sibling folders `centroid` and `centered_instance` contain checkpoints with the same filename (for example `best.ckpt`), selecting either file picks up both stages. Otherwise choose the second file when prompted. Save to a new `.arpose` file. The worker checks the U-Net stages, skeletons and anchors, then selects the package automatically. Folder and YAML import prefer `best.ckpt`, otherwise each stage must have exactly one checkpoint. See [Video Ch. 5, Lesson 03 · 02:56](https://www.youtube.com/watch?v=fH5uPhBIKCo&t=176s).
 
 Metadata is reread after switching models. The reader process uses only CPU and does not occupy the CUDA device used for actual inference. Reading failures or timeouts exceeding 45 seconds show unavailable; hover to see the reason and reselect the model to retry. Older read results do not overwrite a new model selection.
 
@@ -88,7 +88,7 @@ After inference completes, an empty review session may load results automaticall
 
 **Conf floor** in **Inference** is the low threshold for retaining candidate boxes; **Conf main** is the high threshold for normal matching and identity creation. With **Dual confidence** enabled in the **Postprocess settings** table, observations between the low and high thresholds only support confirmed identities; when disabled, **Conf main** is unavailable and processing uses the single **Conf floor** threshold.
 
-Main detections complete all associations first, then low-confidence observations supplement identities that remain unmatched. The current implementation requires the same raw ID, matching class, reasonable distance and dimensions, and no clear competition from neighboring bees or duplicate detections. Low-confidence boxes do not create new IDs; they are real observations rather than interpolation and retain observed coordinates and original confidence. The diagnostic path shows `low_conf_support`. Filling short gaps remains controlled by **Gap recovery**; backfilling estimated positions is separately controlled by interpolation switches.
+Main detections complete all associations first, then low-confidence observations supplement identities that remain unmatched. The current implementation requires the same raw ID, matching class, reasonable distance and dimensions, and no clear competition from neighboring bees or duplicate detections. Low-confidence boxes do not create new IDs; they are real observations rather than interpolation and retain observed coordinates and original confidence. The diagnostic path shows `low_conf_support`. Filling short gaps remains controlled by **Gap recovery**; backfilling estimated positions is separately controlled by interpolation switches. See [Video Ch. 7, Lesson 12 · 19:36](https://www.youtube.com/watch?v=GOuwlBghwIk&t=1176s).
 
 **Low Conf Max Seconds** limits how long an identity can continue using only low-confidence observations after the last main detection, defaulting to 1 second. Beyond this limit, low-confidence continuation stops rather than indefinitely retaining an old ID; a main detection resets the timer. This is a conservative trial starting point, not a validated optimal threshold. Existing **Low Conf Hints** are only reconnection scoring hints and cannot replace Dual confidence.
 
@@ -96,7 +96,7 @@ Main detections complete all associations first, then low-confidence observation
 
 ## 3.6 Classes, Model Mapping, and IDs Groups
 
-Class configuration is read at application startup. It can also be changed through **Edit** and Add / Remove in **Display** → Others → **Classes**, followed by Apply to save immediately and update class controls. Restart after editing settings.ini directly. Classes in saved projects are not automatically rewritten by configuration changes. Opening CSV / SQLite compares file classes and asks whether to add classes currently missing. See [Classes and Interface Language](20_Settings_and_Performance.md#2051-classes-language-and-interface).
+Class configuration is read at application startup. It can also be changed through **Edit** and Add / Remove in **Display** → Others → **Classes**, followed by Apply to save immediately and update class controls. Restart after editing settings.ini directly. Classes in saved projects are not automatically rewritten by configuration changes. Opening CSV / SQLite compares file classes and asks whether to add classes currently missing. See [Classes and Interface Language](20_Settings_and_Performance.md#2051-classes-language-and-interface). See [Video Ch. 4, Lesson 01 · 00:04](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=4s).
 
 ```ini
 [classes]
@@ -119,7 +119,7 @@ Postprocessing replay uses the class mapping and species-role numbers recorded i
 
 ## 3.7 Single-Video Procedure
 
-1. Select a model in **Inference**, inspect **Training info** and classes, and confirm **Conf floor**, **Conf main**, IoU, **Image size**, **Max detections**, Augment, and NMS.
+1. Select a model in **Inference**, inspect **Training info** and classes, and confirm **Conf floor**, **Conf main**, IoU, **Image size**, **Max detections**, Augment, and NMS. See [Video Ch. 4, Lesson 02 · 01:22](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=82s).
 2. Select the device, half, batch size, pipeline, and output directory in **Control**.
 3. First use a short video or trial run to check target scale, classes, candidate count, and actual device status.
 4. Select **Raw only** or **Raw + Postprocess** and click **Start**; use **Pause** to suspend and Stop to terminate.
@@ -153,7 +153,7 @@ For a missed bee, enter its ID and use **Edit** → **Pose** → **Add / copy**.
 
 ## 3.8 Batch
 
-In **Select bout**, select rows or leave all unselected to queue every video. **Build indexes** writes to a cache directory or beside each video and fills `pts_index_file`. **Batch inference** adds the videos to the queue and writes successful postprocessed results to `annotation_file`. Choose **Output beside video** to save the SQLite files directly beside the videos.
+In **Select bout**, select rows or leave all unselected to queue every video. **Build indexes** writes to a cache directory or beside each video and fills `pts_index_file`. **Batch inference** adds the videos to the queue and writes successful postprocessed results to `annotation_file`. Choose **Output beside video** to save the SQLite files directly beside the videos. See [Video Ch. 7, Lesson 10 · 13:44](https://www.youtube.com/watch?v=GOuwlBghwIk&t=824s).
 
 **Path list** reads UTF-8 text with one path per line. Relative paths resolve against the list's folder. **Auto per video** first uses the bout's `roi_file`, then the open video's settings or, for other videos, a matching `.roi.json` or fingerprint history. Videos without a region use the full frame. An explicit file that cannot be matched fails that job. The batch table counts active included and excluded shapes. Hover to see the bout's ROI file. In **Select bout**, **Locate** reveals a selected cell's paths, separated by semicolons.
 
@@ -171,7 +171,7 @@ Concurrency adds video memory, memory, and disk requirements; validate with a fe
 
 ## 3.9 Interpreting Results
 
-Stable IDs are postprocessing association results; raw IDs are upstream tracking identities. Equal values do not guarantee that IDs in different trials refer to the same target. Distinguish observed positions, short-term holds, backfilled interpolation, and manual changes through source fields rather than box smoothness alone. Complete postprocessing parameters are saved in configuration snapshots for checking with identical input.
+Stable IDs are postprocessing association results; raw IDs are upstream tracking identities. Equal values do not guarantee that IDs in different trials refer to the same target. Distinguish observed positions, short-term holds, backfilled interpolation, and manual changes through source fields rather than box smoothness alone. Complete postprocessing parameters are saved in configuration snapshots for checking with identical input. See [Video Ch. 4, Lesson 26 · 48:18](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=2898s).
 
 ## 3.10 Control Parameters Explained
 
@@ -190,7 +190,7 @@ The number of concurrent Batch tasks differs from Workers/**Batch size** within 
 
 ## 3.11 Start, Pause, Stop, and Batch Selection
 
-Start launches a task with the current settings; **Pause** suspends the active task while retaining its process and resources; Stop terminates the current run. Starting again after stopping generally creates a new run rather than unconditionally appending to the original cache tail.
+Start launches a task with the current settings; **Pause** suspends the active task while retaining its process and resources; Stop terminates the current run. Starting again after stopping generally creates a new run rather than unconditionally appending to the original cache tail. See [Video Ch. 7, Lesson 11 · 14:49](https://www.youtube.com/watch?v=GOuwlBghwIk&t=889s).
 
 In the batch window, Start/**Pause**/Stop prioritizes selected items; without a selection, it applies to the entire queue. Start can move selected pending tasks toward the front, while Delay moves them toward the back. Removing a running item stops it first; removing a queue entry does not delete disk output.
 
@@ -219,7 +219,7 @@ Reviewer inference --video "a.mp4" --video "b.mp4" --report "batch.json"
 Reviewer inference --input-list "videos.txt" --device cpu --mode raw-only --report "batch.json"
 ```
 
-The command reads the class mapping from the active `settings.ini`. When switching models, check each numeric class against its name and run one or two test images. Exit code `0` confirms completion. A mismatched class table can still label a correctly located animal as a different species.
+The command reads the class mapping from the active `settings.ini`. When switching models, check each numeric class against its name and run one or two test images. Exit code `0` confirms completion. A mismatched class table can still label a correctly located animal as a different species. See [Video Ch. 7, Lesson 15 · 24:20](https://www.youtube.com/watch?v=GOuwlBghwIk&t=1460s).
 
 ![Fig 3-2](../figures/Fig_3-2_inference-class-order.png)\
 *Fig 3-2 Check the detector class order. Here 0 means bee and 1 means hornet.*

@@ -4,7 +4,7 @@
 
 ## 1.1 Scope and Input Preparation
 
-**Annotation** Reviewer is used to view videos and frame-by-frame annotations, correct identities, positions, and trajectories, and record segment events and spatial calibration. Videos, automatic annotation SQLite files, manual Tracker trajectories, and raw inference caches are separate sources; opening one does not mean that the others have been matched or aligned.
+**Annotation** Reviewer is used to view videos and frame-by-frame annotations, correct identities, positions, and trajectories, and record segment events and spatial calibration. Videos, automatic annotation SQLite files, manual Tracker trajectories, and raw inference caches are separate sources; opening one does not mean that the others have been matched or aligned. See [Video Ch. 1, Lesson 01 · 00:38](https://www.youtube.com/watch?v=gR3ouEQCXrE&t=38s).
 
 When preparing files, retain the original videos and annotation files. Use separate filenames for manually reviewed results. Check the actual loaded paths in **File** rather than identifying a segment solely by similar filenames in the window.
 
@@ -32,7 +32,7 @@ The source-build window title includes the process PID, for example `Annotation 
 
 At startup, a separate process paints and reads back a small OpenGL image. If the graphics test fails or times out, the dialog offers a software canvas and software video decoding for this session. The next normal launch tests the graphics driver again. Startup failures are recorded in `annotation_reviewer_startup_error.log` in the application folder. The dialog shows the actual log path, including when the application folder is read-only.
 
-Run the main application in the release package. Inference tasks are executed by a separate InferenceWorker; retain the dependency directories, presets, media runtime, and inference subprocess alongside the main executable. The `presets_inference/` directory in the release package root is the shared preset source for the GUI and Worker.
+Run the main application in the release package. Inference tasks are executed by a separate InferenceWorker; retain the dependency directories, presets, media runtime, and inference subprocess alongside the main executable. The `presets_inference/` directory in the release package root is the shared preset source for the GUI and Worker. See [Video Ch. 1, Lesson 02 · 08:01](https://www.youtube.com/watch?v=gR3ouEQCXrE&t=481s).
 
 ### 1.2.3 Configuration and inference presets
 
@@ -54,7 +54,7 @@ For the main window layout, see *Fig 0-1* in the introduction.
 
 **Locate a file.** Click the path in a save confirmation. In the file panel, clip editor and replay window, click a read-only path or use `Ctrl` + click in an editable path field. Drag to select text.
 
-1. Open a video using the Open menu at the bottom.
+1. Open a video using the Open menu at the bottom. You can also select a still image in the **Video** row under **File** to open it as a single-frame video. See [Video Ch. 1, Lesson 04 · 10:54](https://www.youtube.com/watch?v=gR3ouEQCXrE&t=654s).
 2. Check the first frame, last frame, and current total frame count; monitor status messages while the index is being built.
 3. Open the corresponding annotation SQLite file. If import processing options appear, check the source and import method before proceeding.
 4. Check the paths of the video and each annotation source in **File**, and compare box positions with the image in **Current frame**.
@@ -146,7 +146,7 @@ Indexing uses the actual number of decodable images rather than treating the con
 | Middle-button drag | Pans the view; wheel-based frame stepping is disabled while the middle button is held | Does not translate annotation data |
 | Zoom − / + / R | Zooms out, zooms in, resets the view | Changes only the view |
 
-Hovering over the progress bar or trajectories can display seeking hints; hovering alone should not be taken as evidence that the frame has changed. Check the current frame number on the image.
+Hovering over the progress bar or trajectories can display seeking hints; hovering alone should not be taken as evidence that the frame has changed. Check the current frame number on the image. See [Video Ch. 1, Lesson 03 · 09:31](https://www.youtube.com/watch?v=gR3ouEQCXrE&t=571s).
 
 **Seek preview** in **Display** → Others → Accessibility controls video thumbnail previews. Once the file and index are loaded, the application preloads up to 256 base images while idle and retains them for the current video. Moving the mouse along the progress bar immediately displays the nearest cached image; slow movement or a pause of approximately 90 ms supplies a more accurate frame. Previews contain no annotations, do not switch the main image, and do not change the current selection. Width px sets the display width, defaulting to 240 with an allowed range of 80–640; cached images never exceed 240×135 and are displayed proportionally. Approximate images can still be requested before indexing is complete. The preview is hidden when the mouse leaves, dragging ends, the video changes, or the main window loses its active state; when operating other windows such as **Select bout**, passing over the progress bar does not display a preview or activate the main window.
 
@@ -161,7 +161,7 @@ Free dragging of the progress bar must begin within the progress bar area; after
 
 ### 1.4.1 Timestamp Gaps and Image Numbers
 
-Inference and annotation use consecutive numbers in actual decoding order, with the first image numbered frame 1. A jump in container timestamps between adjacent images does not insert nonexistent annotation frames. For example, if adjacent image timestamps differ by 0.756 seconds, they still have adjacent numbers as long as the decoded images are consecutive.
+Inference and annotation use consecutive numbers in actual decoding order, with the first image numbered frame 1. A jump in container timestamps between adjacent images does not insert nonexistent annotation frames. For example, if adjacent image timestamps differ by 0.756 seconds, they still have adjacent numbers as long as the decoded images are consecutive. See [Video Ch. 7, Lesson 24 · 38:59](https://www.youtube.com/watch?v=GOuwlBghwIk&t=2339s).
 
 The image index is built asynchronously. If a target image has not yet been confirmed during paused seeking, the confirmed image is retained to prevent old images from being paired with new annotations. `Frame mapping pending` means image identity still awaits verification; estimated time cannot replace formal image identity in the final save. Existing CSV files are not renumbered by guesswork merely because they are opened.
 
@@ -169,7 +169,7 @@ mpv_gl maps between the player's time origin and the image index. Container seco
 
 ### 1.4.2 Going Back and Forward Through Browsing Positions and Object Selections
 
-**Browse** Back / **Browse** Forward returns to review positions rather than undoing or redoing annotation changes. The application maintains separate histories for frame positions and object selections; neither is written to the result database.
+**Browse** Back / **Browse** Forward returns to review positions rather than undoing or redoing annotation changes. The application maintains separate histories for frame positions and object selections; neither is written to the result database. See [Video Ch. 4, Lesson 08 · 10:45](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=645s).
 
 | Operation | Shortcut | Effect |
 | --- | --- | --- |

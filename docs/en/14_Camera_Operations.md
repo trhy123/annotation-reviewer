@@ -4,7 +4,7 @@
 
 ## 14.1 Selecting a reference image and background anchors
 
-**Camera** registers the background in each frame to a reference image so that motion can be measured relative to the scene. Choose a sharp reference frame covering the measurement area. Spread anchors across fixed features in the measurement plane and reserve an independent feature for validation.
+**Camera** registers the background in each frame to a reference image so that motion can be measured relative to the scene. Choose a sharp reference frame covering the measurement area. Spread anchors across fixed features in the measurement plane and reserve an independent feature for validation. See [Video Ch. 6, Lesson 22 · 40:48](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=2448s).
 
 Compare two well-separated frames. Locate a stationary feature in the source images, then compare its corrected positions in **Fixed canvas**. When registration succeeds, the feature stays in place and the animal’s motion relative to it remains visible.
 
@@ -72,7 +72,7 @@ Clear removes all motion evidence. Use **History** Undo/**Redo** and keep the or
 ### 14.3.1 Track one background feature
 
 1. Enable **Camera**, open video, select an existing Anchor in a clear starting picture, and click Track. **Tracking** → **Track Motion** shows `Target: Anchor N`.
-2. Select a background template as in [Chapter 5](05_Tracking_Operations.md). Check template/search regions and **Mark offset**. **Template** centre and Anchor position may differ, but the final offset point must identify the same static feature.
+2. Select a background template as in [Chapter 5](05_Tracking_Operations.md). Check template/search regions and **Mark offset**. **Template** centre and Anchor position may differ, but the final offset point must identify the same static feature. See [Video Ch. 6, Lesson 25 · 44:07](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=2647s).
 3. Choose direction, search method and matching threshold; Run Auto. Matching uses original video, not already stabilized imagery treated as new raw evidence.
 4. **Pause** on a mismatch, choose Correct, click the correct Anchor and Resume. Use **Add Template** or Alt＋Shift＋left-click to resample a template. Alt＋left-click during Camera tracking does not write object annotations and is not a replacement for Correct.
 5. Finish commits this session as one **Camera History** edit; **Cancel** restores its starting state. Ctrl＋Z/Y and current/range deletion work within the session. Inspect this slot's keys and intermediate pictures, then repeat for other slots.
@@ -81,7 +81,7 @@ Camera Track creates no object **Track ID** and changes no other individual anno
 
 ### 14.3.2 Estimate whole-image translation
 
-Estimate uses adjacent-image correlation to estimate translation and prefill keys according to Threshold. It is useful for stable texture and predominantly translational motion, but large foreground motion can bias it. Check static background features. Multiple generated slots are not independently tracked physical points and do not establish rotation, zoom or perspective.
+Estimate uses adjacent-image correlation to estimate translation and prefill keys according to Threshold. It is useful for stable texture and predominantly translational motion, but large foreground motion can bias it. Check static background features. Multiple generated slots are not independently tracked physical points and do not establish rotation, zoom or perspective. See [Video Ch. 6, Lesson 26 · 47:11](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=2831s).
 
 Clicking the Threshold label can confirm pruning low-motion observations. Preserve motion boundaries, slot handovers and independent validation points. Judge compensation by static background alignment and correct target annotations; a straighter target trail alone is not evidence of correct registration.
 
@@ -98,7 +98,7 @@ Choose **Fixed canvas** in **Display** → **View Geometry**. **Rotate** uses cl
 
 Grid requires a valid Scale and a valid mapping from the current picture to its defining plane. Merely changing a Camera model label should not erase a completed physical mapping defined wholly in one source picture: that pixel-to-cm mapping still belongs to the same immutable picture; Camera changes how to reach it. Rulers assembled from several source pictures, or with uncertain binding, must be re-registered from originals.
 
-A ruler defined entirely in one verified source picture can retain its mapping when the **Camera** fingerprint changes. Keeping the **Scale** does not validate every Camera choice. If current/reference registration actually fails, keep source imagery and diagnosis, not a fabricated identity or centimetre grid. **Grid coverage**, measurement region, clipping and HUD sampling remain **Scale settings**; see Chapter 13.
+A ruler defined entirely in one verified source picture can retain its mapping when the **Camera** fingerprint changes. Keeping the **Scale** does not validate every Camera choice. If current/reference registration actually fails, keep source imagery and diagnosis, not a fabricated identity or centimetre grid. **Grid coverage**, measurement region, clipping and HUD sampling remain **Scale settings**; see Chapter 13. See [Video Ch. 6, Lesson 27 · 51:22](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=3082s).
 
 ## 14.5 Verifying motion compensation
 
@@ -108,7 +108,7 @@ Compare an independent fixed feature in the reference frame, a frame with substa
 
 For horizontal translation, a background shift of 20 px to the right and an object shift of 25 px to the right give 5 px of relative motion. Rotation or zoom requires the full frame transform.
 
-Choose dents or ink marks fixed to the wall. Spread the anchors across the image and reserve a separate mark for validation. Toggle compensation and compare the reserved mark against the grid. Blank margins can result from shifting or rotating the image and do not indicate registration quality.
+Choose dents or ink marks fixed to the wall. Spread the anchors across the image and reserve a separate mark for validation. Toggle compensation and compare the reserved mark against the grid. Blank margins can result from shifting or rotating the image and do not indicate registration quality. See [Video Ch. 6, Lesson 23 · 41:42](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=2502s).
 
 ![Fig 14-1](../figures/Fig_14-1_camera-compensation-check.png)\
 *Fig 14-1 The three anchors are spread across the image. Check the position of a separate fixed feature against the grid.*
@@ -117,7 +117,7 @@ Toggle compensation on a paused frame to check the display state. Then move to a
 
 ## 14.6 Time, registration failure and recovery
 
-Placement frame records the edit; **Observation frame** records a point's source picture; Camera keyframe records background Anchors; **Geometry reference frame** defines common space; PTS is source presentation time. For a ruler placed in picture 500 and reference 100, preserve picture-500 source pixels/time and calculate their mapping. Do not treat already registered points as fresh source observations.
+Placement frame records the edit; **Observation frame** records a point's source picture; Camera keyframe records background Anchors; **Geometry reference frame** defines common space; PTS is source presentation time. For a ruler placed in picture 500 and reference 100, preserve picture-500 source pixels/time and calculate their mapping. Do not treat already registered points as fresh source observations. See [Video Ch. 6, Lesson 24 · 43:01](https://www.youtube.com/watch?v=Mm9TZ384VbA&t=2581s).
 
 Reviewed interpolation prefers source PTS, using a reliable FPS only when PTS is missing and recording the time source. Camera frame numbers identify decoded pictures, not fields of interlaced video. Export speed does not change source observation identities. See [Chapter 17](17_Annotated_Video_Export.md#17-exporting-annotated-videos) for 50i, VFR, Speed, **Video timing** and sound.
 

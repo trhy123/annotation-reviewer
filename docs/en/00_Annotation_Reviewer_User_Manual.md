@@ -6,6 +6,8 @@
 
 [Download the latest version on SourceForge](https://annotation-reviewer.sourceforge.io/latest/) · [Video tutorial in English on YouTube](https://www.youtube.com/playlist?list=PLC6HEy3K8YdA)
 
+Video links show the tutorial chapter, lesson and timestamp within the chapter. Follow a link to watch the relevant step. The tutorial follows a learning sequence. To find any of the 183 lessons by manual section, see the [video index](https://github.com/trhy123/annotation-reviewer/blob/main/docs/en/Video_Index.md).
+
 Start with the files you have and the result you need. Use the table below or follow the [walkthrough in Appendix B](B_Review_Walkthrough.md).
 
 ![Fig 0-1](../figures/Fig_0-1_first-frame.png)\

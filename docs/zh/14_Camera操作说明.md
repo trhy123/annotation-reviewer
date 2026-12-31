@@ -4,7 +4,7 @@
 
 ## 14.1 选择参考画面与背景锚点
 
-<span title="视野">**Camera**</span> 将不同帧中的静止背景配准到同一参考画面，使目标位移可以相对于背景测量。选择清晰、覆盖测量区域的帧作为参考。将锚点分散放在与测量对象共面的固定纹理上，另留至少一处纹理用于检查。
+<span title="视野">**Camera**</span> 将不同帧中的静止背景配准到同一参考画面，使目标位移可以相对于背景测量。选择清晰、覆盖测量区域的帧作为参考。将锚点分散放在与测量对象共面的固定纹理上，另留至少一处纹理用于检查。参见[视频第 6 章第 22 讲 · 36:28](https://www.youtube.com/watch?v=LINzExS79sU&t=2188s)。
 
 定位到相隔较远的两帧。先在原始画面中观察一处固定纹理的位置，再在 <span title="固定画布">**Fixed canvas**</span> 中比较补偿后的位置。正确配准时，该纹理在画布上保持稳定，目标相对它的位移仍然可见。
 
@@ -72,7 +72,7 @@
 ### 14.3.1 轨迹单个背景特征
 
 1. 启用 <span title="视野">**Camera**</span>、打开视频，在清楚的起始帧选择已有 <span title="锚点">**Anchor**</span>，点 <span title="轨迹">**Track**</span>。<span title="追踪">**Tracking**</span> → <span title="运动追踪">**Track Motion**</span> 显示 `Target: Anchor N`。
-2. 按[第 5 章](05_Tracking操作说明.md)选背景模板，核对模板区、搜索区和 <span title="标记偏移">**Mark offset**</span>。模板中心与目标 <span title="锚点">**Anchor**</span> 不同是允许的，但最终偏移点必须对应同一固定特征。
+2. 按[第 5 章](05_Tracking操作说明.md)选背景模板，核对模板区、搜索区和 <span title="标记偏移">**Mark offset**</span>。模板中心与目标 <span title="锚点">**Anchor**</span> 不同是允许的，但最终偏移点必须对应同一固定特征。参见[视频第 6 章第 25 讲 · 39:27](https://www.youtube.com/watch?v=LINzExS79sU&t=2367s)。
 3. 选方向、搜索方式和匹配阈值，<span title="自动运行">**Run Auto**</span>。背景模板在原视频上匹配，不以已经稳定的图像再次生成“原始”证据。
 4. 失配时 <span title="暂停">**Pause**</span>，点 Correct，再点正确 <span title="锚点">**Anchor**</span> 位置，随后 <span title="继续">**Resume**</span>。需要换模板时用 <span title="添加模板">**Add Template**</span> 或 Alt＋Shift＋左键。<span title="视野">**Camera**</span> 跟踪中的 Alt＋左键不写入物体标注，不应替代 Correct。
 5. <span title="完成">**Finish**</span> 将本次跟踪提交为一次 <span title="视野历史">**Camera History**</span> 修改；<span title="取消">**Cancel**</span> 恢复进入跟踪前状态。Ctrl＋Z/Y、当前点或范围删除在会话内工作。检查本槽的关键帧和中间帧后，再对其他槽重复。
@@ -81,7 +81,7 @@ Camera Track 不生成物体 <span title="轨迹 ID">**Track ID**</span>，不�
 
 ### 14.3.2 估计整体平移
 
-<span title="估计">**Estimate**</span> 通过相邻图像相关性估计平移，按 <span title="阈值">**Threshold**</span> 预填关键帧，适合纹理稳定、主要平移的视频。它可能受大面积前景运动影响，需要核对固定背景。即使生成多个槽的点，也不是多个独立特征的实际跟踪，不能据此证明旋转、变焦或透视。
+<span title="估计">**Estimate**</span> 通过相邻图像相关性估计平移，按 <span title="阈值">**Threshold**</span> 预填关键帧，适合纹理稳定、主要平移的视频。它可能受大面积前景运动影响，需要核对固定背景。即使生成多个槽的点，也不是多个独立特征的实际跟踪，不能据此证明旋转、变焦或透视。参见[视频第 6 章第 26 讲 · 42:07](https://www.youtube.com/watch?v=LINzExS79sU&t=2527s)。
 
 点击 <span title="阈值">**Threshold**</span> 标签可确认清理低位移冗余观测。运动边界、槽位交接和独立验证点不要随意清理。以固定背景稳定、标注与目标对齐作为验收依据；目标轨迹变直本身不是补偿正确的证据。
 
@@ -98,7 +98,7 @@ Camera Track 不生成物体 <span title="轨迹 ID">**Track ID**</span>，不�
 
 <span title="网格">**Grid**</span> 的显示需要有效 <span title="标尺">**Scale**</span> 以及当前帧到标尺定义平面的有效映射。单纯换 <span title="视野">**Camera**</span> 模式名称不应抹去同一源图片上已经完成的厘米模型：若全部原始标尺证据确实属于一个明确源帧，模型仍是该源图片的像素到厘米映射，<span title="视野">**Camera**</span> 只改变如何到达该平面。多帧拼合的标尺或不清楚的绑定则必须从原始观测重新注册，不能免检。
 
-若一根标尺完整定义于同一张已核验的源画面，<span title="视野">**Camera**</span> 指纹变化时可保留该画面的原标尺映射。保留模型不保证任何 <span title="视野">**Camera**</span> 都有效；若当前帧或标尺源帧的注册实际失效，应保留源画面与诊断，不伪造单位矩阵或厘米网格。<span title="网格范围">**Grid coverage**</span>、测量区域、裁剪及 HUD 取样仍按 <span title="标尺">**Scale**</span> 设置，见第13章。
+若一根标尺完整定义于同一张已核验的源画面，<span title="视野">**Camera**</span> 指纹变化时可保留该画面的原标尺映射。保留模型不保证任何 <span title="视野">**Camera**</span> 都有效；若当前帧或标尺源帧的注册实际失效，应保留源画面与诊断，不伪造单位矩阵或厘米网格。<span title="网格范围">**Grid coverage**</span>、测量区域、裁剪及 HUD 取样仍按 <span title="标尺">**Scale**</span> 设置，见第13章。参见[视频第 6 章第 27 讲 · 45:43](https://www.youtube.com/watch?v=LINzExS79sU&t=2743s)。
 
 ## 14.5 验证补偿结果
 
@@ -108,7 +108,7 @@ Camera Track 不生成物体 <span title="轨迹 ID">**Track ID**</span>，不�
 
 当相机运动只引起水平平移时，背景向右移动 20 px，目标向右移动 25 px。扣除背景位移后，目标相对背景向右移动 5 px。存在旋转或缩放时，应使用该帧的完整坐标变换。
 
-在墙上选择不随目标运动的凹痕或笔迹。将几处锚点分散到画面不同位置，另留一处纹理做独立检查。切换补偿显示时，比较这处纹理相对网格的位置。画面边缘的空白可能来自整幅图像的平移或旋转，不能据此判断补偿好坏。
+在墙上选择不随目标运动的凹痕或笔迹。将几处锚点分散到画面不同位置，另留一处纹理做独立检查。切换补偿显示时，比较这处纹理相对网格的位置。画面边缘的空白可能来自整幅图像的平移或旋转，不能据此判断补偿好坏。参见[视频第 6 章第 23 讲 · 37:18](https://www.youtube.com/watch?v=LINzExS79sU&t=2238s)。
 
 ![Fig 14-1](../figures/Fig_14-1_camera-compensation-check.png)\
 *Fig 14-1 三个锚点分布在不同位置。另选一处固定纹理，用它相对网格的位置核验补偿效果。*
@@ -117,7 +117,7 @@ Camera Track 不生成物体 <span title="轨迹 ID">**Track ID**</span>，不�
 
 ## 14.6 时间基准、配准失败与恢复
 
-Placement frame 是编辑发生帧，<span title="观测帧">**Observation frame**</span> 是各点原始观测帧，Camera keyframe 是背景 <span title="锚点">**Anchor**</span> 记录帧，<span title="几何参考帧">**Geometry reference frame**</span> 定义共同空间，PTS 是源画面的呈现时间。例：参考帧100、标尺在500放置，应保存500的源像素和时间，再计算500到共同空间的映射，不能拿已注册点再当源点重复变换。
+Placement frame 是编辑发生帧，<span title="观测帧">**Observation frame**</span> 是各点原始观测帧，Camera keyframe 是背景 <span title="锚点">**Anchor**</span> 记录帧，<span title="几何参考帧">**Geometry reference frame**</span> 定义共同空间，PTS 是源画面的呈现时间。例：参考帧100、标尺在500放置，应保存500的源像素和时间，再计算500到共同空间的映射，不能拿已注册点再当源点重复变换。参见[视频第 6 章第 24 讲 · 38:29](https://www.youtube.com/watch?v=LINzExS79sU&t=2309s)。
 
 插值优先按源 PTS 确定插值权重，缺少 PTS 时使用可信 FPS 并记录时间来源。<span title="视野">**Camera**</span> 帧号始终指解码画面，不是隔行视频的场序号；导出倍速也不会改写原始观测帧。关于50i、VFR、<span title="速度">**Speed**</span>、<span title="导出时间">**Video timing**</span> 及声音同步，见[第 17 章](17_导出标注视频.md#17-导出带标注的视频)。
 

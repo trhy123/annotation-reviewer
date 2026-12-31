@@ -94,7 +94,7 @@ The initial values below are the values used when the controls or tracking contr
 
 1. Open `Tracking → Track Motion`, click `New`, and check `Track ID` and `Class`.
 2. Seek to a frame in which the target is clear, its identity can be confirmed, and background interference is limited.
-3. Click `Add Template`, then click the recognized feature center. Alternatively, Alt + Shift + left-click directly in the video.
+3. Click `Add Template`, then click the recognized feature center. Alternatively, Alt + Shift + left-click directly in the video. See [Video Ch. 2, Lesson 02 · 04:22](https://www.youtube.com/watch?v=TPZbQ-ElHCE&t=262s).
 4. Wait for the template status to become available. Check the captured content in `Templates`, then return to `Track Motion`.
 5. Click `Template area` and adjust the cyan box to include features that can be recognized consistently. Avoid including excessive unrelated background.
 6. Click `Search area` and adjust the yellow box to include likely target positions in the next frame, with room for the complete template.
@@ -125,7 +125,7 @@ The initial values below are the values used when the controls or tracking contr
 2. Select `Fixed box` and set `Box W/H`; select `Previous box` to reuse historical dimensions.
 3. Check `Auto next` and `Reverse`. `Auto next` is usually enabled for frame-by-frame clicking and can be disabled when marking only a few keyframes.
 4. With no templates, click `Start`, confirm the settings dialog, and enter continuous manual marking mode.
-5. Click the target position in each frame. Confirm that the current frame is displayed before specifying the next point.
+5. Click the target position in each frame. Confirm that the current frame is displayed before specifying the next point. See [Video Ch. 2, Lesson 01 · 00:50](https://www.youtube.com/watch?v=TPZbQ-ElHCE&t=50s).
 6. Correct errors using Ctrl + Z, Delete in the current frame, or another click.
 7. Right-click the image or click `Finish` to commit; Enter on the Tracking tab operates Start/**Pause**/Resume.
 
@@ -212,7 +212,7 @@ After a manual point automatically advances the frame, if the displayed frame ha
 
 ### 5.6.3 Temporary Takeover with Alt
 
-Alt must be combined with a left-click inside the video. Pressing Alt alone does not enter marking mode, switch function tabs, or generate a box following the cursor.
+Alt must be combined with a left-click inside the video. Pressing Alt alone does not enter marking mode, switch function tabs, or generate a box following the cursor. See [Video Ch. 2, Lesson 11 · 27:27](https://www.youtube.com/watch?v=TPZbQ-ElHCE&t=1647s).
 
 | State before takeover | Alt + left-click | Releasing Alt |
 | --- | --- | --- |
@@ -310,7 +310,7 @@ Named points of the same ID share one row and can form branching skeletons. Give
 | **Pts + auto box** | Choose the tracked nodes and box nodes independently in **Nodes**. A box needs at least two distinct visible box points. Default padding on each side is 25% of the longer span, including any portion outside the image. Insufficient points leave a point-only result |
 | **Reuse pts + box** | Pick a visible reference node on the preceding frame in the tracking direction. Place it on the current frame to translate selected points and the existing box |
 
-1. Open **Nodes**. Check the keys from the current instance or model. For a new set enter comma-separated names in marking order and click **Apply**. Select a row to copy from an adjacent frame, mark a node missing or occluded, or change a lock. Click **Back**, click outside the table on the panel background or change tabs to return.
+1. Open **Nodes**. Check the keys from the current instance or model. For a new set enter comma-separated names in marking order and click **Apply**. Select a row to copy from an adjacent frame, mark a node missing or occluded, or change a lock. Click **Back**, click outside the table on the panel background or change tabs to return. See [Video Ch. 5, Lesson 04 · 04:56](https://www.youtube.com/watch?v=fH5uPhBIKCo&t=296s).
 2. Alt-click to mark a node. Multiple-point modes advance to the next unmarked node before **Auto next** advances the frame. Drag a point to correct it. Dragging beyond an edge keeps the actual coordinates. Locked points stay protected. A point-only row uses the median visible x and y. Independent model boxes remain intact.
 3. For automatic tracking, mark the starting frame first. **Linked** shares motion estimates. **Separate** searches independently. **Model** uses pose weights loaded in **Inference → Model** with matching node names. Start tracking to associate the whole instance. Ambiguity or loss of all usable results pauses tracking. Enable **Pause on loss** to require all selected points.
    Within one tracking session and ID, each point has its own templates. Mark visible points and click **Add Template**, repeat on another frame for other points, then click **Start** on a frame with visible points. Adding a sample for the same point and frame replaces it. Points outside the image cannot seed templates. **Template** search uses the CPU. Model tracking follows the device set in **Inference**.
@@ -341,7 +341,7 @@ Other IDs are not replaced. Overlap with another insect does not automatically m
 
 ### 5.8.2 Two Levels of Overwrite Permission
 
-With Overwrite cleared, Auto pauses before an existing point with the same ID in the processing direction, including both committed and session-pending points. Clicking **Run Auto**/Resume again asks whether overwriting is permitted for this continuous run. Choosing Yes allows the run to pass through existing positions; pausing ends this temporary permission.
+With Overwrite cleared, Auto pauses before an existing point with the same ID in the processing direction, including both committed and session-pending points. Clicking **Run Auto**/Resume again asks whether overwriting is permitted for this continuous run. Choosing Yes allows the run to pass through existing positions; pausing ends this temporary permission. See [Video Ch. 2, Lesson 04 · 09:41](https://www.youtube.com/watch?v=TPZbQ-ElHCE&t=581s).
 
 With Overwrite selected, Auto may recognize again and replace existing points directly without prompting for that conflict. Overwriting performs recognition again using the current templates and prediction; it does not jump to and reuse the original incorrect coordinates.
 
@@ -358,7 +358,7 @@ When a text field has focus, Delete retains its text editing function. Delete in
 ### 5.8.4 Range Deletion
 
 1. Click `Delete` in `Track Motion`.
-2. Enter frames or intervals in `Frames` in the `Delete track range` window, for example `100-140, 200, 260-275`.
+2. Enter frames or intervals in `Frames` in the `Delete track range` window, for example `100-140, 200, 260-275`. See [Video Ch. 2, Lesson 09 · 21:42](https://www.youtube.com/watch?v=TPZbQ-ElHCE&t=1302s).
 3. Drag the video progress bar to check start and end positions while inspecting the deletion preview bands.
 4. Click `Delete` in the window to confirm.
 5. Inspect the result; use Ctrl + Z to undo this range deletion if necessary.
@@ -428,7 +428,7 @@ Explicit box editing, scale control points, Camera **Anchor**, Tracking manual m
 ### 5.10.1 Saving Procedure
 
 1. **Pause** tracking and inspect the current frame, endpoints, and key turns.
-2. Resolve all Trajectory previews with Apply or Discard.
+2. Resolve all Trajectory previews with Apply or Discard. See [Video Ch. 7, Lesson 23 · 36:15](https://www.youtube.com/watch?v=GOuwlBghwIk&t=2175s).
 3. Click Finish and confirm that no pending session remains.
 4. Check this edit's interval and identity in **History**.
 5. Use the program's save controls to write a CSV. Complete verification and path confirmation in the save dialog.

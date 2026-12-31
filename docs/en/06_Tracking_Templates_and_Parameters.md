@@ -107,7 +107,7 @@ There is no fixed prerequisite template count: one valid template is sufficient 
 
 ### 6.2.2 Sampling Principles
 
-A template should contain distinguishable target texture or contours that remain consistent across subsequent frames. A template that is too small may lack information distinguishing different positions; one that is too large may introduce substantial changing background into the similarity calculation.
+A template should contain distinguishable target texture or contours that remain consistent across subsequent frames. A template that is too small may lack information distinguishing different positions; one that is too large may introduce substantial changing background into the similarity calculation. See [Video Ch. 2, Lesson 10 · 24:08](https://www.youtube.com/watch?v=TPZbQ-ElHCE&t=1448s).
 
 | Image condition | Sampling approach | Expected effect |
 | --- | --- | --- |
@@ -187,7 +187,7 @@ Predict, Follow, and Cursor obtain a reference center and apply the configured s
 ### 6.3.3 Mouse guided Procedure
 
 1. Create a usable template.
-2. Enable `Mouse guided`; Search changes to `Cursor`.
+2. Enable `Mouse guided`; Search changes to `Cursor`. See [Video Ch. 2, Lesson 05 · 14:57](https://www.youtube.com/watch?v=TPZbQ-ElHCE&t=897s).
 3. Exit explicit editing tools such as **Template area**, **Search area**, or **Mark offset**.
 4. Place the cursor near the target and hold the left mouse button.
 5. Move the cursor as the image changes, keeping the target inside the yellow search region.
@@ -199,7 +199,7 @@ Disabling **Mouse guided** changes Cursor search back to Predict; explicitly cho
 
 ### 6.3.4 Reverse Tracking
 
-With `Reverse` selected, tracking runs from the current frame toward frame 1. Changing direction pauses and invalidates in-flight results while retaining templates and pending points. **Auto next**, **Previous box**, and existing-point conflict checks use the same direction.
+With `Reverse` selected, tracking runs from the current frame toward frame 1. Changing direction pauses and invalidates in-flight results while retaining templates and pending points. **Auto next**, **Previous box**, and existing-point conflict checks use the same direction. See [Video Ch. 2, Lesson 14 · 36:13](https://www.youtube.com/watch?v=TPZbQ-ElHCE&t=2173s).
 
 > **Example** The target is clear in frame 600, while frames 500–599 are unannotated. Create a template at frame 600, select Reverse, and fill backward to frame 500. Tracking stops automatically at frame 1; Finish is still required to commit. Rate displays a positive speed multiplier, not a negative value for reverse direction.
 
@@ -233,7 +233,7 @@ $$
 
 Nearby pixels belonging to the same response peak, or different templates or poses at the same position, are not directly counted as another target in the competing score. **Margin** indicates whether the best position is clearly better than other positions.
 
-Although displayed as a percentage, **Margin** is the difference between two scores. For example, 85% − 81% = 4 percentage points; a **Margin** threshold of 6% means a difference of at least 0.06, not the difference divided by 85%.
+Although displayed as a percentage, **Margin** is the difference between two scores. For example, 85% − 81% = 4 percentage points; a **Margin** threshold of 6% means a difference of at least 0.06, not the difference divided by 85%. See [Video Ch. 2, Lesson 13 · 32:42](https://www.youtube.com/watch?v=TPZbQ-ElHCE&t=1962s).
 
 ### 6.4.3 Acceptance Criteria and Colors
 
@@ -347,7 +347,7 @@ Images are blended pixel by pixel, with rounding for integer images. When rotati
 
 ### 6.5.2 Evolution and Multiple Templates
 
-**Evolution** can adapt to gradual luminance changes; add representative templates for substantially new poses, occlusion relationships, or backgrounds. The library holds independent appearance samples, and **Tether** constrains each toward its own original image without mixing different templates.
+**Evolution** can adapt to gradual luminance changes; add representative templates for substantially new poses, occlusion relationships, or backgrounds. The library holds independent appearance samples, and **Tether** constrains each toward its own original image without mixing different templates. See [Video Ch. 2, Lesson 03 · 05:58](https://www.youtube.com/watch?v=TPZbQ-ElHCE&t=358s).
 
 When returning to a reliable position along the original tracking direction and running again, the program can restore the library's original appearances and rebuild the prediction starting point from the current reliable point, avoiding reuse of the evolved state beyond an erroneous segment. This does not restore deleted templates or replace overwriting/deleting incorrect annotations.
 
@@ -378,7 +378,7 @@ Recognition and annotation centers may differ. A template can cover a clear feat
 Procedure:
 
 1. Complete template sampling or accept a match in the current frame.
-2. Click `Mark offset`.
+2. Click `Mark offset`. See [Video Ch. 2, Lesson 08 · 19:40](https://www.youtube.com/watch?v=TPZbQ-ElHCE&t=1180s).
 3. Click the desired final recorded target center in the video.
 4. Inspect the final box position, then run Auto.
 
@@ -414,7 +414,7 @@ The offset changes the box center without independently defining final box dimen
 
 ### 6.7.1 Shared Behavior
 
-Assist is available for manual marks and accepted automatic marks. A position immediately creates an initial box, then refinement is attempted in the background; if refinement fails, the initial box is retained rather than deleting the point.
+Assist is available for manual marks and accepted automatic marks. A position immediately creates an initial box, then refinement is attempted in the background; if refinement fails, the initial box is retained rather than deleting the point. See [Video Ch. 2, Lesson 06 · 16:10](https://www.youtube.com/watch?v=TPZbQ-ElHCE&t=970s).
 
 All refinement results must pass local boundary checks:
 
@@ -431,7 +431,7 @@ No image refinement is performed; the initial manual or template-matched box is 
 
 ### 6.7.3 Edge
 
-Analyzes similarly colored areas near the initial center and uses edge barriers to find a connected region containing the center, generating a candidate box from its bounds. The initial box is retained if the region is too small, too large, unreliable, or fails shared boundary checks.
+Analyzes similarly colored areas near the initial center and uses edge barriers to find a connected region containing the center, generating a candidate box from its bounds. The initial box is retained if the region is too small, too large, unreliable, or fails shared boundary checks. See [Video Ch. 2, Lesson 12 · 30:23](https://www.youtube.com/watch?v=TPZbQ-ElHCE&t=1823s).
 
 Edge does not recognize semantic classes such as `bee` or `hornet`. Results may be rejected when target and background colors are similar, texture is broken, or edges are blurred; retaining the original box does not require repeated clicks.
 
@@ -485,7 +485,7 @@ For performance comparisons, use the same video segment, templates, search regio
 2. Disable obsolete or irrelevant templates.
 3. Reduce the search region while retaining sufficient motion coverage.
 4. Enable rotation or scale searches only for actual appearance changes, and limit their ranges.
-5. Compare actual timings with **Decode ahead** and **Match workers**.
+5. Compare actual timings with **Decode ahead** and **Match workers**. See [Video Ch. 2, Lesson 07 · 17:50](https://www.youtube.com/watch?v=TPZbQ-ElHCE&t=1070s).
 6. Use suitable Trail before/after frame windows for long trajectories; enable the OpenGL gradient shader when needed.
 7. Distinguish template matching, **YOLO Assist**, decoding, and rendering costs rather than judging bottlenecks solely by total CPU usage.
 

@@ -21,7 +21,7 @@ Hovering over an input field shows its current contents; after expanding a drop-
 
 This table lists annotations for the current frame. Row selection is linked to boxes on the canvas; when overlapping boxes are difficult to select directly, use the table to confirm class, ID, center, and dimensions. Ctrl + click retains its multiple-selection function; Alt + canvas click is used for Tracking and must not be treated as ordinary multiple selection.
 
-**Procedure:** **Pause** the video → select the target on the canvas or in the table → check ID/class → inspect the corresponding position → switch to the required operation panel. When boxes overlap, do not identify them solely by box color.
+**Procedure:** **Pause** the video → select the target on the canvas or in the table → check ID/class → inspect the corresponding position → switch to the required operation panel. When boxes overlap, do not identify them solely by box color. See [Video Ch. 1, Lesson 05 · 11:43](https://www.youtube.com/watch?v=gR3ouEQCXrE&t=703s).
 
 ## 2.3 IDs and Selected ID
 
@@ -90,7 +90,7 @@ Bands cover the actual frames, including both ends. A real gap can borrow space 
 | **Video** export time range | **File** page | Red marks the **Export Range**. Closing the dialog restores the saved range for the current video |
 | **Inference** postprocessing preview | During Raw / **Postprocess** preview | Raw coverage blue, postprocessed result range green, manually modified frames brown-red, completed computation pale green; selected range yellow |
 
-**Merge Target** / Source inputs immediately add thick blue/green outlines to the corresponding boxes throughout all Edit subpages; the outlines hide when leaving Edit. The candidate result window centers on the current frame, using yellow numbered cells or gap lines for positioning; changing frames retains the manual single or multiple selection. Row backgrounds and candidate bands use cyclic colors, while candidate ID numbers in the table and beside bands use assigned identity colors. Only checked Use boxes determine which candidates populate Source; selection or navigation does not mean a merge has occurred.
+**Merge Target** / Source inputs immediately add thick blue/green outlines to the corresponding boxes throughout all Edit subpages; the outlines hide when leaving Edit. The candidate result window centers on the current frame, using yellow numbered cells or gap lines for positioning; changing frames retains the manual single or multiple selection. Row backgrounds and candidate bands use cyclic colors, while candidate ID numbers in the table and beside bands use assigned identity colors. Only checked Use boxes determine which candidates populate Source; selection or navigation does not mean a merge has occurred. See [Video Ch. 4, Lesson 09 · 11:50](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=710s).
 
 All text and point markers are drawn above all bands; text retains the relative layer ordering of its corresponding bands. Staging bands indicate only the selected draft's range; they do not automatically become the shared Range or modify data. Different purposes may occupy different heights; interpret them using the current page, numerical labels, and the table above.
 
@@ -130,7 +130,7 @@ before/after picking and All constrain the time range for both hover preview and
 
 **Identity colors.** IDs 1 to 5 default to yellow, green, light blue, bright red and orange. Each ID has a stable default. Custom project colors take precedence. Reassignment tries to avoid selected background colors and recently assigned colors. Class colors are configured separately.
 
-Set separate positions for ID, Label and Confidence in **Box**. Place the text just inside or outside the top or bottom edge, or at the vertical midpoint. Each position supports left, center and right alignment. **Offset px** takes whole numbers. Positive x and y move text right and down, respectively. By default ID sits below the box at the left, and Label sits inside the bottom edge at the left. Both use x=5 and y=−3. Labels share their ID's color, font size, weight and outline. **Cues** controls cyan first-frame and black last-frame marks. Interpolated boxes have blue corners. Interpolated point markers have two opposite blue quarter arcs. The remaining outlines keep their class colors. **Video** export uses the same settings as preview.
+Set separate positions for ID, Label and Confidence in **Box**. Place the text just inside or outside the top or bottom edge, or at the vertical midpoint. Each position supports left, center and right alignment. **Offset px** takes whole numbers. Positive x and y move text right and down, respectively. By default ID sits below the box at the left, and Label sits inside the bottom edge at the left. Both use x=5 and y=−3. Labels share their ID's color, font size, weight and outline. **Cues** controls cyan first-frame and black last-frame marks. Interpolated boxes have blue corners. Interpolated point markers have two opposite blue quarter arcs. The remaining outlines keep their class colors. **Video** export uses the same settings as preview. See [Video Ch. 4, Lesson 04 · 03:23](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=203s).
 
 | Setting | Operational Effect |
 | --- | --- |
@@ -155,7 +155,7 @@ The pending Tracking box in the current frame has two diagonals `⊠` to disting
 
 HUD displays information above the image. **Frame** shows the frame number and count. Time shows the source video's elapsed time and duration in preview and export. **Scale**, Counts, **Events**, and Camera show the scale bar, class counts, event text, and camera keyframes or motion hints. Each type has independent visibility, position, font color, size, outline color, and outline thickness. Set thickness to 0 to disable the outline. HUD fonts are independent of target ID fonts.
 
-Click **HUD items** to add, delete or rename items. Double-click a Content cell to edit its template. Select **Enable** to list the item in **Display**. The checkbox in the HUD group controls visibility. Default templates follow the interface language. Custom text appears as entered.
+Click **HUD items** to add, delete or rename items. Double-click a Content cell to edit its template. Select **Enable** to list the item in **Display**. The checkbox in the HUD group controls visibility. Default templates follow the interface language. Custom text appears as entered. See [Video Ch. 4, Lesson 10 · 13:44](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=824s).
 
 For example, `Frame {frame}/{total}` displays the current frame and frame count. Use `{time}` and `{duration}` for elapsed and total time, `{fps}` for frame rate, `{counts}` for class counts, `{events}` for events and `{key}` for the camera key label. Use `{px_per_cm}` for the scale summary. The Scale item also accepts `{cm:g}` for the scale bar length.
 
@@ -178,6 +178,8 @@ Axis and grid share one background reference. In **Fixed video**, the video stay
 | **Axis color**, **Grid color**, **Tick text color** | Choose colors for axes, grid lines and tick labels independently. Keep labels legible against the image. Colors do not change calibration. |
 
 ## 2.9 Trail before and Trail after
+
+Show only the past trail, then turn on the future trail to compare the direction of motion before and after the current frame. See [Video Ch. 4, Lesson 12 · 17:02](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=1022s).
 
 With **Camera motion** compensation enabled, trail points are mapped from their own frames into a common background coordinate space, then projected into the current view. A point fixed to the background leaves no trail from camera motion alone. In **Fixed canvas**, trails stay aligned with the stabilized background.
 
@@ -221,7 +223,7 @@ Gradients help identify movement direction and temporal order; they are not nume
 
 ## 2.10 Review Order and Acceptance
 
-First confirm video–annotation synchronization, then check identity, then position and geometry. For each key trajectory, inspect its starting point, continuous segments, gaps, crossings/occlusions, and endpoint in order. Hidden displays, consistent colors, and smooth lines cannot replace data-correctness checks.
+First confirm video–annotation synchronization, then check identity, then position and geometry. For each key trajectory, inspect its starting point, continuous segments, gaps, crossings/occlusions, and endpoint in order. Hidden displays, consistent colors, and smooth lines cannot replace data-correctness checks. See [Video Ch. 4, Lesson 29 · 1:11:09](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=4269s).
 
 Finally confirm that the selected and executed ranges agree; missing segments have been explained or filled; identities are not duplicated in the same frame; interpolation and manual estimates retain their sources; and verification statuses reflect the actual checks performed.
 
@@ -233,7 +235,7 @@ Finally confirm that the selected and executed ranges agree; missing segments ha
 
 ### 2.11.1 Entry Point, Data Sources, and Scope
 
-Set conditions in the **Filter** tab and inspect the results in **Current frame**, IDs and **Selected ID**.
+Set conditions in the **Filter** tab and inspect the results in **Current frame**, IDs and **Selected ID**. See [Video Ch. 4, Lesson 05 · 05:13](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=313s).
 
 When filtering has completed and actually removes some contents from a table, that table's column headings turn green, `RGB(0,175,0)`. Tables evaluate this independently: for example, if only honeybee records decrease, the honeybee table in IDs turns green while the unaffected hornet table retains its original color. IDs is considered affected even if identity rows remain unchanged but their appearance ranges or counts decrease. **Current frame** evaluates the current-frame projection, **Selected ID** the current active identity; manual trajectory tables follow the same rules.
 
@@ -262,7 +264,7 @@ The Field drop-down can expand wide enough to read complete field names. Value i
 
 1. Click + Condition to add a condition, select Field and Operator, and enter Value.
 2. between / outside also requires To; other operators do not read this field.
-3. All requires the same record to satisfy every enabled condition; Any accepts any enabled condition.
+3. All requires the same record to satisfy every enabled condition; Any accepts any enabled condition. See [Video Ch. 4, Lesson 06 · 07:10](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=430s).
 4. Click + Group to create an independent All / Any group, select it, and add child conditions.
 5. Uncheck Use to disable a condition or entire group; × deletes the current condition or group.
 6. Click **Apply** to update the preview. Ordinary input changes do not immediately query or modify annotations. Ordinary conditions with all inputs required by the current operator empty are ignored as incomplete drafts, as are empty groups; an old To value unused by the current operator does not reactivate an empty condition. is missing, is not missing, is true, and is false remain valid. Clearing or deleting all conditions of an enabled query automatically redisplays unconditional results for the current source and scope. between / outside with only one boundary still requires completion; invalid numbers are not treated as zero.
@@ -291,7 +293,7 @@ In the **IDs** data table, Frames is the number of distinct frame numbers, and *
 
 ### 2.11.4 Motion Measurement Settings and Definitions
 
-Metrics… sets the measurement window, units, coordinate space, and whether interpolated points are included, then applies the query after confirmation. Window (frames)=1 uses original coordinates; larger values apply a centered moving average to coordinates within the same continuous segment for measurement only, without rewriting the actual trajectory. The window is determined by video frame span and does not mistake manual sampling intervals for one frame.
+Metrics… sets the measurement window, units, coordinate space, and whether interpolated points are included, then applies the query after confirmation. Window (frames)=1 uses original coordinates; larger values apply a centered moving average to coordinates within the same continuous segment for measurement only, without rewriting the actual trajectory. The window is determined by video frame span and does not mistake manual sampling intervals for one frame. See [Video Ch. 4, Lesson 07 · 09:02](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=542s).
 
 Source uses original-image coordinates; Camera uses coordinates after existing camera stabilization transforms, requiring **Camera motion** to be enabled and usable anchor observations or loaded camera transforms. px denotes pixel units; cm requires valid Scale calibration in the same space as the measurement. **Local direction** uses 0° to the right and 90° upward, distinct from the downward-positive Y direction of stored original-image coordinates.
 

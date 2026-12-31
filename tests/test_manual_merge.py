@@ -68,7 +68,7 @@ class ManualMergeTests(unittest.TestCase):
             anchors = {p: {builder.github_slug(line.strip().split(' ', 1)[1])
                            for line, prose in builder.prose_lines(p.read_text(encoding='utf-8'))
                            if prose and builder.HEADING.match(line.rstrip())} for p in chapters}
-            for source in chapters + [directory.parent/('ARCHITECTURE_zh.md' if language == 'zh' else 'ARCHITECTURE.md'), ROOT/readme]:
+            for source in chapters + [directory/'Video_Index.md', directory.parent/('ARCHITECTURE_zh.md' if language == 'zh' else 'ARCHITECTURE.md'), ROOT/readme]:
                 for line, prose in builder.prose_lines(source.read_text(encoding='utf-8')):
                     if not prose:
                         continue
@@ -79,6 +79,35 @@ class ManualMergeTests(unittest.TestCase):
                             self.assertIn(target, anchors, source.name)
                             if slug:
                                 self.assertIn(slug, anchors[target], source.name)
+
+    def test_manual_video_links_match_indexed_steps(self):
+        link = re.compile(r'\[[^\]\n]*?(\d+:\d\d(?::\d\d)?)\]\(https://www.youtube.com/watch\?v=([\w-]+)&t=(\d+)s\)')
+
+        def timestamps(text):
+            for stamp, video, seconds in link.findall(text):
+                total = 0
+                for part in stamp.split(':'):
+                    total = total * 60 + int(part)
+                self.assertEqual(total, int(seconds), stamp)
+                yield video, total
+
+        for language in ('zh', 'en'):
+            directory = ROOT/'docs'/language
+            rows = (directory/'Video_Index.md').read_text(encoding='utf-8').splitlines()
+            steps = set()
+            for row in rows:
+                if not row.startswith('| ['):
+                    continue
+                (video, start), (target, step) = timestamps(row)
+                self.assertEqual(video, target)
+                self.assertLess(start, step)
+                steps.add((video, step))
+            self.assertEqual(len(steps), 183)
+            for path in directory.glob('[0-9][0-9]_*.md'):
+                targets = set(timestamps(path.read_text(encoding='utf-8')))
+                if not path.name.startswith('00_'):
+                    self.assertTrue(targets, path.name)
+                self.assertLessEqual(targets, steps, path.name)
 
     def test_duplicate_chapter_number_is_rejected(self):
         with tempfile.TemporaryDirectory() as folder:

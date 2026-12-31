@@ -59,7 +59,7 @@ SQLite 和 CSV 的标注元数据均以 `info_points` 保存标记定义、值�
 
 ### 15.3.1 字段、区间和样式
 
-在 <span title="标记 → 类型">**Markers → Types**</span> 中可增删、停用和排序标记，编辑名称和 <span title="说明">**Tip**</span>。内部字段名以字母开头，可含数字和下划线，供坐标引用和 Boutlist 映射使用。<span title="原点">**Origin**</span> 的内部字段、名称、输入类型和样式固定，可调整顺序、<span title="启用">**Enabled**</span> 和 <span title="说明">**Tip**</span>。<span title="原点">**Origin**</span> 的坐标值在主表中设置。其余标记的 <span title="设置">**Set**</span> 和手工编辑方式取决于 <span title="输入类型">**Input type**</span>。改型时，原值保留，与新类型不兼容时值格显示为空。点 <span title="保存设置">**Save settings**</span> 将定义保存到 settings.ini。打开标注文件时会使用其中保存的定义。
+在 <span title="标记 → 类型">**Markers → Types**</span> 中可增删、停用和排序标记，编辑名称和 <span title="说明">**Tip**</span>。内部字段名以字母开头，可含数字和下划线，供坐标引用和 Boutlist 映射使用。<span title="原点">**Origin**</span> 的内部字段、名称、输入类型和样式固定，可调整顺序、<span title="启用">**Enabled**</span> 和 <span title="说明">**Tip**</span>。<span title="原点">**Origin**</span> 的坐标值在主表中设置。其余标记的 <span title="设置">**Set**</span> 和手工编辑方式取决于 <span title="输入类型">**Input type**</span>。改型时，原值保留，与新类型不兼容时值格显示为空。点 <span title="保存设置">**Save settings**</span> 将定义保存到 settings.ini。打开标注文件时会使用其中保存的定义。参见[视频第 6 章第 02 讲 · 01:05](https://www.youtube.com/watch?v=LINzExS79sU&t=65s)。
 
 <span title="添加区间">**Add range**</span> 新建一对带编号的 <span title="帧数">**Frame**</span> 字段，例如 `analysis_start_frame_2` 与 `analysis_end_frame_2`。同编号两端均启用、类型为 <span title="帧数">**Frame**</span> 且填好帧号后，才构成新增区间。两个无后缀的字段组成第 1 对。后续按相同的 `_N` 后缀配对，N 为大于等于 2 且无前导零的整数。程序根据字段名中的 `start` 或 `end` 使用左括号或右括号。第 2 对在进度条显示为 `【2` 和 `2】`，区间数量无固定限制。删除其中一端会移除这对定义。<span title="仅目标段">**Target only**</span> 保存和演示导出的 <span title="从起点到终点">**From Start to End**</span> 使用各分析区间的并集，包含端点，跳过区间之间的空档。
 
@@ -80,13 +80,13 @@ SQLite 和 CSV 的标注元数据均以 `info_points` 保存标记定义、值�
 ### 15.3.2 设置原点、参考点与方向
 
 1. 在 <span title="编辑 → 标记">**Edit → Markers**</span> 把 <span title="原点">**Origin**</span> 放到测量平面的固定点，在显示设置勾选 <span title="坐标轴">**Axis**</span>。若原点仍位于合法投影分支，即使在测量矩形外也可定义为 (0, 0)。
-2. 在 <span title="类型">**Type**</span> 中添加一个坐标参考点，例如平台左端。在端点清晰的画面放置该点并确认。
+2. 在 <span title="类型">**Type**</span> 中添加一个坐标参考点，例如平台左端。在端点清晰的画面放置该点并确认。参见[视频第 6 章第 05 讲 · 09:08](https://www.youtube.com/watch?v=LINzExS79sU&t=548s)。
 3. 再添加一个方向类型字段记录平台朝向，从左端 (100, 200) 拾取到右端 (300, 200)。自定义向量可作为方位基准，状态见 `direction_status`。要让整个测量坐标系沿平台方向，请将该向量放入 +X。
 4. 移动 <span title="原点">**Origin**</span>，观察全局坐标的变化，再撤销。同一标定下，同帧两点间的距离应保持一致。
 
 ### 15.3.3 几何测量与数值标记
 
-在 <span title="标记">**Markers**</span> → <span title="类型">**Types**</span> 添加一行，设置内部字段、名称与输入类型。回到标记表，选中值格后点 <span title="设置">**Set**</span>。每个字段保存一次观测，若需要同帧多组测量请建立不同字段。双击值格可修改原始值或清空。
+在 <span title="标记">**Markers**</span> → <span title="类型">**Types**</span> 添加一行，设置内部字段、名称与输入类型。回到标记表，选中值格后点 <span title="设置">**Set**</span>。每个字段保存一次观测，若需要同帧多组测量请建立不同字段。双击值格可修改原始值或清空。参见[视频第 6 章第 03 讲 · 04:19](https://www.youtube.com/watch?v=LINzExS79sU&t=259s)。
 
 | 类型 | 操作与结果 |
 | --- | --- |
@@ -134,7 +134,7 @@ bee_slip 记录事件时间，不要求确定蜜蜂长期 ID。事件不自动�
 ### 15.5.2 配置类型
 
 1. 在 <span title="编辑">**Edit**</span> → <span title="事件">**Events**</span> 点击 <span title="类型">**Types**</span>，打开非模态类型表。
-2. <span title="添加">**Add**</span> 新建定义，<span title="删除">**Delete**</span> 移除选中定义；Up／Down 上移或下移选中定义，调整下拉列表顺序。<span title="内部键">**Internal key**</span> 是稳定存储标识，只能以字母开头并包含字母、数字和下划线，不能重复。
+2. <span title="添加">**Add**</span> 新建定义，<span title="删除">**Delete**</span> 移除选中定义；Up／Down 上移或下移选中定义，调整下拉列表顺序。<span title="内部键">**Internal key**</span> 是稳定存储标识，只能以字母开头并包含字母、数字和下划线，不能重复。参见[视频第 6 章第 01 讲 · 00:04](https://www.youtube.com/watch?v=LINzExS79sU&t=4s)。
 3. <span title="启用">**Enabled**</span> 控制该类型是否可新增及是否显示其 HUD／条带；<span title="名称">**Name**</span> 控制下拉框、事件表和 HUD 中的名称。<span title="说明">**Tip**</span> 是可编辑的类型说明，显示在类型选项和事件单元格的悬停提示中，按输入原样保存到 INI。双击 <span title="颜色">**Color**</span> 选择颜色，表格以十六进制颜色代码 `#RRGGBB` 保存，应用于事件表和条带。
 4. <span title="条带">**Band**</span> 为 0 时隐藏该类型条带；1、2、3 分别使用进度条下方的三个条带行。条带隐藏不删除事件，也不禁止 HUD 显示。<span title="优先级">**Priority**</span> 控制重叠层次，整数越小越靠上，默认按类型序号填充。事件条带统一使用 0.7 不透明度。
 5. 有效修改即时预览名称、颜色和条带。<span title="关闭">**Close**</span> 接受修改并供本次运行使用，不写入 INI；<span title="取消">**Cancel**</span> 或窗口 × 放弃本次打开后的修改并恢复原显示。点击 <span title="保存设置">**Save settings**</span>，或在 <span title="显示设置">**Display**</span> 的保存范围选择 <span title="事件类型">**Event types**</span>／<span title="全部">**All**</span> 后保存，才供后续运行使用；保存成功后，<span title="取消">**Cancel**</span> 只放弃此后未保存的修改。
@@ -149,7 +149,7 @@ bee_slip 记录事件时间，不要求确定蜜蜂长期 ID。事件不自动�
 
 1. 在事件类型下拉框选择类型，清除已有事件选择。
 2. 定位起始帧，点击 <span title="开始">**Start**</span>；新事件先以 start=end 建立并被选中。
-3. 定位结束帧，点击 <span title="终点">**End**</span>；该事件更新为包含两端的区间，完成后清除选择。
+3. 定位结束帧，点击 <span title="终点">**End**</span>；该事件更新为包含两端的区间，完成后清除选择。参见[视频第 4 章第 33 讲 · 1:33:36](https://www.youtube.com/watch?v=okAY-_67r7o&t=5616s)。
 4. 在表格双击事件跳到其范围，播放区间前后确认边界。
 
 没有选中事件时点击 <span title="开始">**Start**</span> 或 <span title="终点">**End**</span> 都会以当前帧创建点事件。单帧事件使用 start=end，与区间共用结构，例如 `{"type":"bee_slip","start":2301,"end":2301}`。
@@ -160,7 +160,7 @@ bee_slip 记录事件时间，不要求确定蜜蜂长期 ID。事件不自动�
 
 ### 15.6.2 修改既有事件
 
-单击事件列选中，再次单击取消选择，均不跳转；Ctrl／Shift 支持多选。改变类型下拉框可更新所选事件的类型，定位新边界帧后用 <span title="开始">**Start**</span>／<span title="终点">**End**</span> 更新边界；F2 可直接编辑单元格。多个事件同时选中时，边界或类型修改可能作用于全部所选事件，执行前核对选择。
+单击事件列选中，再次单击取消选择，均不跳转；Ctrl／Shift 支持多选。改变类型下拉框可更新所选事件的类型，定位新边界帧后用 <span title="开始">**Start**</span>／<span title="终点">**End**</span> 更新边界；F2 可直接编辑单元格。多个事件同时选中时，边界或类型修改可能作用于全部所选事件，执行前核对选择。参见[视频第 6 章第 04 讲 · 07:46](https://www.youtube.com/watch?v=LINzExS79sU&t=466s)。
 
 表格每个事件为一列，各列共用宽度，拖动任一列边界可同步调整全部列；包含当前帧的事件加粗。选中格为黄色底纹，所选事件居中；有选择时切帧不改为跟随当前帧居中。按 Esc 或点击列名／行号取消选择。双击跳到区间内距当前帧最近的一帧；所选事件的条带显示窄反差描边。底部横向滚动条始终显示，直接滚轮横向滚动。条带层次由类型的 <span title="优先级">**Priority**</span> 决定。<span title="删除">**Delete**</span> 删除选中的事件记录，不删除轨迹框或原视频。事件编辑在 <span title="历史">**History**</span> 的 <span title="帧数">**Frames**</span> 列记录实际变动的帧范围，<span title="详情">**Details**</span> 记录新事件类型或原类型 → 新类型；摘要不包含未改动的事件。
 
@@ -170,7 +170,7 @@ bee_slip 记录事件时间，不要求确定蜜蜂长期 ID。事件不自动�
 
 ## 15.7 匹配 BORIS 事件、配对起止点与拆分区间
 
-1. 打开视频和已有标注，等待视频索引完成。进入 <span title="编辑 → 事件 → 事件类型 → 导入 BORIS">**Edit → Events → Event types → Import BORIS**</span>，也可从 <span title="文件 → 导入">**File → Import**</span> 选择工程。观察记录和转换路径两行始终显示。选择 BORIS 时只启用观察记录及对齐方式。
+1. 打开视频和已有标注，等待视频索引完成。进入 <span title="编辑 → 事件 → 事件类型 → 导入 BORIS">**Edit → Events → Event types → Import BORIS**</span>，也可从 <span title="文件 → 导入">**File → Import**</span> 选择工程。观察记录和转换路径两行始终显示。选择 BORIS 时只启用观察记录及对齐方式。参见[视频第 6 章第 07 讲 · 11:14](https://www.youtube.com/watch?v=LINzExS79sU&t=674s)。
 2. 选择一条观察记录。只有文件名唯一匹配时才自动选定。旧路径或改名视频需人工核对，同名也请检查画面、时长和观察记录编号。
 3. 默认用 <span title="事件时间">**Event time**</span>。扣除观察记录的时间偏移后，在视频时间戳中寻找最近帧。<span title="帧索引">**Frame index**</span> 适用于每条事件都有可靠零基帧号的同一视频，导入时加 1。预览统计两种方式定位不同的原始记录数。选择一种方式后检查几个已知事件。重新导入会替换当前参考。
 4. 点击 <span title="导入参考">**Import reference**</span>。事件表的 R1、R2 等列显示原始行为名，双击可跳到开始帧。参考只供查看，保存标注不会写入参考。进入 <span title="事件类型 → 匹配 BORIS">**Event types → Match BORIS**</span>，可逐行选择已启用的目标类型，也可先在事件类型表添加所需类型。

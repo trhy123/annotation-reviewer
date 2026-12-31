@@ -8,7 +8,7 @@ This chapter explains how to turn saved annotations into analysis results that c
 
 **From a box to a measurement.** Suppose frame 15 and ID 7 have `x=100, y=40, w=20, h=10`. Check **Current frame**, save the project and export CSV from the same state. Look up `frame=15` and `track_id=7` in both outputs. The center is `(100,40)` and the upper-left corner is `(90,35)`. A next center at `(103,44)` gives a displacement of 5 px. Check time, continuity and eligibility before deriving speed. For thorax motion, use that named point. These values illustrate the calculation.
 
-A trajectory can describe activity, changes in movement state, use of space, or when individuals approach one another. Write down what you will compare, how you will align observations, which time window you will use, and what counts as adequate observation. For example, a more active group may move more often or move faster when active. Use time spent moving and speed while moving to distinguish these possibilities, and interpret both in light of observation coverage.
+A trajectory can describe activity, changes in movement state, use of space, or when individuals approach one another. Write down what you will compare, how you will align observations, which time window you will use, and what counts as adequate observation. For example, a more active group may move more often or move faster when active. Use time spent moving and speed while moving to distinguish these possibilities, and interpret both in light of observation coverage. See [Video Ch. 9, Lesson 03 · 03:16](https://www.youtube.com/watch?v=X7lOxtVTfMk&t=196s).
 
 Decide whether the statistical unit is the animal, trial, enclosure, or another unit independently assigned to treatment. One annotation file can contain several **IDs**, and one animal can appear in several files or several tracks within a file. Record those relationships in a manifest and account for repeated observations of the same animal. Use positions and sliding windows to compute features, then determine sample size from the study design.
 
@@ -18,7 +18,7 @@ Keep the original records, reviewed annotations, analysis configuration, and out
 
 ### 22.2.1 Data stored in annotation files
 
-Use reviewed SQLite annotations when available. Manually tracked annotations and reviewed model outputs use the same structure. A row represents one annotation in one image. Use `frame` to locate the image and `track_id` to group positions. One image can contain multiple objects or duplicate rows for the same ID that require review. In analyses spanning multiple videos, assign each segment a sample identifier in the manifest. See [Data Fields](A_Glossary_and_Shortcuts.md#a3-data-fields) for field meanings and provenance.
+Use reviewed SQLite annotations when available. Manually tracked annotations and reviewed model outputs use the same structure. A row represents one annotation in one image. Use `frame` to locate the image and `track_id` to group positions. One image can contain multiple objects or duplicate rows for the same ID that require review. In analyses spanning multiple videos, assign each segment a sample identifier in the manifest. See [Data Fields](A_Glossary_and_Shortcuts.md#a3-data-fields) for field meanings and provenance. See [Video Ch. 7, Lesson 29 · 49:08](https://www.youtube.com/watch?v=GOuwlBghwIk&t=2948s).
 
 | Data | Storage |
 | --- | --- |
@@ -38,7 +38,7 @@ Inspect `metric_coordinate_contract` for Scale and Camera fingerprints, referenc
 
 ### 22.2.2 Read and analyze the data in Python
 
-This Python standard-library example reads an annotation file and computes path length in pixels, observed duration, and mean speed for each trajectory. Choose a reviewed file and confirm the analysis window and timing. It uses box centers and accumulates intervals only between consecutive frames with valid positions at both ends. **Review** duplicate frame numbers before choosing a record to include. The example reads one file, so that file identifies the project. This introductory example is for raw pixels in a fixed-camera clip with verified original speed and constant frame rate. It respects explicit `analysis_keep` exclusions. For registered geometry, identity/repair constraints, or VFR, use the shared Reader in §22.5 instead of extending this minimal reader.
+This Python standard-library example reads an annotation file and computes path length in pixels, observed duration, and mean speed for each trajectory. Choose a reviewed file and confirm the analysis window and timing. It uses box centers and accumulates intervals only between consecutive frames with valid positions at both ends. **Review** duplicate frame numbers before choosing a record to include. The example reads one file, so that file identifies the project. This introductory example is for raw pixels in a fixed-camera clip with verified original speed and constant frame rate. It respects explicit `analysis_keep` exclusions. For registered geometry, identity/repair constraints, or VFR, use the shared Reader in §22.5 instead of extending this minimal reader. See [Video Ch. 8, Lesson 20 · 30:58](https://www.youtube.com/watch?v=PBQZhfKY66g&t=1858s).
 
 ```python
 import csv
@@ -168,7 +168,7 @@ For track `1` in the example, the observed duration is 0.5 s, the path length is
 
 ### 22.2.3 Time and analysis windows
 
-Read saved timing evidence first. Consult the video or synchronization record when evidence is missing or editing, speed changes or subsampling need review.
+Read saved timing evidence first. Consult the video or synchronization record when evidence is missing or editing, speed changes or subsampling need review. See [Video Ch. 8, Lesson 17 · 26:42](https://www.youtube.com/watch?v=PBQZhfKY66g&t=1602s).
 
 Record the planned observation window and valid observations separately. A sequence of $N$ positions has $N-1$ intervals between the first and last position. If the method includes the final frame's exposure, define the time supported by that frame consistently. Retain frame numbers and the original time basis. Derive relative times for plots or event alignment so the source frames remain easy to locate.
 
@@ -258,7 +258,7 @@ To flag a candidate isolated jump, check the steps into and out of the position 
 
 ### 22.3.2 Repair short gaps and split long interruptions
 
-Set the maximum number of skipped frames, the maximum time between endpoints, and a plausibility criterion for the displacement. Choose thresholds using frame rate, target speed, and nearby behavior. At 25 fps, a single missing frame leaves about 0.08 s between endpoints. If the target can cross an entire region of interest in that time, verify region entries and proximity events even for a one-frame gap.
+Set the maximum number of skipped frames, the maximum time between endpoints, and a plausibility criterion for the displacement. Choose thresholds using frame rate, target speed, and nearby behavior. At 25 fps, a single missing frame leaves about 0.08 s between endpoints. If the target can cross an entire region of interest in that time, verify region entries and proximity events even for a one-frame gap. See [Video Ch. 8, Lesson 21 · 32:48](https://www.youtube.com/watch?v=PBQZhfKY66g&t=1968s).
 
 Interpolate only internal gaps with valid endpoints, continuous identity, and plausible motion. Linear interpolation approximates the path by connecting the endpoints. Record interpolated positions and any estimated times. Leave long interruptions, unobserved starts or ends, and uncertain identities missing. Treat observations on either side as separate continuous segments. Accumulate distance, classify states, and compute turns within those segments. Each valid segment can still contribute to the result.
 
@@ -284,7 +284,7 @@ Construct intervals between consecutive valid positions within each continuous s
 
 Speed peaks and acceleration are especially sensitive to noise, short intervals, and timing errors. Keep step speeds at the original scale and local averages over a wider time window when helpful. Spot-check peaks against reviewed footage.
 
-For example, consider positions 0, 3, and 3 cm spaced one second apart. With both intervals valid, the path length is 3 cm and mean speed is 1.5 cm/s. If the first interval is moving and the second stationary, the moving fraction is 50% and speed while moving is 3 cm/s. If a long gap occurs, recompute from the valid continuous segments and report missing time.
+For example, consider positions 0, 3, and 3 cm spaced one second apart. With both intervals valid, the path length is 3 cm and mean speed is 1.5 cm/s. If the first interval is moving and the second stationary, the moving fraction is 50% and speed while moving is 3 cm/s. If a long gap occurs, recompute from the valid continuous segments and report missing time. See [Video Ch. 9, Lesson 01 · 00:07](https://www.youtube.com/watch?v=X7lOxtVTfMk&t=7s).
 
 The three lengths sum to 5 + 5 + 1 = 11 cm. The durations sum to 0.04 + 0.08 + 0.08 = 0.20 s. Mean speed is 55 cm/s. Frame 5 is valid in isolation but contributes neither distance nor time because both neighbors are excluded.
 
@@ -305,7 +305,7 @@ Merge consecutive intervals of the same state into bouts. Choose durations, coun
 
 ### 22.4.3 Space use, entry, and dwell
 
-Decide whether you want to measure where a target visited or where it spent its time. For a time distribution, divide time in each region by valid observation time and include stationary time in the region. When consecutive points straddle a boundary, approximate time on each side by movement along a straight line at constant speed. Use a spatial buffer for entry and exit or a minimum dwell duration to avoid repeated entries caused by jitter. Record an initial position inside a region as an initial state, and an appearance inside after a long gap as an entry of unknown timing.
+Decide whether you want to measure where a target visited or where it spent its time. For a time distribution, divide time in each region by valid observation time and include stationary time in the region. When consecutive points straddle a boundary, approximate time on each side by movement along a straight line at constant speed. Use a spatial buffer for entry and exit or a minimum dwell duration to avoid repeated entries caused by jitter. Record an initial position inside a region as an initial state, and an appearance inside after a long gap as an entry of unknown timing. See [Video Ch. 9, Lesson 02 · 01:38](https://www.youtube.com/watch?v=X7lOxtVTfMk&t=98s).
 
 | Question | Metric and calculation |
 | --- | --- |
@@ -318,7 +318,7 @@ Use the same cell size, coordinate space, accessible area, and observation windo
 
 ### 22.4.4 Direction, turning, and path shape
 
-Displacement vectors estimate movement direction. Body orientation requires tracking body parts that establish an orientation. When displacement is comparable to localization error, successive angle measurements can vary widely. Use a minimum usable step length or sample each segment at fixed arc-length increments. Compute turning with circular differences. For example, the shortest turn from 179° to −179° is 2°. Document the axis orientation and signed-angle convention.
+Displacement vectors estimate movement direction. Body orientation requires tracking body parts that establish an orientation. When displacement is comparable to localization error, successive angle measurements can vary widely. Use a minimum usable step length or sample each segment at fixed arc-length increments. Compute turning with circular differences. For example, the shortest turn from 179° to −179° is 2°. Document the axis orientation and signed-angle convention. See [Video Ch. 8, Lesson 18 · 28:06](https://www.youtube.com/watch?v=PBQZhfKY66g&t=1686s).
 
 | Question | Metric and calculation |
 | --- | --- |
@@ -330,7 +330,7 @@ Report the sampling or resampling scale for angles and path geometry. Leave thes
 
 ### 22.4.5 Proximity and joint observation
 
-Calculate distance between individuals when both have reliable positions at the same time and in the same coordinate system. Synchronize different sources and define an acceptable tolerance for time matching. Use time when both are visible for proximity fractions and rates. Retain that joint time and the pairing rule so that occlusions can be accounted for when comparing event counts.
+Calculate distance between individuals when both have reliable positions at the same time and in the same coordinate system. Synchronize different sources and define an acceptable tolerance for time matching. Use time when both are visible for proximity fractions and rates. Retain that joint time and the pairing rule so that occlusions can be accounted for when comparing event counts. See [Video Ch. 8, Lesson 06 · 07:34](https://www.youtube.com/watch?v=PBQZhfKY66g&t=454s).
 
 Define a proximity bout using a distance threshold and minimum duration. Base the distance on a verified physical scale or body size, and record the exit rule and treatment of short gaps. For body contact, verify the relevant body parts or review the images. When analyzing many pairs, retain shared individuals, groups, and trials and aggregate using units appropriate to the study design.
 
@@ -347,7 +347,7 @@ Here both animals must be visible at each endpoint and their separation must be 
 
 ### 22.4.6 Event alignment and phase comparisons
 
-To determine whether movement changes around an event, define the reference event and time origin, then set equal-duration windows or apply a predefined window rule to each trial. Align frames or intervals using [Markers and Events](15_Markers_and_Events_Operations.md). Keep the original frame numbers and calculate relative time on a common basis. When event windows overlap, specify whether one interval can contribute to more than one window.
+To determine whether movement changes around an event, define the reference event and time origin, then set equal-duration windows or apply a predefined window rule to each trial. Align frames or intervals using [Markers and Events](15_Markers_and_Events_Operations.md). Keep the original frame numbers and calculate relative time on a common basis. When event windows overlap, specify whether one interval can contribute to more than one window. See [Video Ch. 8, Lesson 22 · 34:11](https://www.youtube.com/watch?v=PBQZhfKY66g&t=2051s).
 
 A latency to first entry or first action requires a defined start condition and endpoint. If the event has yet to be seen at the end of a trial, record the time through which it was observed. Check whether coverage and missing data differ by phase. Summarize results within animal or trial first, then account for pairing and repeated measures in group comparisons.
 
@@ -384,7 +384,7 @@ Download `AnnotationReviewer-analysis-example.zip` from the matching Reviewer re
 | `utils/`, `tests/` | Reusable reading and metrics utilities and the regression tests. |
 | `inputs/`, `output/` | Directories created locally for synthetic inputs and run results. |
 
-The example imports geometry, time and reader modules from `utils/` after installing the requirements. For a separate client that imports `ar_analysis_geometry` directly, install the matching optional wheel with `python -m pip install "path/to/downloaded-file.whl"` in that environment.
+The example imports geometry, time and reader modules from `utils/` after installing the requirements. For a separate client that imports `ar_analysis_geometry` directly, install the matching optional wheel with `python -m pip install "path/to/downloaded-file.whl"` in that environment. See [Video Ch. 9, Lesson 04 · 04:49](https://www.youtube.com/watch?v=X7lOxtVTfMk&t=289s).
 
 Run these commands in the example directory with your project's Python interpreter.
 
@@ -446,7 +446,7 @@ For an explicit ruler, use `ruler_s_cm` and the along-ruler step columns. For un
 
 ### 22.5.3 Run batches and trace results
 
-Copy the example to a fresh directory for your data and keep the original inputs. In `boutlist.csv`, give each sample a unique `sample_id` and its `annotation_file` relative to the manifest, or use an absolute path. Optional `metadata_file` names its matching sidecar. `first_frame` and `last_frame` are inclusive source-picture numbers. Choose a different manifest, configuration or destination with `--manifest`, `--config` and `--output`.
+Copy the example to a fresh directory for your data and keep the original inputs. In `boutlist.csv`, give each sample a unique `sample_id` and its `annotation_file` relative to the manifest, or use an absolute path. Optional `metadata_file` names its matching sidecar. `first_frame` and `last_frame` are inclusive source-picture numbers. Choose a different manifest, configuration or destination with `--manifest`, `--config` and `--output`. See [Video Ch. 8, Lesson 03 · 02:48](https://www.youtube.com/watch?v=PBQZhfKY66g&t=168s).
 
 Select the exact run with `python aggregate_statistics.py --run-dir output/run_xxx`. Full summaries require all samples. Add `--allow-partial` to inspect successful samples in `statistics_partial/`. The CSV files carry a `partial` flag and `status.json` lists failures. Summaries group by dimension and unit, average tracks within each sample, then summarize samples. The study design determines independent individuals and treatment replicates.
 
@@ -468,7 +468,7 @@ Colors, symbols and outlines live in the local settings.ini. Solid white rings m
 
 ## 22.6 Validate and document the method
 
-1. **Check trajectories by hand.** Verify formulas and boundary cases with straight motion, stationary positions, a return trip, missing frames, and a boundary crossing. After filling one internal missing frame in `demo_gap`, the observed duration is 0.7 s, the path length is 28 px, and mean speed is 40 px/s. An isolated position at the end helps locate the target and contributes no duration without an adjacent valid interval.
+1. **Check trajectories by hand.** Verify formulas and boundary cases with straight motion, stationary positions, a return trip, missing frames, and a boundary crossing. After filling one internal missing frame in `demo_gap`, the observed duration is 0.7 s, the path length is 28 px, and mean speed is 40 px/s. An isolated position at the end helps locate the target and contributes no duration without an adjacent valid interval. See [Video Ch. 8, Lesson 05 · 06:00](https://www.youtube.com/watch?v=PBQZhfKY66g&t=360s).
 2. **Verify with real clips.** Check that SQLite and CSV exports of the same annotations yield consistent frames, **IDs**, and coordinates. Include manual tracks, missing metadata, camera motion, and occlusions. **Review** clips near decision thresholds against the calculated classifications.
 3. **Reproduce the results.** Record input versions and exclusions, the actual timing basis and coordinate space, valid observations, repair and smoothing rules, metric denominators, statistical units, and code version. Rerun a representative sample from its manifest and configuration and compare the main results.
 
@@ -490,7 +490,7 @@ python -m pip install -r requirements.txt
 python reproduce.py --verify
 ```
 
-Each run writes a new `results` or numbered results folder. Verification checks the recorded input and reference hashes, then compares regenerated files. Numerical analysis tables allow relative and absolute tolerances of 1e-9 and 1e-10. Replay tables are checked exactly. When reference files are absent, run `python reproduce.py` without verification. The manifest lists the NumPy and pandas versions used. A successful check establishes reproducibility for this snapshot, without validating human judgements.
+Each run writes a new `results` or numbered results folder. Verification checks the recorded input and reference hashes, then compares regenerated files. Numerical analysis tables allow relative and absolute tolerances of 1e-9 and 1e-10. Replay tables are checked exactly. When reference files are absent, run `python reproduce.py` without verification. The manifest lists the NumPy and pandas versions used. A successful check establishes reproducibility for this snapshot, without validating human judgements. See [Video Ch. 9, Lesson 06 · 08:09](https://www.youtube.com/watch?v=X7lOxtVTfMk&t=489s).
 
 1. Read `quality.json` for units, valid positions, timing evidence and omitted plots. The trajectory table uses source frame numbers. Compare a simultaneous pair in `pairwise_distances.csv` with the two positions. Planar distance uses both axes. A one-dimensional ruler gives absolute separation along the ruler. Uncalibrated positions use pixels.
 2. Paths and summary distances use consecutive valid observations of the same class and ID. Duplicate identities in one frame, excluded positions, missing frames and explicit breaks interrupt the path. Mean speed divides the total linked distance by the corresponding duration. Unverified time leaves duration and speed blank. **Event types** are clipped to each frame interval and apply to the whole scene.
@@ -573,7 +573,7 @@ Legacy CSV can be opened, appended, or used to replace a source. After importing
 
 ### 22.8.2 Legacy CSV Compatibility Export
 
-Legacy CSV in **Save as** outputs a UTF-8 BOM frame-by-frame result table with annotation fields and required metadata. **Video** information and **Markers**, **Events**, **Scale**, and Camera JSON are written to the first row and to a same-name `.metadata.json` file. A CSV with annotation rows can be reopened from its embedded JSON alone. Keep the sidecar for an empty table. Range export includes both endpoints and preserves original frame numbers.
+Legacy CSV in **Save as** outputs a UTF-8 BOM frame-by-frame result table with annotation fields and required metadata. **Video** information and **Markers**, **Events**, **Scale**, and Camera JSON are written to the first row and to a same-name `.metadata.json` file. A CSV with annotation rows can be reopened from its embedded JSON alone. Keep the sidecar for an empty table. Range export includes both endpoints and preserves original frame numbers. See [Video Ch. 4, Lesson 34 · 1:51:54](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=6714s).
 
 CSV is a compact interchange format for results. Use SQLite to keep raw detections, audit records, and cross-session Undo/Redo. Exporting preserves the current working file path and unsaved state. CSV reimport reads complex objects in unknown extra columns as JSON text, and type inference may change leading zeros or null values.
 
@@ -581,7 +581,7 @@ CSV is a compact interchange format for results. Use SQLite to keep raw detectio
 
 Chapter 9 of the [English video tutorial](https://www.youtube.com/playlist?list=PLC6HEy3K8YdA) uses `LightStudy.zip` from the [release page](https://github.com/trhy123/annotation-reviewer/releases). Extract it and follow `README.md`. Use the two trajectory excerpts to check the metrics and the synthetic repeated trials to practice the statistical analysis.
 
-Give the assistant a research question, a definition of the independent unit, the metrics, and one to three de-identified sample files. If you use a boutlist, include the relevant rows and group definitions. The application source code is unnecessary. With no real samples, the assistant can test the public example and report which checks still require your data.
+Give the assistant a research question, a definition of the independent unit, the metrics, and one to three de-identified sample files. If you use a boutlist, include the relevant rows and group definitions. The application source code is unnecessary. With no real samples, the assistant can test the public example and report which checks still require your data. See [Video Ch. 9, Lesson 05 · 06:18](https://www.youtube.com/watch?v=X7lOxtVTfMk&t=378s).
 
 **Example · Define the denominator**　Compare mean movement speed in the first 10 seconds after stimulation. Use the thorax position in centimeters. Sum distances between consecutive valid observations, exclude interpolated points and divide by observed time. Report coverage. Treat a trial with no valid time as missing. Average repeated trials within each individual before comparing groups.
 

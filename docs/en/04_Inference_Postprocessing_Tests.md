@@ -4,7 +4,7 @@
 
 ## 4.1 Input and State Boundaries
 
-The input is a raw cache for the same video; local trials replay candidates and rebuild identity states without rerunning YOLO. The image, tables, selection highlighting, yellow bands, and Trail use the same browsing data source, without mixing in same-number IDs from the original review file. The settings window can be operated alongside the player and uses a separate taskbar window, with a default size of 840×810 (system scaling affects actual pixel dimensions).
+The input is a raw cache for the same video; local trials replay candidates and rebuild identity states without rerunning YOLO. The image, tables, selection highlighting, yellow bands, and Trail use the same browsing data source, without mixing in same-number IDs from the original review file. The settings window can be operated alongside the player and uses a separate taskbar window, with a default size of 840×810 (system scaling affects actual pixel dimensions). See [Video Ch. 7, Lesson 13 · 20:57](https://www.youtube.com/watch?v=GOuwlBghwIk&t=1257s).
 
 Browsing and computation do not modify original review data. **Explicit Raw edits write to the selected cache**; edits to postprocessed boxes affect only a result copy and are not automatically written back to Raw. Back up the cache before editing Raw. See 4.5 and 4.8 for saving changes and replay rules.
 
@@ -13,7 +13,7 @@ Browsing and computation do not modify original review data. **Explicit Raw edit
 1. Open the video, click **Choose raw** in **Control**, and select a cache for the same video; Raw appears immediately without automatic postprocessing computation.
 2. **Pause** the player at the time to inspect and click **Settings**.
 3. Enter the seconds to inspect before/after the current anchor in **Before (s)** / **After (s)**. These inputs only prepare the range, without clearing or recomputing the image; click **Center here** to apply the range around the current frame and compute. Choosing raw again does not restore an old absolute frame range; opening the settings window itself does not seek or compute.
-4. Editing the table's **Current** column neither starts computation nor switches away from the current Raw / result image. When ready, click **Center here** to apply the before/after seconds around the current player position and compute; **Update** computes the already established interval. Other parameter changes, **Use reference**, and **Apply / Close** do not compute automatically. **Stop** in the **Preview range** row stops computation and retains results completed earlier.
+4. Editing the table's **Current** column neither starts computation nor switches away from the current Raw / result image. When ready, click **Center here** to apply the before/after seconds around the current player position and compute; **Update** computes the already established interval. Other parameter changes, **Use reference**, and **Apply / Close** do not compute automatically. **Stop** in the **Preview range** row stops computation and retains results completed earlier. See [Video Ch. 4, Lesson 03 · 02:33](https://www.youtube.com/watch?v=e3ITx2qaUNQ&t=153s).
 5. **Updating preview…** at the top of the player indicates an update in progress. Calculated intervals may display temporary results before final cleanup, while uncalculated intervals continue showing original Raw / completed results. A new request cancels the old one; canceled, failed, or late results do not replace completed layers.
 6. Completion automatically switches to Mixed without requiring Load. Processed intervals display postprocessed boxes, while the rest of the cache range still displays Raw; processed frames with no boxes remain empty rather than falling back to Raw. Recalculation of overlapping intervals replaces only the overlap and retains other results.
 7. Click **Apply / Close** to save parameters when satisfied; run **Full replay** first when a formal result is required.
@@ -35,7 +35,7 @@ The table has four columns:
 
 Read-only Boolean values use √ / blank. Redundant trailing zeros are removed from numbers; selected cells have no emphasized border.
 
-The **Preset / Trial** drop-down selects a preset file or staged **Trial** and copies it to Reference. **Selecting a source or editing Reference does not modify Current**; only **Use reference** copies it to Current, without starting computation. Selecting another source resets the temporary Reference copy. To retain a configuration's effect, use **Use reference** first, complete its preview with **Center here** / Update, then **Keep trial**. Parameters in the complete configuration that are not exposed in the table are retained rather than lost when editing visible parameters.
+The **Preset / Trial** drop-down selects a preset file or staged **Trial** and copies it to Reference. **Selecting a source or editing Reference does not modify Current**; only **Use reference** copies it to Current, without starting computation. Selecting another source resets the temporary Reference copy. To retain a configuration's effect, use **Use reference** first, complete its preview with **Center here** / Update, then **Keep trial**. Parameters in the complete configuration that are not exposed in the table are retained rather than lost when editing visible parameters. See [Video Ch. 7, Lesson 14 · 22:16](https://www.youtube.com/watch?v=GOuwlBghwIk&t=1336s).
 
 **View** controls what the player displays:
 
@@ -62,7 +62,7 @@ Both **Loop** controls use the same player state; closing or canceling the param
 
 ## 4.5 Single-Individual Inspection, Recovery Markers, and Events
 
-Single-click a box or table row to select a target and display highlighting, top information, Edit ID / Range / xywh, yellow range bands, and trajectories; a single click does not hide other individuals. Double-click a box to enter single-individual filtering; double-click blank space or click **Clear focus** to exit. HUD indicates the current state. Raw **IDs**, including those of discarded boxes, are consistently italicized; Raw and Preview table sources and IDs are distinguished in blue/green, and the **Current frame** suffix switches according to the current frame's source.
+Single-click a box or table row to select a target and display highlighting, top information, Edit ID / Range / xywh, yellow range bands, and trajectories; a single click does not hide other individuals. Double-click a box to enter single-individual filtering; double-click blank space or click **Clear focus** to exit. HUD indicates the current state. Raw **IDs**, including those of discarded boxes, are consistently italicized; Raw and Preview table sources and IDs are distinguished in blue/green, and the **Current frame** suffix switches according to the current frame's source. See [Video Ch. 5, Lesson 18 · 27:36](https://www.youtube.com/watch?v=fH5uPhBIKCo&t=1656s).
 
 To inspect motion polylines, enable Trail Before / After in **Display** and select one or more **IDs**, using the existing trajectory length, style, and range controls. Both CPU and OpenGL previews use trajectories from the current source rather than inheriting old review identities; lines are not forced across missing frames, Raw / postprocessing boundaries, or different results. Dense back-and-forth polylines may suggest an ID switch for inspection, but cannot establish an error by themselves.
 
@@ -85,7 +85,7 @@ Select boxes to identify the source first, then specify ID, **Range**, class, or
 
 Ctrl / Shift adds selections, and rectangular selection in **Box** also uses current browsing data. Multiple-selection highlighting, yellow range bands, and Trail distinguish sources. Same-number IDs can be inspected side by side, but selections spanning Raw / different runs cannot be batch-edited directly as one numerical ID; select a single source first to avoid changing unrelated data. Merging retains the existing options for which side to keep on overlap and whether to interpolate.
 
-- Edit Raw: Writes detection rows to the cache while retaining original detection indices; added detections receive new indices to prevent old result provenance from pointing to new boxes. The corresponding cache can be edited only after inference stops.
+- Edit Raw: Writes detection rows to the cache while retaining original detection indices; added detections receive new indices to prevent old result provenance from pointing to new boxes. The corresponding cache can be edited only after inference stops. See [Video Ch. 5, Lesson 22 · 35:22](https://www.youtube.com/watch?v=fH5uPhBIKCo&t=2122s).
 - Edit **Preview**: The first change creates a result copy and modifies only postprocessed results. Manually added positions are blue estimated boxes.
 - **Apply to Raw**: Explicitly applies manual coordinate/class changes, deletions, and added positions from the current result to Raw; stable ID renumbering is not treated as a Raw ID change, and all algorithm output is not automatically copied over Raw.
 - **Undo / Redo**: Undoes/redoes preview edits in the current session, without affecting original review history. Canceling the settings window does not undo box edits.
@@ -113,7 +113,7 @@ Brown-red marks only directly changed positions and does not imply that later as
 
 ## 4.6 Identity Continuity and Geometric Position Controls
 
-Changes in box coordinates and ID switches are separate problems.
+Changes in box coordinates and ID switches are separate problems. See [Video Ch. 5, Lesson 23 · 39:33](https://www.youtube.com/watch?v=fH5uPhBIKCo&t=2373s).
 
 | Parameter | Effect and Tradeoff |
 | --- | --- |

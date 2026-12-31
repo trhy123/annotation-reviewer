@@ -39,7 +39,7 @@ A、B 均包括在范围内且不区分先后。A = 300、B = 200 等同选择 2
 
 ### 10.1.3 预览、实时计算与提交
 
-所有模式均须明确按 <span title="预览">**Preview**</span> 开始。进入预览后，该按钮文字变为 <span title="丢弃">**Discard**</span> 并保持按下状态，<span title="应用">**Apply**</span> 同时启用并高亮；退出后按钮恢复 <span title="预览">**Preview**</span>，<span title="应用">**Apply**</span> 取消高亮并禁用。仅设置端点、切换工具或修改未预览的参数不会启动编辑。已开启预览时，参数变化短暂合并后在后台计算；计算期间 <span title="应用">**Apply**</span> 暂时不可用。
+所有模式均须明确按 <span title="预览">**Preview**</span> 开始。进入预览后，该按钮文字变为 <span title="丢弃">**Discard**</span> 并保持按下状态，<span title="应用">**Apply**</span> 同时启用并高亮；退出后按钮恢复 <span title="预览">**Preview**</span>，<span title="应用">**Apply**</span> 取消高亮并禁用。仅设置端点、切换工具或修改未预览的参数不会启动编辑。已开启预览时，参数变化短暂合并后在后台计算；计算期间 <span title="应用">**Apply**</span> 暂时不可用。参见[视频第 4 章第 15 讲 · 24:41](https://www.youtube.com/watch?v=okAY-_67r7o&t=1481s)。
 
 灰线表示原轨迹，橙线及逐帧三角形表示预览，三角形方向对应帧序前进方向。当前帧的预览点带橙色圆环；悬停预览段显示对应帧号和橙色圆环，并在进度条显示相应位置。此预览反馈独立于 <span title="显示设置">**Display**</span> 的 <span title="轨迹拾取">**Trajectory picking**</span> 开关及范围设置。原轨迹的悬停反馈仍可显示，橙色预览反馈位于其上方。
 
@@ -85,7 +85,7 @@ A、B 均包括在范围内且不区分先后。A = 300、B = 200 等同选择 2
 ### 10.2.2 局部曲线修改规程
 
 1. 在可靠的两端之间选定范围，选择 <span title="编辑">**Edit**</span> 及 <span title="贝塞尔">**Bezier**</span>。
-2. 点击 <span title="预览">**Preview**</span>。初始预览保留原逐帧位置，不把整段替换成首尾直线。
+2. 点击 <span title="预览">**Preview**</span>。初始预览保留原逐帧位置，不把整段替换成首尾直线。参见[视频第 4 章第 17 讲 · 27:00](https://www.youtube.com/watch?v=okAY-_67r7o&t=1620s)。
 3. 在要改变方向的位置拖动已有方形锚点，或直接拖动曲线上的中间位置建立该帧锚点。
 4. 选择该锚点，调整两侧圆形手柄，控制进入和离开的切线方向及弯曲程度。
 5. 急弯用 <span title="折角">**Corner**</span> 分别控制两侧；连续圆滑转弯可用 <span title="平滑">**Smooth**</span>。
@@ -108,7 +108,7 @@ $$
 
 ### 10.2.4 缺帧与填补缺帧
 
-不勾选 <span title="填补缺帧">**Fill gaps**</span> 时，默认保留缺帧，不以自动补点方式跨越没有标注的区间。若需要推定已有两点之间的漏标帧，必须在 <span title="预览">**Preview**</span> 前勾选 <span title="填补缺帧">**Fill gaps**</span>。
+不勾选 <span title="填补缺帧">**Fill gaps**</span> 时，默认保留缺帧，不以自动补点方式跨越没有标注的区间。若需要推定已有两点之间的漏标帧，必须在 <span title="预览">**Preview**</span> 前勾选 <span title="填补缺帧">**Fill gaps**</span>。参见[视频第 4 章第 20 讲 · 31:48](https://www.youtube.com/watch?v=okAY-_67r7o&t=1908s)。
 
 填充先在相邻已有位置之间按帧比例插值 `x/y/w/h`，再允许进一步编辑形状。仅填充已有位置夹住的内部空档，不在最早或最晚已有点外侧延伸。新增记录标为 `curve_fill`，与自动识别成功不同。
 
@@ -140,7 +140,7 @@ $$
 ### 10.3.1 标准规程
 
 1. 选中 ID 和要重画的帧段，选择 <span title="绘制">**Draw**</span>。
-2. 检查 <span title="保留端点">**Keep endpoints**</span> 与 <span title="控制点像素">**Controls px**</span>，点击 <span title="预览">**Preview**</span>。
+2. 检查 <span title="保留端点">**Keep endpoints**</span> 与 <span title="控制点像素">**Controls px**</span>，点击 <span title="预览">**Preview**</span>。参见[视频第 3 章第 11 讲 · 14:52](https://www.youtube.com/watch?v=qmZ_DdPTUTk&t=892s)。
 3. 在视频区域按住左键，沿希望的空间路径画出一笔。
 4. 松开左键，等待后台生成逐帧预览。
 5. 检查两端衔接及各帧分配；不合适时 Ctrl + Z 撤回一笔或重新绘制。
@@ -209,7 +209,7 @@ $$
 
 <span title="平滑">**Smooth**</span> 不增加帧，不跨实际缺帧进行连续平滑。每个连续段端点、<span title="锁定">**Lock**</span> 点以及启用 <span title="保留折角">**Keep corners**</span> 时识别的明显转弯受到保护。
 
-<span title="稳定坐标">**Stabilized**</span> 要求开启 <span title="视野补偿">**Camera compensation**</span>。勾选时，平滑计算与 <span title="最大像素">**Max px**</span> 使用稳定坐标。清除时，平滑计算与 <span title="最大像素">**Max px**</span> 使用各帧原图坐标。两种情况下，开启 <span title="视野">**Camera**</span> 补偿的画布都会显示补偿后的预览。状态中的位移统计和 <span title="应用">**Apply**</span> 写入的框中心使用原图坐标。
+<span title="稳定坐标">**Stabilized**</span> 要求开启 <span title="视野补偿">**Camera compensation**</span>。勾选时，平滑计算与 <span title="最大像素">**Max px**</span> 使用稳定坐标。清除时，平滑计算与 <span title="最大像素">**Max px**</span> 使用各帧原图坐标。两种情况下，开启 <span title="视野">**Camera**</span> 补偿的画布都会显示补偿后的预览。状态中的位移统计和 <span title="应用">**Apply**</span> 写入的框中心使用原图坐标。参见[视频第 4 章第 21 讲 · 33:13](https://www.youtube.com/watch?v=okAY-_67r7o&t=1993s)。
 
 > **示例**　蜜蜂基本静止，但视野轻晃。直接对源坐标强平滑可能把真实视野位移当作标记噪声；先建立可靠 <span title="视野">**Camera**</span> 补偿并选 <span title="稳定坐标">**Stabilized**</span>，可在稳定参考系中处理剩余抖动。
 
@@ -242,7 +242,7 @@ $$
 | `Transition %`（过渡 %） | 50，0–100 | <span title="缓入缓出">**Ease in/out**</span>、<span title="考虑曲率">**Curvature-aware**</span> |
 | <span title="首尾">**Ends**</span> | <span title="保留">**Keep**</span>，可选 <span title="停止">**Stop**</span> | <span title="缓入缓出">**Ease in/out**</span>、<span title="考虑曲率">**Curvature-aware**</span> |
 
-参数区分两行显示；模式不使用的字段不可用。改变参数自动预览，<span title="应用">**Apply**</span> 后提交，Ctrl + Z 可在提交前逐步撤销。
+参数区分两行显示；模式不使用的字段不可用。改变参数自动预览，<span title="应用">**Apply**</span> 后提交，Ctrl + Z 可在提交前逐步撤销。参见[视频第 4 章第 16 讲 · 25:53](https://www.youtube.com/watch?v=okAY-_67r7o&t=1553s)。
 
 ### 10.5.3 影响的数学含义
 
@@ -260,7 +260,7 @@ $$
 
 ### 10.5.4 匀速
 
-按帧进度在路径弧长上均匀分布。对于连续帧段，100% <span title="影响">**Influence**</span> 时每相邻帧经过相同路径长度。
+按帧进度在路径弧长上均匀分布。对于连续帧段，100% <span title="影响">**Influence**</span> 时每相邻帧经过相同路径长度。参见[视频第 4 章第 19 讲 · 29:40](https://www.youtube.com/watch?v=okAY-_67r7o&t=1780s)。
 
 > **示例**　五个连续帧沿直线路径的原位置为 0、10、20、60、100 px。<span title="匀速">**Uniform speed**</span>、<span title="影响">**Influence**</span> = 100% 后为 0、25、50、75、100；50% 后为 0、17.5、35、67.5、100。
 
@@ -320,7 +320,7 @@ $$
 ### 10.6.1 参数与规程
 
 1. 选中 ID 和整个或局部帧段，选择 <span title="变换">**Transform**</span>。
-2. 检查默认中心；初次进入时为该段路径包围盒中心。
+2. 检查默认中心；初次进入时为该段路径包围盒中心。参见[视频第 4 章第 18 讲 · 28:10](https://www.youtube.com/watch?v=okAY-_67r7o&t=1690s)。
 3. 输入 X/Y offset，或设置 <span title="标尺">**Scale**</span>、<span title="旋转">**Rotate**</span>。需要指定旋转中心时使用 <span title="中心 X">**Center X**</span>/Y 或 <span title="拾取中心">**Pick center**</span> 后在视频中点击。
 4. 检查实时预览及两端与范围外轨迹的衔接。
 5. <span title="应用">**Apply**</span> 提交，或 <span title="丢弃">**Discard**</span> 丢弃。
