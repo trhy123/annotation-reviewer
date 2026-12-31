@@ -62,6 +62,23 @@ class SourceForgeMirrorTests(unittest.TestCase):
                       page['index.html'])
         self.assertNotIn('/download', page['index.html'])
 
+    def test_mirror_links_to_local_pdfs_and_the_english_playlist(self):
+        home = 'https://github.com/trhy123/annotation-reviewer'
+        self.release['body'] = (
+            f'#### Versioned manuals in Markdown\n\n- [English manual]({home}/blob/main/docs/en/)\n\n'
+            f'#### Offline PDFs\n\n- [English PDF]({self.url})\n\n'
+            f'#### Tutorials\n\n- Tutorial files\n\nOriginal software [AGPL-3.0-only]({home}/blob/main/LICENSE).\n'
+            f'<{home}>\n{home}/issues\n')
+        assets = {self.pdf: self.release['assets'][0]}
+        notes = mirror.mirror_notes(self.release, assets)
+        self.assertNotIn('github.com', notes)
+        self.assertNotIn('Versioned manuals', notes)
+        self.assertIn('Original software AGPL-3.0-only.', notes)
+        self.assertIn('/files/0.84/' + self.pdf + '/download', notes)
+        self.assertEqual(notes.count(mirror.TUTORIAL_VIDEO), 1)
+        self.release['body'] = notes
+        self.assertEqual(mirror.mirror_notes(self.release, assets), notes)
+
     def test_discarded_readme_keeps_previous_redirect(self):
         def stale(cmd, cwd, text, input):
             (Path(cwd) / 'received').write_bytes(b'old')

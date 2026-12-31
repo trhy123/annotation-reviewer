@@ -2,9 +2,18 @@
 
 [English](README.md) | 中文
 
+Annotation Reviewer 是一款跨平台视频标注审阅、编辑与半自动追踪工具，支持 Windows、macOS 和 Linux。
+
+| 下载程序和手册 | 最新版 | 历史版本 |
+|---|---|---|
+| GitHub | [查看最新文件](https://github.com/trhy123/annotation-reviewer/releases/latest) | [全部发布记录](https://github.com/trhy123/annotation-reviewer/releases) |
+| SourceForge | [查看最新文件](https://annotation-reviewer.sourceforge.io/latest/) | [可用版本](https://sourceforge.net/projects/annotation-reviewer/files/) |
+
+[操作手册](docs/zh/00_操作手册.md) · [英文视频教程（YouTube）](https://www.youtube.com/playlist?list=PLC6HEy3K8YdA)
+
 ![Annotation Reviewer interface](packaging/AnnotationReviewerUI_view1.png)
 
-跨平台 Qt 视频标注审核工具，包含独立打包的 YOLO `InferenceWorker`。程序用于视频播放、标注呈现与编辑、手工轨迹对齐匹配、模型推理与结果审核及带标注视频导出。每视频一个 SQLite 标注文件，包含 raw、final、metadata 和历史命令；旧 CSV 可导入。Save 写回当前 SQLite，Save as 默认带日期时间，可另存 SQLite 或兼容导出旧 CSV。
+程序基于 Qt 开发，包含独立打包的 YOLO `InferenceWorker`。支持视频播放、标注呈现与编辑、手工轨迹对齐匹配、模型推理与结果审核及带标注视频导出。每视频一个 SQLite 标注文件，包含 raw、final、metadata 和历史命令；旧 CSV 可导入。Save 写回当前 SQLite，Save as 默认带日期时间，可另存 SQLite 或兼容导出旧 CSV。
 
 ## 主要功能
 
@@ -193,11 +202,6 @@ release/         # 最终目录和压缩包
 ```
 
 ## 版本发布
-
-| 下载程序和手册 | 最新版 | 历史版本 |
-|---|---|---|
-| GitHub | [查看最新文件](https://github.com/trhy123/annotation-reviewer/releases/latest) | [全部发布记录](https://github.com/trhy123/annotation-reviewer/releases) |
-| SourceForge | [查看最新文件](https://annotation-reviewer.sourceforge.io/latest/) | [可用版本](https://sourceforge.net/projects/annotation-reviewer/files/) |
 
 所有版本都具备相同的应用功能，只是 YOLO 检测器的硬件加速推理方式有区别：CUDA 版本支持在 NVIDIA GPU 和 CPU 上进行推理处理，而 CPU 版本则仅支持在 CPU 上进行处理。对于 macOS 系统，如果硬件支持 Metal 框架，原生版本还支持通过 GPU 进行加速处理。如不需要或无法使用 NVIDIA GPU 进行推理，下载 CPU 版本即可。
 

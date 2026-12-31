@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-跟随视频第 9 章操作时，请下载 [LightStudy.zip](LightStudy.zip) 或从对应[发行版](https://github.com/trhy123/annotation-reviewer/releases)下载同名附件，解压后阅读 `LightStudy/README_zh.md`。下文的录制工具仅供制作视频使用。
+跟随[英文视频教程](https://www.youtube.com/playlist?list=PLC6HEy3K8YdA)第 9 章操作时，请下载 [LightStudy.zip](LightStudy.zip) 或从对应[发行版](https://github.com/trhy123/annotation-reviewer/releases)下载同名附件，解压后阅读 `LightStudy/README_zh.md`。下文的录制工具仅供制作视频使用。
 
 进入仓库根目录，使用能启动 Reviewer 的 Python 环境，并确认命令行能运行 `ffmpeg` 和 `ffprobe`。录制器会启动独立的 Qt 离屏窗口，记录软件画面、对话框和下拉选项，不录制桌面、麦克风或系统音频。
 

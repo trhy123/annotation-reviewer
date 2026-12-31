@@ -2,9 +2,18 @@
 
 English | [中文](README_zh.md)
 
+Review and edit video annotations, track objects semi-automatically, and export the results for analysis on Windows, macOS, and Linux.
+
+| Download Annotation Reviewer | Latest release | All versions |
+|---|---|---|
+| GitHub | [Latest files](https://github.com/trhy123/annotation-reviewer/releases/latest) | [Release history](https://github.com/trhy123/annotation-reviewer/releases) |
+| SourceForge | [Latest files](https://annotation-reviewer.sourceforge.io/latest/) | [Available versions](https://sourceforge.net/projects/annotation-reviewer/files/) |
+
+[User manual](docs/en/00_Annotation_Reviewer_User_Manual.md) · [Video tutorial in English on YouTube](https://www.youtube.com/playlist?list=PLC6HEy3K8YdA)
+
 ![Annotation Reviewer interface](packaging/AnnotationReviewerUI_view1.png)
 
-A cross-platform Qt application for reviewing video annotations, with a separately packaged YOLO `InferenceWorker`. It supports video playback, annotation display and editing, manual-trajectory alignment and matching, model inference, and annotated-video export. Each video has one SQLite annotation file containing raw data, final annotations, metadata, and command history. Existing CSV files can be imported. Save updates the current SQLite file; Save as adds a timestamp by default and can write SQLite or export a compatible CSV file.
+The Qt application includes a separately packaged YOLO `InferenceWorker`. It supports video playback, annotation display and editing, manual-trajectory alignment and matching, model inference, and annotated-video export. Each video has one SQLite annotation file containing raw data, final annotations, metadata, and command history. Existing CSV files can be imported. Save updates the current SQLite file; Save as adds a timestamp by default and can write SQLite or export a compatible CSV file.
 
 ## Main Features
 
@@ -193,11 +202,6 @@ release/         # Final application folders and archives
 ```
 
 ## Releases
-
-| Download Annotation Reviewer | Latest release | All versions |
-|---|---|---|
-| GitHub | [Latest files](https://github.com/trhy123/annotation-reviewer/releases/latest) | [Release history](https://github.com/trhy123/annotation-reviewer/releases) |
-| SourceForge | [Latest files](https://annotation-reviewer.sourceforge.io/latest/) | [Available versions](https://sourceforge.net/projects/annotation-reviewer/files/) |
 
 All packages provide the same application features; they differ in the hardware acceleration available for YOLO inference. CUDA packages support NVIDIA GPU and CPU inference, while CPU packages use the CPU. Native macOS builds also support GPU inference through Metal when the hardware supports it. Choose a CPU package if you do not need or cannot use NVIDIA GPU inference.
 

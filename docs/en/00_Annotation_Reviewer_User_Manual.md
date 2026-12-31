@@ -4,6 +4,8 @@
 
 ## 0.1 How to use this manual
 
+[Download the latest version on SourceForge](https://annotation-reviewer.sourceforge.io/latest/) · [Video tutorial in English on YouTube](https://www.youtube.com/playlist?list=PLC6HEy3K8YdA)
+
 Start with the files you have and the result you need. Use the table below or follow the [walkthrough in Appendix B](B_Review_Walkthrough.md).
 
 ![Fig 0-1](../figures/Fig_0-1_first-frame.png)\

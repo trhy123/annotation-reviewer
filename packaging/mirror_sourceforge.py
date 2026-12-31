@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
-from release_assets import checked_asset
+from release_assets import TUTORIAL_VIDEO, checked_asset
 
 ROOT = '/home/frs/project/annotation-reviewer'
 WEB = '/home/project-web/annotation-reviewer/htdocs/latest/'
@@ -40,10 +40,25 @@ def upload(temp, server, folder, document):
         raise RuntimeError(f'Remote {document} differs from the uploaded copy')
 
 
+def mirror_notes(release, assets):
+    tag = release['tag_name']
+    notes = (release['body'] or f'### Annotation Reviewer {tag}').replace('\r\n', '\n')
+    notes = re.sub(r' ?Use \*\*SHA256SUMS\.txt\*\* to verify the downloads\.', '', notes)
+    for name, asset in assets.items():
+        notes = notes.replace(asset['browser_download_url'],
+                              f'{FILES}{quote(tag)}/{quote(name)}/download')
+    # The mirror hosts the PDFs, but not the Markdown manuals or repository files.
+    notes = re.sub(r'(?m)^#### Versioned manuals in Markdown\n\n(?:- .+\n)+\n?', '', notes)
+    github = r'https?://(?:github\.com|raw\.githubusercontent\.com)/'
+    notes = re.sub(r'\[([^\]\n]+)\]\(' + github + r'[^)\n]+\)', r'\1', notes, flags=re.I)
+    notes = re.sub(r'<?' + github + r'[^\s<>]+>?', '', notes, flags=re.I)
+    if TUTORIAL_VIDEO not in notes:
+        notes = notes.replace('#### Tutorials\n\n', f'#### Tutorials\n\n{TUTORIAL_VIDEO}\n', 1)
+    return notes.strip() + '\n'
+
+
 def upload_release(release, assets):
     tag = release['tag_name']
-    notes = release['body'] or f'### Annotation Reviewer {tag}'
-    notes = re.sub(r' ?Use \*\*SHA256SUMS\.txt\*\* to verify the downloads\.', '', notes)
     with tempfile.TemporaryDirectory() as temp:
         patterns = [arg for name in assets for arg in ('--pattern', name)]
         subprocess.run(['gh', 'release', 'download', tag, '--dir', temp, *patterns], check=True)
@@ -51,9 +66,7 @@ def upload_release(release, assets):
             with (Path(temp) / name).open('rb') as f:
                 if 'sha256:' + hashlib.file_digest(f, 'sha256').hexdigest() != asset['digest']:
                     raise ValueError('GitHub asset digest mismatch: ' + name)
-            notes = notes.replace(asset['browser_download_url'],
-                                  f'{FILES}{quote(tag)}/{quote(name)}/download')
-        (Path(temp) / 'README.md').write_text(notes.strip() + '\n', encoding='utf-8')
+        (Path(temp) / 'README.md').write_text(mirror_notes(release, assets), encoding='utf-8')
         upload(temp, 'frs.sourceforge.net', f'{ROOT}/{tag}/', 'README.md')
 
 

@@ -2,7 +2,7 @@
 
 [中文说明](README_zh.md)
 
-To follow Chapter 9, download [LightStudy.zip](LightStudy.zip) here or from the matching [Release](https://github.com/trhy123/annotation-reviewer/releases). Extract it and open `LightStudy/README.md`. The recorder below is only for making videos.
+To follow Chapter 9 of the [English video tutorial](https://www.youtube.com/playlist?list=PLC6HEy3K8YdA), download [LightStudy.zip](LightStudy.zip) here or from the matching [Release](https://github.com/trhy123/annotation-reviewer/releases). Extract it and open `LightStudy/README.md`. The recorder below is only for making videos.
 
 Run these examples from the repository root with the Reviewer Python environment and FFmpeg on PATH. Choose new output names. The recorder opens a Qt window on the offscreen platform and captures its contents and dialogs. It can add a cursor, input badges and captions in the language of the supplied text. It records no desktop or audio.
 

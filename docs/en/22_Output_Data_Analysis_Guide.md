@@ -579,7 +579,7 @@ CSV is a compact interchange format for results. Use SQLite to keep raw detectio
 
 ## 22.9 Asking an AI assistant to build an analysis program
 
-Chapter 9 of the video tutorial uses `LightStudy.zip` from the [release page](https://github.com/trhy123/annotation-reviewer/releases). Extract it and follow `README.md`. Use the two trajectory excerpts to check the metrics and the synthetic repeated trials to practice the statistical analysis.
+Chapter 9 of the [English video tutorial](https://www.youtube.com/playlist?list=PLC6HEy3K8YdA) uses `LightStudy.zip` from the [release page](https://github.com/trhy123/annotation-reviewer/releases). Extract it and follow `README.md`. Use the two trajectory excerpts to check the metrics and the synthetic repeated trials to practice the statistical analysis.
 
 Give the assistant a research question, a definition of the independent unit, the metrics, and one to three de-identified sample files. If you use a boutlist, include the relevant rows and group definitions. The application source code is unnecessary. With no real samples, the assistant can test the public example and report which checks still require your data.
 

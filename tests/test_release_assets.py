@@ -27,6 +27,7 @@ class ReleaseAssetsTests(unittest.TestCase):
         notes = assets.release_notes("owner/app", "1.0", [name])
         self.assertIn("/download/1.0/LightStudy.zip", notes)
         self.assertIn("#### Tutorials", notes)
+        self.assertIn(assets.TUTORIAL_VIDEO, notes)
         self.assertNotIn("#### Analysis and statistics example", notes)
 
     def test_chinese_manual_editions_are_distinct(self):
@@ -71,6 +72,7 @@ class ReleaseAssetsTests(unittest.TestCase):
         previous = previous.replace('<!-- /ar:builds -->', f'- {legacy}: `{"c"*40}`\n<!-- /ar:builds -->')
         updated = publisher.updated_notes(repo, tag, names, previous, [old[1]], 'd'*40, False)
         self.assertEqual(updated.count('#### Tutorials'), 1)
+        self.assertEqual(updated.count(assets.TUTORIAL_VIDEO), 1)
         self.assertLess(updated.index('#### Tutorials'), updated.index('LightStudy.zip'))
         self.assertLess(updated.index('LightStudy.zip'), updated.index('#### Analysis and statistics example'))
         self.assertEqual(updated, body.replace('/blob/0.82/docs/', f'/blob/{"d"*40}/docs/'))
