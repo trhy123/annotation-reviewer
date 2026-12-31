@@ -194,7 +194,10 @@ release/         # Final application folders and archives
 
 ## Releases
 
-[Download Annotation Reviewer](https://github.com/trhy123/annotation-reviewer/releases)
+| Download Annotation Reviewer | Latest release | All versions |
+|---|---|---|
+| GitHub | [Latest files](https://github.com/trhy123/annotation-reviewer/releases/latest) | [Release history](https://github.com/trhy123/annotation-reviewer/releases) |
+| SourceForge | [Latest files](https://annotation-reviewer.sourceforge.io/latest/) | [Available versions](https://sourceforge.net/projects/annotation-reviewer/files/) |
 
 All packages provide the same application features; they differ in the hardware acceleration available for YOLO inference. CUDA packages support NVIDIA GPU and CPU inference, while CPU packages use the CPU. Native macOS builds also support GPU inference through Metal when the hardware supports it. Choose a CPU package if you do not need or cannot use NVIDIA GPU inference.
 

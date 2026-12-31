@@ -194,7 +194,10 @@ release/         # 最终目录和压缩包
 
 ## 版本发布
 
-[下载程序](https://github.com/trhy123/annotation-reviewer/releases)
+| 下载程序和手册 | 最新版 | 历史版本 |
+|---|---|---|
+| GitHub | [查看最新文件](https://github.com/trhy123/annotation-reviewer/releases/latest) | [全部发布记录](https://github.com/trhy123/annotation-reviewer/releases) |
+| SourceForge | [查看最新文件](https://annotation-reviewer.sourceforge.io/latest/) | [可用版本](https://sourceforge.net/projects/annotation-reviewer/files/) |
 
 所有版本都具备相同的应用功能，只是 YOLO 检测器的硬件加速推理方式有区别：CUDA 版本支持在 NVIDIA GPU 和 CPU 上进行推理处理，而 CPU 版本则仅支持在 CPU 上进行处理。对于 macOS 系统，如果硬件支持 Metal 框架，原生版本还支持通过 GPU 进行加速处理。如不需要或无法使用 NVIDIA GPU 进行推理，下载 CPU 版本即可。
 

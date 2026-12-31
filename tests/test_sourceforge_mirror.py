@@ -22,27 +22,36 @@ class SourceForgeMirrorTests(unittest.TestCase):
                          browser_download_url=self.url), dict(name='SHA256SUMS.txt'),
                     dict(name='Source code.zip'), dict(name='Source code.tar.gz')])
 
-    def test_mirror_only_touches_latest_version_and_redirect(self):
-        uploads = []
+        self.uploads = []
+        self.enterContext(patch.dict('os.environ', SF_USER='test'))
 
-        def run(cmd, check):
-            if cmd[:3] == ['gh', 'release', 'download']:
-                self.assertEqual(cmd[6:], ['--pattern', self.pdf])
-                (Path(cmd[5]) / self.pdf).write_bytes(b'pdf')
-            else:
-                self.assertEqual(cmd[0], 'rsync')
-                self.assertNotIn('--delete', cmd)
-                uploads.append((cmd[-1], {p.name: p.read_text(encoding='utf-8')
+    def run_transfer(self, cmd, check):
+        if cmd[:3] == ['gh', 'release', 'download']:
+            self.assertEqual(cmd[6:], ['--pattern', self.pdf])
+            (Path(cmd[5]) / self.pdf).write_bytes(b'pdf')
+        else:
+            self.assertEqual(cmd[0], 'rsync')
+            self.assertNotIn('--delete', cmd)
+            self.assertNotIn('--delay-updates', cmd)
+            self.uploads.append((cmd[-1], {p.name: p.read_text(encoding='utf-8')
                                            for p in Path(cmd[-2]).iterdir()}))
 
-        with patch.dict('os.environ', SF_USER='test'), \
-                patch.object(mirror, 'api', return_value=self.release) as api, \
-                patch.object(mirror.subprocess, 'run', run), \
-                patch.object(mirror, 'sftp', return_value={self.pdf, 'README.md'}) as sftp:
+    def read_back(self, cmd, cwd, text, input):
+        destination, files = self.uploads[-1]
+        host, folder = destination.split(':')
+        doc = 'README.md' if host.endswith('@frs.sourceforge.net') else 'index.html'
+        self.assertEqual(cmd, ['sftp', '-q', '-b', '-', host])
+        self.assertEqual(input, f'cd {folder}\nls -1\nget {doc} received\n')
+        (Path(cwd) / 'received').write_text(files[doc], encoding='utf-8')
+        return '\n'.join(files)
+
+    def test_mirror_only_touches_latest_version_and_redirect(self):
+        with patch.object(mirror, 'api', return_value=self.release) as api, \
+                patch.object(mirror.subprocess, 'run', self.run_transfer), \
+                patch.object(mirror.subprocess, 'check_output', self.read_back):
             mirror.mirror()
         self.assertEqual([c.args for c in api.call_args_list], [('/latest',), ('/latest',)])
-        sftp.assert_called_once_with('cd 0.84', 'ls -1')
-        (folder, files), (web, page) = uploads
+        (folder, files), (web, page) = self.uploads
         self.assertTrue(folder.endswith(':/home/frs/project/annotation-reviewer/0.84/'))
         self.assertEqual(set(files), {self.pdf, 'README.md'})
         self.assertNotIn('SHA256SUMS', files['README.md'])
@@ -53,13 +62,21 @@ class SourceForgeMirrorTests(unittest.TestCase):
                       page['index.html'])
         self.assertNotIn('/download', page['index.html'])
 
-    def test_incomplete_upload_or_changed_version_keeps_previous_redirect(self):
-        for listing, last in [({self.pdf}, self.release),
-                              ({self.pdf, 'README.md'}, dict(self.release, id=2))]:
-            with patch.object(mirror, 'api', side_effect=[self.release, last]), \
-                    patch.object(mirror, 'upload_release'), \
-                    patch.object(mirror, 'sftp', return_value=listing), \
-                    patch.object(mirror, 'publish_redirect') as redirect:
-                with self.assertRaisesRegex(RuntimeError, 'Incomplete upload'):
-                    mirror.mirror()
-                redirect.assert_not_called()
+    def test_discarded_readme_keeps_previous_redirect(self):
+        def stale(cmd, cwd, text, input):
+            (Path(cwd) / 'received').write_bytes(b'old')
+            return self.pdf + '\nREADME.md\n'
+
+        with patch.object(mirror, 'api', return_value=self.release), \
+                patch.object(mirror.subprocess, 'run', self.run_transfer), \
+                patch.object(mirror.subprocess, 'check_output', stale):
+            with self.assertRaisesRegex(RuntimeError, 'Remote README.md differs'):
+                mirror.mirror()
+        self.assertEqual(len(self.uploads), 1)
+
+    def test_changed_version_keeps_previous_redirect(self):
+        with patch.object(mirror, 'api', side_effect=[self.release, dict(self.release, id=2)]), \
+                patch.object(mirror, 'upload_release'), patch.object(mirror, 'publish_redirect') as redirect:
+            with self.assertRaisesRegex(RuntimeError, 'Release changed'):
+                mirror.mirror()
+            redirect.assert_not_called()

@@ -25,16 +25,19 @@ def api(path):
     return json.loads(subprocess.check_output(['gh', 'api', 'repos/{owner}/{repo}/releases' + path]))
 
 
-def sftp(*commands):
-    batch = '\n'.join(['cd ' + ROOT, *commands, ''])
-    host = os.environ['SF_USER'] + '@frs.sourceforge.net'
-    output = subprocess.check_output(['sftp', '-q', '-b', '-', host], text=True, input=batch)
-    return {line for line in output.splitlines() if line and not line.startswith('sftp> ')}
-
-
-def upload(temp, destination):
-    subprocess.run(['rsync', '-rci', '--chmod=F644,D755', '--delay-updates', temp + '/',
-                    os.environ['SF_USER'] + '@' + destination], check=True)
+def upload(temp, server, folder, document):
+    host = os.environ['SF_USER'] + '@' + server
+    # FRS can discard --delay-updates files without reporting a nonzero exit.
+    subprocess.run(['rsync', '-rci', '--chmod=F644,D755', temp + '/',
+                    f'{host}:{folder}'], check=True)
+    expected = {p.name for p in Path(temp).iterdir()}
+    batch = f'cd {folder}\nls -1\nget {document} received\n'
+    output = subprocess.check_output(['sftp', '-q', '-b', '-', host], cwd=temp,
+                                     text=True, input=batch)
+    if not expected.issubset(output.splitlines()):
+        raise RuntimeError(f'Incomplete upload to {server}:{folder}')
+    if (Path(temp) / 'received').read_bytes() != (Path(temp) / document).read_bytes():
+        raise RuntimeError(f'Remote {document} differs from the uploaded copy')
 
 
 def upload_release(release, assets):
@@ -51,7 +54,7 @@ def upload_release(release, assets):
             notes = notes.replace(asset['browser_download_url'],
                                   f'{FILES}{quote(tag)}/{quote(name)}/download')
         (Path(temp) / 'README.md').write_text(notes.strip() + '\n', encoding='utf-8')
-        upload(temp, f'frs.sourceforge.net:{ROOT}/{tag}/')
+        upload(temp, 'frs.sourceforge.net', f'{ROOT}/{tag}/', 'README.md')
 
 
 def publish_redirect(tag):
@@ -67,7 +70,7 @@ def publish_redirect(tag):
 '''
     with tempfile.TemporaryDirectory() as temp:
         (Path(temp) / 'index.html').write_text(page, encoding='utf-8')
-        upload(temp, 'web.sourceforge.net:' + WEB)
+        upload(temp, 'web.sourceforge.net', WEB, 'index.html')
 
 
 def mirror():
@@ -80,11 +83,9 @@ def mirror():
         raise ValueError(f'No downloadable packages for {tag}')
     print('Mirroring', tag, *sorted(assets), sep='\n', flush=True)
     upload_release(release, assets)
-    current = sftp('cd ' + tag, 'ls -1')
     latest = api('/latest')
-    if (not assets.keys() <= current or 'README.md' not in current or latest['id'] != release['id']
-            or latest['updated_at'] != release['updated_at']):
-        raise RuntimeError('Incomplete upload or release changed during transfer')
+    if latest['id'] != release['id'] or latest['updated_at'] != release['updated_at']:
+        raise RuntimeError('Release changed during transfer')
     publish_redirect(tag)
 
 
