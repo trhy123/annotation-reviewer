@@ -110,6 +110,28 @@ def checked_asset(name):
                 BACKEND_WHEEL.fullmatch(name) or manual_pdf_label(name))
 
 
+def download_sections(assets, url):
+    notes = []
+    pdfs = []
+    for name in sorted(assets, reverse=True):
+        label = manual_pdf_label(name)
+        if label:
+            pdfs.append(f'- [{label}]({url(name)})')
+    if pdfs:
+        notes.extend(('', '#### Offline PDFs', '', *pdfs))
+    if TUTORIAL_ARCHIVE in assets:
+        notes.extend(('', '#### Tutorials', '', TUTORIAL_VIDEO,
+                      f'- [Chapter 9 tutorial files (LightStudy.zip)]({url(TUTORIAL_ARCHIVE)})'))
+    if EXAMPLE_ARCHIVE in assets or any(BACKEND_WHEEL.fullmatch(name) for name in assets):
+        notes.extend(('', '#### Analysis and statistics example', ''))
+        if EXAMPLE_ARCHIVE in assets:
+            notes.append(f'- [Example project and backend source (ZIP)]({url(EXAMPLE_ARCHIVE)})')
+        for name in sorted(assets):
+            if BACKEND_WHEEL.fullmatch(name):
+                notes.append(f'- [Installable backend (wheel)]({url(name)})')
+    return notes
+
+
 def release_notes(repository, tag, assets, *, prerelease=False):
     assets = tuple(assets)
     ref = quote(tag, safe='')
@@ -126,23 +148,7 @@ def release_notes(repository, tag, assets, *, prerelease=False):
         f'- [English manual]({home}/blob/{ref}/{MANUAL_EN})',
         f'- [Chinese manual]({home}/blob/{ref}/{MANUAL_ZH})',
     ]
-    pdfs = []
-    for name in sorted(assets, reverse=True):
-        label = manual_pdf_label(name)
-        if label:
-            pdfs.append(f'- [{label}]({home}/releases/download/{ref}/{name})')
-    if pdfs:
-        notes.extend(('', '#### Offline PDFs', '', *pdfs))
-    if TUTORIAL_ARCHIVE in assets:
-        notes.extend(('', '#### Tutorials', '', TUTORIAL_VIDEO,
-                      f'- [Chapter 9 tutorial files (LightStudy.zip)]({home}/releases/download/{ref}/{TUTORIAL_ARCHIVE})'))
-    if EXAMPLE_ARCHIVE in assets or any(BACKEND_WHEEL.fullmatch(name) for name in assets):
-        notes.extend(('', '#### Analysis and statistics example', ''))
-        if EXAMPLE_ARCHIVE in assets:
-            notes.append(f'- [Example project and backend source (ZIP)]({home}/releases/download/{ref}/{EXAMPLE_ARCHIVE})')
-        for name in sorted(assets):
-            if BACKEND_WHEEL.fullmatch(name):
-                notes.append(f'- [Installable backend (wheel)]({home}/releases/download/{ref}/{quote(name)})')
+    notes.extend(download_sections(assets, lambda name: f'{home}/releases/download/{ref}/{quote(name)}'))
     notes.extend((
         '',
         f'Original software [AGPL-3.0-only]({home}/blob/{ref}/LICENSE). Documentation [CC BY 4.0]({home}/blob/{ref}/LICENSES/CC-BY-4.0.txt). [Third-party notices]({home}/blob/{ref}/THIRD_PARTY_NOTICES.md).',

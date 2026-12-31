@@ -40,6 +40,19 @@ class PresetHelpTests(unittest.TestCase):
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_portable_readmes_link_to_downloads_and_bundled_documents(self):
+        with tempfile.TemporaryDirectory() as folder:
+            suite = Path(folder)
+            builder.copy_suite_documents(suite)
+            for name in ('README.md', 'README_zh.md'):
+                text = (suite/name).read_text(encoding='utf-8')
+                self.assertNotIn('github', text.lower())
+                self.assertIn('https://annotation-reviewer.sourceforge.io/latest/', text)
+                self.assertIn('youtube.com/playlist?', text)
+                for link in re.findall(r'\]\(([^)]+)\)', text):
+                    if not link.startswith('https://'):
+                        self.assertTrue((suite/link).is_file(), link)
+
     def test_gui_bundles_its_platform_settings_template(self):
         with tempfile.TemporaryDirectory() as folder:
             for target in ('windows','linux','macos'):

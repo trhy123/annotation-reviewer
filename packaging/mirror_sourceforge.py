@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
-from release_assets import TUTORIAL_VIDEO, checked_asset
+from release_assets import checked_asset, download_sections, platform_archive
 
 ROOT = '/home/frs/project/annotation-reviewer'
 WEB = '/home/project-web/annotation-reviewer/htdocs/latest/'
@@ -40,21 +40,22 @@ def upload(temp, server, folder, document):
         raise RuntimeError(f'Remote {document} differs from the uploaded copy')
 
 
-def mirror_notes(release, assets):
-    tag = release['tag_name']
-    notes = (release['body'] or f'### Annotation Reviewer {tag}').replace('\r\n', '\n')
-    notes = re.sub(r' ?Use \*\*SHA256SUMS\.txt\*\* to verify the downloads\.', '', notes)
-    for name, asset in assets.items():
-        notes = notes.replace(asset['browser_download_url'],
-                              f'{FILES}{quote(tag)}/{quote(name)}/download')
-    # The mirror hosts the PDFs, but not the Markdown manuals or repository files.
-    notes = re.sub(r'(?m)^#### Versioned manuals in Markdown\n\n(?:- .+\n)+\n?', '', notes)
-    github = r'https?://(?:github\.com|raw\.githubusercontent\.com)/'
-    notes = re.sub(r'\[([^\]\n]+)\]\(' + github + r'[^)\n]+\)', r'\1', notes, flags=re.I)
-    notes = re.sub(r'<?' + github + r'[^\s<>]+>?', '', notes, flags=re.I)
-    if TUTORIAL_VIDEO not in notes:
-        notes = notes.replace('#### Tutorials\n\n', f'#### Tutorials\n\n{TUTORIAL_VIDEO}\n', 1)
-    return notes.strip() + '\n'
+def mirror_notes(tag, assets):
+    # Only describe files on this mirror. Release prose can contain repository links and build history.
+    notes = [f'### Annotation Reviewer {tag}', '',
+             'Review and edit video annotations and track objects semi-automatically.']
+    if any(platform_archive(name) for name in assets):
+        intel = 'amd64' if any('-macos-amd64-' in name for name in assets) else 'Intel'
+        notes.extend(('', '#### Choose a build', '',
+                      '- Windows: choose CPU, or CUDA for inference on an NVIDIA GPU.',
+                      f'- macOS: choose **{intel}** for an Intel Mac or **arm64** for Apple silicon.',
+                      '- Linux: choose the Linux CPU build.'))
+    if 'REASSEMBLE_SPLIT_ARCHIVES.txt' in assets:
+        notes.extend(('', 'For a split archive, download every part and see **REASSEMBLE_SPLIT_ARCHIVES.txt**.'))
+    notes.extend(download_sections(assets, lambda name: f'{FILES}{quote(tag)}/{quote(name)}/download'))
+    notes.extend(('', 'Original software: AGPL-3.0-only. Documentation: CC BY 4.0. '
+                  'See THIRD_PARTY_NOTICES.md in the application folder for third-party licenses.'))
+    return '\n'.join(notes) + '\n'
 
 
 def upload_release(release, assets):
@@ -66,7 +67,7 @@ def upload_release(release, assets):
             with (Path(temp) / name).open('rb') as f:
                 if 'sha256:' + hashlib.file_digest(f, 'sha256').hexdigest() != asset['digest']:
                     raise ValueError('GitHub asset digest mismatch: ' + name)
-        (Path(temp) / 'README.md').write_text(mirror_notes(release, assets), encoding='utf-8')
+        (Path(temp) / 'README.md').write_text(mirror_notes(tag, assets), encoding='utf-8')
         upload(temp, 'frs.sourceforge.net', f'{ROOT}/{tag}/', 'README.md')
 
 

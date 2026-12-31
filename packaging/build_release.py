@@ -483,6 +483,14 @@ def add_media_runtime(
     }
 
 
+def copy_suite_documents(suite: Path) -> None:
+    for name in ("README.md", "README_zh.md"):
+        shutil.copy2(ROOT / "packaging" / "portable" / name, suite / name)
+    for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        shutil.copy2(ROOT / name, suite / name)
+    shutil.copytree(ROOT / "LICENSES", suite / "LICENSES", dirs_exist_ok=True)
+
+
 def archive_directory(folder: Path, target_zip: Path) -> None:
     if target_zip.exists():
         target_zip.unlink()
@@ -806,11 +814,7 @@ def main() -> int:
         worker_exe = suite / WORKER_NAME / (f"{WORKER_NAME}.exe" if target == "windows" else WORKER_NAME)
         gui_exe = suite / (f"{APP_NAME}.exe" if target == "windows" else APP_NAME)
 
-    shutil.copy2(ROOT / "README.md", suite / "README.md")
-    shutil.copy2(ROOT / "README_zh.md", suite / "README_zh.md")
-    for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
-        shutil.copy2(ROOT / name, suite / name)
-    shutil.copytree(ROOT / "LICENSES", suite / "LICENSES", dirs_exist_ok=True)
+    copy_suite_documents(suite)
 
     metadata = {
         **plan,

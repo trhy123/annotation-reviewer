@@ -17,7 +17,9 @@ class SourceForgeMirrorTests(unittest.TestCase):
         self.url = 'https://github.com/trhy123/annotation-reviewer/releases/download/0.84/' + self.pdf
         self.release = dict(
             id=1, tag_name='0.84', draft=False, prerelease=False, updated_at='today',
-            body=f'Use **SHA256SUMS.txt** to verify the downloads.\n[Manual]({self.url})',
+            body=(f'Use **SHA256SUMS.txt** to verify the downloads.\n[Manual]({self.url})\n'
+                  '#### Versioned manuals in Markdown\n\n- [Repo](https://github.com/owner/repo)\n'
+                  '#### Component source commits\n- wheel: abc1234'),
             assets=[dict(name=self.pdf, digest='sha256:' + hashlib.sha256(b'pdf').hexdigest(),
                          browser_download_url=self.url), dict(name='SHA256SUMS.txt'),
                     dict(name='Source code.zip'), dict(name='Source code.tar.gz')])
@@ -54,7 +56,8 @@ class SourceForgeMirrorTests(unittest.TestCase):
         (folder, files), (web, page) = self.uploads
         self.assertTrue(folder.endswith(':/home/frs/project/annotation-reviewer/0.84/'))
         self.assertEqual(set(files), {self.pdf, 'README.md'})
-        self.assertNotIn('SHA256SUMS', files['README.md'])
+        for text in ('SHA256SUMS', 'github.com', 'Versioned manuals', 'Component source commits', 'abc1234'):
+            self.assertNotIn(text, files['README.md'])
         self.assertIn('/files/0.84/' + self.pdf + '/download', files['README.md'])
         self.assertTrue(web.endswith(':/home/project-web/annotation-reviewer/htdocs/latest/'))
         self.assertEqual(set(page), {'index.html'})
@@ -62,22 +65,14 @@ class SourceForgeMirrorTests(unittest.TestCase):
                       page['index.html'])
         self.assertNotIn('/download', page['index.html'])
 
-    def test_mirror_links_to_local_pdfs_and_the_english_playlist(self):
-        home = 'https://github.com/trhy123/annotation-reviewer'
-        self.release['body'] = (
-            f'#### Versioned manuals in Markdown\n\n- [English manual]({home}/blob/main/docs/en/)\n\n'
-            f'#### Offline PDFs\n\n- [English PDF]({self.url})\n\n'
-            f'#### Tutorials\n\n- Tutorial files\n\nOriginal software [AGPL-3.0-only]({home}/blob/main/LICENSE).\n'
-            f'<{home}>\n{home}/issues\n')
-        assets = {self.pdf: self.release['assets'][0]}
-        notes = mirror.mirror_notes(self.release, assets)
+    def test_mirror_uses_local_downloads_and_the_english_playlist(self):
+        assets = [self.pdf, 'LightStudy.zip', 'ar_analysis_geometry-2.0.0+g123456abcdef-py3-none-any.whl']
+        notes = mirror.mirror_notes('0.84', assets)
+        self.assertIn('AGPL-3.0-only', notes)
+        self.assertIn('/files/0.84/LightStudy.zip/download', notes)
+        self.assertIn('2.0.0%2Bg123456abcdef', notes)
+        self.assertEqual(notes.count('youtube.com/playlist?'), 1)
         self.assertNotIn('github.com', notes)
-        self.assertNotIn('Versioned manuals', notes)
-        self.assertIn('Original software AGPL-3.0-only.', notes)
-        self.assertIn('/files/0.84/' + self.pdf + '/download', notes)
-        self.assertEqual(notes.count(mirror.TUTORIAL_VIDEO), 1)
-        self.release['body'] = notes
-        self.assertEqual(mirror.mirror_notes(self.release, assets), notes)
 
     def test_discarded_readme_keeps_previous_redirect(self):
         def stale(cmd, cwd, text, input):
