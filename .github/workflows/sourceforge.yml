@@ -1,0 +1,50 @@
+name: Mirror latest release to SourceForge
+
+on:
+  # Releases published by build.yml with GITHUB_TOKEN don't trigger release events.
+  workflow_run:
+    workflows: [Build release bundles]
+    types: [completed]
+    branches: [main]
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sourceforge-release
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: >-
+      github.repository == 'trhy123/annotation-reviewer' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.event == 'workflow_dispatch' &&
+        github.event.workflow_run.conclusion == 'success')) &&
+      (github.event_name != 'release' || !github.event.release.prerelease)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Mirror verified release assets and retain 0.78
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SF_USER: ${{ vars.SOURCEFORGE_USER }}
+          SF_KEY: ${{ secrets.SOURCEFORGE_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "${SF_KEY:?Missing SOURCEFORGE_SSH_KEY}" > ~/.ssh/id_ed25519
+          unset SF_KEY
+          trap 'rm -f ~/.ssh/id_ed25519' EXIT
+          # https://sourceforge.net/p/forge/documentation/SSH%20Key%20Fingerprints/
+          echo 'frs.sourceforge.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOQD35Ujalhh+JJkPvMckDlhu4dS7WH6NsOJ15iGCJLC' >> ~/.ssh/known_hosts
+          umask 022
+          python3 packaging/mirror_sourceforge.py
