@@ -73,7 +73,10 @@ ARCHIVE_NAME = re.compile(r'AnnotationReviewer-[A-Za-z0-9_.+-]+\.(?:zip|7z)(?:\.
 
 EXAMPLE_ARCHIVE = 'AnnotationReviewer-analysis-example.zip'
 TUTORIAL_ARCHIVE = 'LightStudy.zip'
-TUTORIAL_VIDEO = '- [English video tutorial on YouTube](https://www.youtube.com/playlist?list=PLC6HEy3K8YdA)'
+TUTORIAL_VIDEOS = (
+    '- [English video tutorial on YouTube](https://www.youtube.com/playlist?list=PLC6HEy3K8YdA)',
+    '- [Chinese video tutorial on YouTube · 中文教程](https://www.youtube.com/playlist?list=PLF9Sxh-xSPu4)',
+)
 BACKEND_WHEEL = re.compile(r'ar_analysis_geometry-[0-9]+(?:\.[0-9]+)*\+g[0-9a-f]{12}-py3-none-any\.whl\Z')
 
 
@@ -119,9 +122,9 @@ def download_sections(assets, url):
             pdfs.append(f'- [{label}]({url(name)})')
     if pdfs:
         notes.extend(('', '#### Offline PDFs', '', *pdfs))
+    notes.extend(('', '#### Tutorials', '', *TUTORIAL_VIDEOS))
     if TUTORIAL_ARCHIVE in assets:
-        notes.extend(('', '#### Tutorials', '', TUTORIAL_VIDEO,
-                      f'- [Chapter 9 tutorial files (LightStudy.zip)]({url(TUTORIAL_ARCHIVE)})'))
+        notes.append(f'- [Chapter 9 tutorial files (LightStudy.zip)]({url(TUTORIAL_ARCHIVE)})')
     if EXAMPLE_ARCHIVE in assets or any(BACKEND_WHEEL.fullmatch(name) for name in assets):
         notes.extend(('', '#### Analysis and statistics example', ''))
         if EXAMPLE_ARCHIVE in assets:

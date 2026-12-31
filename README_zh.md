@@ -9,7 +9,7 @@ Annotation Reviewer 是一款跨平台视频标注审阅、编辑与半自动追
 | GitHub | [查看最新文件](https://github.com/trhy123/annotation-reviewer/releases/latest) | [全部发布记录](https://github.com/trhy123/annotation-reviewer/releases) |
 | SourceForge | [查看最新文件](https://annotation-reviewer.sourceforge.io/latest/) | [可用版本](https://sourceforge.net/projects/annotation-reviewer/files/) |
 
-[操作手册](docs/zh/00_操作手册.md) · [英文视频教程（YouTube）](https://www.youtube.com/playlist?list=PLC6HEy3K8YdA)
+[操作手册](docs/zh/00_操作手册.md) · YouTube 视频教程（[中文](https://www.youtube.com/playlist?list=PLF9Sxh-xSPu4) · [English](https://www.youtube.com/playlist?list=PLC6HEy3K8YdA)）
 
 ![Annotation Reviewer interface](packaging/AnnotationReviewerUI_view1.png)
 

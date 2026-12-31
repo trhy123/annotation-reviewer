@@ -16,6 +16,7 @@ Review and edit video annotations, track objects semi-automatically, and export 
 - [Latest application and PDF manuals on SourceForge](https://annotation-reviewer.sourceforge.io/latest/)
 - [Earlier versions and matching manuals](https://sourceforge.net/projects/annotation-reviewer/files/)
 - [English video tutorial on YouTube](https://www.youtube.com/playlist?list=PLC6HEy3K8YdA)
+- [Chinese video tutorial on YouTube · 中文教程](https://www.youtube.com/playlist?list=PLF9Sxh-xSPu4)
 
 ## Licenses
 

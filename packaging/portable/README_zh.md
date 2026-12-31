@@ -15,6 +15,7 @@ Annotation Reviewer 是一款跨平台视频标注审阅、编辑与半自动追
 
 - [从 SourceForge 下载最新版程序和 PDF 手册](https://annotation-reviewer.sourceforge.io/latest/)
 - [历史版本及配套手册](https://sourceforge.net/projects/annotation-reviewer/files/)
+- [中文视频教程（YouTube）](https://www.youtube.com/playlist?list=PLF9Sxh-xSPu4)
 - [英文视频教程（YouTube）](https://www.youtube.com/playlist?list=PLC6HEy3K8YdA)
 
 ## 许可

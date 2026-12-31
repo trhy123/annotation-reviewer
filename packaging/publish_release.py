@@ -9,7 +9,7 @@ import tempfile
 from urllib.parse import quote
 
 from build_release import release_suite_name
-from release_assets import (BACKEND_WHEEL, EXAMPLE_ARCHIVE, MANUAL_PDF, TUTORIAL_VIDEO, checked_asset,
+from release_assets import (BACKEND_WHEEL, EXAMPLE_ARCHIVE, MANUAL_PDF, TUTORIAL_VIDEOS, checked_asset,
                             platform_archive, release_notes)
 
 
@@ -75,16 +75,16 @@ def updated_notes(repo, tag, assets, previous, built, commit, prerelease):
     tutorials = re.search(r'(?m)^#### Tutorials\n\n((?:- .+\n?)+)\n?', body)
     if tutorials and '#### Tutorials' in generated:
         videos = ''.join(line for line in tutorials[1].splitlines(keepends=True)
-                         if not line.startswith('- [Chapter 9 tutorial files') and line.strip() != TUTORIAL_VIDEO)
+                         if not line.startswith('- [Chapter 9 tutorial files') and line.strip() not in TUTORIAL_VIDEOS)
         body = body[:tutorials.start()] + body[tutorials.end():]
     sections = (r'(?m)^#### (?:Offline PDFs|Tutorials|Analysis and statistics example)\n\n'
-                r'(?:- \[(?:(?:Chinese|English) user manual \(PDF|English video tutorial on YouTube|'
+                r'(?:- \[(?:(?:Chinese|English) user manual \(PDF|(?:English|Chinese) video tutorial on YouTube|'
                 r'Chapter 9 tutorial files|Example project and backend source|'
                 r'Installable backend \(wheel\))[^\n]*\n?)+\n?')
     body = re.sub(sections, '', body)
     links = ''.join(m[0] for m in re.finditer(sections, generated))
     if videos:
-        links = re.sub(r'(?m)^- \[Chapter 9 tutorial files.*\n', lambda m: m[0] + videos.rstrip() + '\n', links)
+        links = re.sub(r'(?m)^#### Tutorials\n\n(?:- .+\n)+', lambda m: m[0] + videos.rstrip() + '\n', links)
     if 'Original software ' in body:
         body = body.replace('Original software ', links + 'Original software ', 1)
     else:

@@ -48,7 +48,8 @@ class ReleaseTests(unittest.TestCase):
                 text = (suite/name).read_text(encoding='utf-8')
                 self.assertNotIn('github', text.lower())
                 self.assertIn('https://annotation-reviewer.sourceforge.io/latest/', text)
-                self.assertIn('youtube.com/playlist?', text)
+                self.assertIn('youtube.com/playlist?list=PLC6HEy3K8YdA', text)
+                self.assertIn('youtube.com/playlist?list=PLF9Sxh-xSPu4', text)
                 for link in re.findall(r'\]\(([^)]+)\)', text):
                     if not link.startswith('https://'):
                         self.assertTrue((suite/link).is_file(), link)

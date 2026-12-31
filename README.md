@@ -9,7 +9,7 @@ Review and edit video annotations, track objects semi-automatically, and export 
 | GitHub | [Latest files](https://github.com/trhy123/annotation-reviewer/releases/latest) | [Release history](https://github.com/trhy123/annotation-reviewer/releases) |
 | SourceForge | [Latest files](https://annotation-reviewer.sourceforge.io/latest/) | [Available versions](https://sourceforge.net/projects/annotation-reviewer/files/) |
 
-[User manual](docs/en/00_Annotation_Reviewer_User_Manual.md) · [Video tutorial in English on YouTube](https://www.youtube.com/playlist?list=PLC6HEy3K8YdA)
+[User manual](docs/en/00_Annotation_Reviewer_User_Manual.md) · YouTube tutorials in [English](https://www.youtube.com/playlist?list=PLC6HEy3K8YdA) and [中文](https://www.youtube.com/playlist?list=PLF9Sxh-xSPu4)
 
 ![Annotation Reviewer interface](packaging/AnnotationReviewerUI_view1.png)
 

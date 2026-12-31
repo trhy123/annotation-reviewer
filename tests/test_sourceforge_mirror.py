@@ -65,13 +65,13 @@ class SourceForgeMirrorTests(unittest.TestCase):
                       page['index.html'])
         self.assertNotIn('/download', page['index.html'])
 
-    def test_mirror_uses_local_downloads_and_the_english_playlist(self):
+    def test_mirror_uses_local_downloads_and_both_playlists(self):
         assets = [self.pdf, 'LightStudy.zip', 'ar_analysis_geometry-2.0.0+g123456abcdef-py3-none-any.whl']
         notes = mirror.mirror_notes('0.84', assets)
         self.assertIn('AGPL-3.0-only', notes)
         self.assertIn('/files/0.84/LightStudy.zip/download', notes)
         self.assertIn('2.0.0%2Bg123456abcdef', notes)
-        self.assertEqual(notes.count('youtube.com/playlist?'), 1)
+        self.assertEqual(notes.count('youtube.com/playlist?'), 2)
         self.assertNotIn('github.com', notes)
 
     def test_discarded_readme_keeps_previous_redirect(self):
