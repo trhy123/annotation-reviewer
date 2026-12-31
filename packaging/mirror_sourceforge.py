@@ -1,4 +1,4 @@
-"""Mirror the latest stable release. GitHub keeps the full history and checksums."""
+"""Update the latest stable release and its web shortcut. Leave older folders alone."""
 import hashlib
 import json
 import os
@@ -6,11 +6,13 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
+from urllib.parse import quote
 
-from release_assets import checked_asset, platform_archive
+from release_assets import checked_asset
 
-HOST = os.environ['SF_USER'] + '@frs.sourceforge.net'
 ROOT = '/home/frs/project/annotation-reviewer'
+WEB = '/home/project-web/annotation-reviewer/htdocs/latest/'
+FILES = 'https://sourceforge.net/projects/annotation-reviewer/files/'
 SAFE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+-]*')
 
 
@@ -25,8 +27,47 @@ def api(path):
 
 def sftp(*commands):
     batch = '\n'.join(['cd ' + ROOT, *commands, ''])
-    output = subprocess.check_output(['sftp', '-q', '-b', '-', HOST], text=True, input=batch)
+    host = os.environ['SF_USER'] + '@frs.sourceforge.net'
+    output = subprocess.check_output(['sftp', '-q', '-b', '-', host], text=True, input=batch)
     return {line for line in output.splitlines() if line and not line.startswith('sftp> ')}
+
+
+def upload(temp, destination):
+    subprocess.run(['rsync', '-rci', '--chmod=F644,D755', '--delay-updates', temp + '/',
+                    os.environ['SF_USER'] + '@' + destination], check=True)
+
+
+def upload_release(release, assets):
+    tag = release['tag_name']
+    notes = release['body'] or f'### Annotation Reviewer {tag}'
+    notes = re.sub(r' ?Use \*\*SHA256SUMS\.txt\*\* to verify the downloads\.', '', notes)
+    with tempfile.TemporaryDirectory() as temp:
+        patterns = [arg for name in assets for arg in ('--pattern', name)]
+        subprocess.run(['gh', 'release', 'download', tag, '--dir', temp, *patterns], check=True)
+        for name, asset in assets.items():
+            with (Path(temp) / name).open('rb') as f:
+                if 'sha256:' + hashlib.file_digest(f, 'sha256').hexdigest() != asset['digest']:
+                    raise ValueError('GitHub asset digest mismatch: ' + name)
+            notes = notes.replace(asset['browser_download_url'],
+                                  f'{FILES}{quote(tag)}/{quote(name)}/download')
+        (Path(temp) / 'README.md').write_text(notes.strip() + '\n', encoding='utf-8')
+        upload(temp, f'frs.sourceforge.net:{ROOT}/{tag}/')
+
+
+def publish_redirect(tag):
+    url = f'{FILES}{quote(tag)}/'
+    page = f'''<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="refresh" content="0; url={url}">
+<title>Annotation Reviewer {tag} downloads</title>
+<p><a href="{url}">Browse Annotation Reviewer {tag} files</a></p>
+<p><a href="{FILES}">All versions</a></p>
+</html>
+'''
+    with tempfile.TemporaryDirectory() as temp:
+        (Path(temp) / 'index.html').write_text(page, encoding='utf-8')
+        upload(temp, 'web.sourceforge.net:' + WEB)
 
 
 def mirror():
@@ -38,34 +79,13 @@ def mirror():
     if not assets:
         raise ValueError(f'No downloadable packages for {tag}')
     print('Mirroring', tag, *sorted(assets), sep='\n', flush=True)
-    with tempfile.TemporaryDirectory() as temp:
-        patterns = [arg for name in assets for arg in ('--pattern', name)]
-        subprocess.run(['gh', 'release', 'download', tag, '--dir', temp, *patterns], check=True)
-        for name, asset in assets.items():
-            with (Path(temp) / name).open('rb') as f:
-                if 'sha256:' + hashlib.file_digest(f, 'sha256').hexdigest() != asset['digest']:
-                    raise ValueError('GitHub asset digest mismatch: ' + name)
-        subprocess.run(['rsync', '-rci', '--chmod=F644,D755', '--delay-updates', temp + '/',
-                        f'{HOST}:{ROOT}/{tag}/'], check=True)
-
+    upload_release(release, assets)
     current = sftp('cd ' + tag, 'ls -1')
     latest = api('/latest')
-    if (not assets.keys() <= current or latest['id'] != release['id']
+    if (not assets.keys() <= current or 'README.md' not in current or latest['id'] != release['id']
             or latest['updated_at'] != release['updated_at']):
         raise RuntimeError('Incomplete upload or release changed during transfer')
-    # Retire only complete mirrors of older GitHub releases. Preserve unknown files.
-    if not any(platform_archive(n) for n in assets):
-        return
-    folders = sftp('ls -1')
-    for old in api('?per_page=100'):
-        version = old['tag_name']
-        if (version in (tag, '0.78') or not SAFE.fullmatch(version) or version not in folders
-                or not old['published_at'] or old['published_at'] >= release['published_at']):
-            continue
-        expected = {a['name'] for a in old['assets'] if selected(a['name'])}
-        if expected and sftp('cd ' + version, 'ls -1') == expected:
-            print('Retiring mirror', version)
-            sftp(*(f'rm {version}/{name}' for name in sorted(expected)), 'rmdir ' + version)
+    publish_redirect(tag)
 
 
 if __name__ == '__main__':

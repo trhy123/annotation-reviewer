@@ -32,7 +32,7 @@ jobs:
         with:
           ref: main
           persist-credentials: false
-      - name: Mirror verified release assets and retain 0.78
+      - name: Mirror verified files and point the latest page to this release
         env:
           GH_TOKEN: ${{ github.token }}
           SF_USER: ${{ vars.SOURCEFORGE_USER }}
@@ -45,6 +45,6 @@ jobs:
           unset SF_KEY
           trap 'rm -f ~/.ssh/id_ed25519' EXIT
           # https://sourceforge.net/p/forge/documentation/SSH%20Key%20Fingerprints/
-          echo 'frs.sourceforge.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOQD35Ujalhh+JJkPvMckDlhu4dS7WH6NsOJ15iGCJLC' >> ~/.ssh/known_hosts
+          echo 'frs.sourceforge.net,web.sourceforge.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOQD35Ujalhh+JJkPvMckDlhu4dS7WH6NsOJ15iGCJLC' >> ~/.ssh/known_hosts
           umask 022
           python3 packaging/mirror_sourceforge.py
